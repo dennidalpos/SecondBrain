@@ -5,6 +5,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ## [Unreleased]
 
 ### Added
+- `sb run --model default` (also offered in the terminal question) leaves the model to the provider: no model flag is added for claude, codex or gemini, so Gemini without a configured model uses its own automatic selection. Listed models are still validated and an unknown one is still refused.
 - `sb skill update` now ships 20 skills: the four repository skills, the pointers to ECC and billion-context, and 14 general ones (code audit, database work, security review, GitHub hardening, language checks for .NET, Go, Node, PHP, Python and PowerShell, web audits, site management and human writing). Third-party skills (Anthropic frontend-design, Vercel web-interface-guidelines, the impeccable summary) are not bundled and stay private.
 - `sb forget REPO [--dry-run]` deletes a dossier that no checkout uses any more. It refuses while a recorded folder still exists (run `sb unlink` there first) and copies the dossier to `<home>/backups/<dossier>-<time>/` before deleting it.
 - `sb relink` accepts a dossier with a GitHub identity when the checkout has no GitHub remote any more: the dossier is renamed to the checkout's local identity with its context, decisions and tasks, and a refusal still applies when the checkout keeps a GitHub remote, another dossier holds that identity, or the Git history differs.

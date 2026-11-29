@@ -71,7 +71,7 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--task <TASK>` | Run only this task | `sb run --task 7 --agent codex --model gpt-6.2-sol` |
 | ↳ `--limit <LIMIT>` | Run at most this many tasks | `sb run --limit 3 --agent codex --model gpt-6.2-sol` |
 | ↳ `--all` | Run every ready task | `sb run --all --agent codex --model gpt-6.2-sol` |
-| ↳ `--model <MODEL>` | Model for a known agent (asked for in a terminal, required otherwise) | `sb run --model gpt-6.2-sol --agent codex --limit 1` |
+| ↳ `--model <MODEL>` | Model for a known agent, or "default" for the provider's own (asked for in a terminal, required otherwise) | `sb run --model gpt-6.2-sol --agent codex --limit 1` |
 | ↳ `--effort <EFFORT>` | Effort level for Claude or Codex: low, medium, high, xhigh or max | `sb run --effort high --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--timeout <TIMEOUT>` | Minutes before an agent is stopped (default: 30) | `sb run --timeout 45 --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable; the programs in each task's acceptance command and Commands handoff are always allowed) | `sb run --allow-cmd cargo --agent claude --model sonnet --limit 1` |

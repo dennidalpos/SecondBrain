@@ -103,19 +103,27 @@ pub fn provider_choices(agent: &str) -> (&'static [&'static str], &'static [&'st
     }
 }
 
-/// Puts the chosen model and effort on the agent's command line.
-fn with_choices(mut agent: Agent, model: &str, effort: Option<&str>) -> Agent {
+/// The word that leaves the model to the provider's own default or automatic choice.
+pub const DEFAULT_MODEL: &str = "default";
+
+/// Puts the chosen model and effort on the agent's command line. `None` as the model adds no
+/// model flag, so the provider uses its configured or automatic default.
+fn with_choices(mut agent: Agent, model: Option<&str>, effort: Option<&str>) -> Agent {
     let mut extra: Vec<String> = Vec::new();
     match agent.name.as_str() {
         "claude" => {
-            extra.extend(["--model".into(), model.into()]);
+            if let Some(m) = model {
+                extra.extend(["--model".into(), m.into()]);
+            }
             if let Some(e) = effort {
                 extra.extend(["--effort".into(), e.into()]);
             }
             agent.args.extend(extra);
         }
         "codex" => {
-            extra.extend(["-m".into(), model.into()]);
+            if let Some(m) = model {
+                extra.extend(["-m".into(), m.into()]);
+            }
             if let Some(e) = effort {
                 extra.extend(["-c".into(), format!("model_reasoning_effort=\"{e}\"")]);
             }
@@ -130,15 +138,14 @@ fn with_choices(mut agent: Agent, model: &str, effort: Option<&str>) -> Agent {
             }
         }
         _ => {
-            for (i, a) in ["-m".to_string(), model.to_string()]
-                .into_iter()
-                .enumerate()
-            {
-                agent.args.insert(i, a);
+            if let Some(m) = model {
+                for (i, a) in ["-m".to_string(), m.to_string()].into_iter().enumerate() {
+                    agent.args.insert(i, a);
+                }
             }
         }
     }
-    agent.model = Some(model.into());
+    agent.model = model.map(str::to_string);
     agent.effort = effort.map(str::to_string);
     agent
 }
@@ -146,7 +153,8 @@ fn with_choices(mut agent: Agent, model: &str, effort: Option<&str>) -> Agent {
 /// What the person (or the flags) decided before the queue starts.
 #[derive(Debug, PartialEq)]
 pub struct Choices {
-    pub model: String,
+    /// `None` leaves the model to the provider's default.
+    pub model: Option<String>,
     pub effort: Option<String>,
     /// How many tasks to run at most; `None` is every ready task.
     pub count: Option<usize>,
@@ -165,16 +173,22 @@ pub fn resolve_choices(
     let list = |v: &[&str]| v.join(", ");
 
     let model = match &opts.model {
-        Some(m) if models.contains(&m.as_str()) => m.clone(),
+        Some(m) if m == DEFAULT_MODEL => None,
+        Some(m) if models.contains(&m.as_str()) => Some(m.clone()),
         Some(m) => bail!(
-            "model '{m}' is not one sb knows for {agent} ({})",
+            "model '{m}' is not one sb knows for {agent} ({}, or {DEFAULT_MODEL})",
             list(models)
         ),
         None if interactive => {
-            let options: Vec<String> = models.iter().map(|s| s.to_string()).collect();
-            ask(&format!("Which {agent} model?"), &options)?
+            let mut options: Vec<String> = models.iter().map(|s| s.to_string()).collect();
+            options.push(DEFAULT_MODEL.into());
+            let answer = ask(&format!("Which {agent} model?"), &options)?;
+            (answer != DEFAULT_MODEL).then_some(answer)
         }
-        None => bail!("choose the model with --model ({})", list(models)),
+        None => bail!(
+            "choose the model with --model ({}, or {DEFAULT_MODEL} for the provider's own)",
+            list(models)
+        ),
     };
 
     let effort = match &opts.effort {
@@ -803,7 +817,7 @@ pub fn run(
             interactive,
             &mut ask_choice,
         )?;
-        agent = with_choices(agent, &c.model, c.effort.as_deref());
+        agent = with_choices(agent, c.model.as_deref(), c.effort.as_deref());
         limit = c.count;
         progress(&format!(
             "Starting with {}, {}",
@@ -1089,7 +1103,7 @@ mod tests {
         assert_eq!(
             c,
             Choices {
-                model: "opus".into(),
+                model: Some("opus".into()),
                 effort: Some("high".into()),
                 count: Some(2)
             }
@@ -1137,7 +1151,7 @@ mod tests {
         assert_eq!(
             c,
             Choices {
-                model: "sonnet".into(),
+                model: Some("sonnet".into()),
                 effort: None,
                 count: Some(3)
             }
@@ -1154,12 +1168,12 @@ mod tests {
             model: None,
             effort: None,
         };
-        let a = with_choices(base("claude", &["-p"]), "opus", Some("high"));
+        let a = with_choices(base("claude", &["-p"]), Some("opus"), Some("high"));
         assert_eq!(a.args, ["-p", "--model", "opus", "--effort", "high"]);
         assert_eq!(a.label(), "claude (opus, high)");
         let a = with_choices(
             base("codex", &["exec", "--sandbox", "x", "-"]),
-            "gpt-6.2-sol",
+            Some("gpt-6.2-sol"),
             Some("low"),
         );
         assert_eq!(
@@ -1175,8 +1189,77 @@ mod tests {
                 "-"
             ]
         );
-        let a = with_choices(base("gemini", &["-p", "go"]), "gemini-2.5-pro", None);
+        let a = with_choices(base("gemini", &["-p", "go"]), Some("gemini-2.5-pro"), None);
         assert_eq!(a.args, ["-m", "gemini-2.5-pro", "-p", "go"]);
+    }
+
+    #[test]
+    fn the_default_model_adds_no_model_flag() {
+        let base = |name: &str, args: &[&str]| Agent {
+            name: name.into(),
+            program: PathBuf::from(name),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            model: None,
+            effort: None,
+        };
+        let a = with_choices(base("gemini", &["-p", "go"]), None, None);
+        assert_eq!(a.args, ["-p", "go"]);
+        assert_eq!(a.model, None);
+        assert_eq!(a.label(), "gemini");
+        let a = with_choices(base("claude", &["-p"]), None, Some("high"));
+        assert_eq!(a.args, ["-p", "--effort", "high"]);
+        let a = with_choices(
+            base("codex", &["exec", "--sandbox", "x", "-"]),
+            None,
+            Some("low"),
+        );
+        assert_eq!(
+            a.args,
+            [
+                "exec",
+                "-c",
+                "model_reasoning_effort=\"low\"",
+                "--sandbox",
+                "x",
+                "-"
+            ]
+        );
+        let a = with_choices(base("codex", &["exec", "-"]), None, None);
+        assert_eq!(a.args, ["exec", "-"]);
+    }
+
+    #[test]
+    fn model_default_is_accepted_without_a_listed_model() {
+        let never = &mut |_: &str, _: &[String]| -> Result<String> { panic!("asked") };
+        let mut o = opts_for(Some(DEFAULT_MODEL), None);
+        o.all = true;
+        for agent in ["claude", "codex", "gemini"] {
+            let c = resolve_choices(agent, &o, 1, false, never).unwrap();
+            assert_eq!(c.model, None, "{agent}");
+        }
+        // A listed model is still validated and kept; an unlisted one is still refused.
+        let mut o = opts_for(Some("gemini-2.5-flash"), None);
+        o.all = true;
+        let c = resolve_choices("gemini", &o, 1, false, never).unwrap();
+        assert_eq!(c.model.as_deref(), Some("gemini-2.5-flash"));
+        let mut o = opts_for(Some("gemini-9"), None);
+        o.all = true;
+        assert!(resolve_choices("gemini", &o, 1, false, never).is_err());
+    }
+
+    #[test]
+    fn a_terminal_run_can_pick_the_default_model() {
+        let ask = &mut |q: &str, options: &[String]| -> Result<String> {
+            if q.contains("model") {
+                assert_eq!(options.last().unwrap(), DEFAULT_MODEL);
+                Ok(DEFAULT_MODEL.to_string())
+            } else {
+                Ok("1".to_string())
+            }
+        };
+        let c = resolve_choices("gemini", &opts_for(None, None), 3, true, ask).unwrap();
+        assert_eq!(c.model, None);
+        assert_eq!(c.count, Some(1));
     }
 
     #[test]

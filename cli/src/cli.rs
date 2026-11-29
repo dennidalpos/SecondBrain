@@ -204,7 +204,7 @@ pub enum Cmd {
         /// Run every ready task
         #[arg(long, conflicts_with = "limit")]
         all: bool,
-        /// Model for a known agent (asked for in a terminal, required otherwise)
+        /// Model for a known agent, or "default" for the provider's own (asked for in a terminal, required otherwise)
         #[arg(long)]
         model: Option<String>,
         /// Effort level for Claude or Codex: low, medium, high, xhigh or max
