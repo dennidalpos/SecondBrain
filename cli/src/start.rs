@@ -96,7 +96,7 @@ const GROUPS: &[Group] = &[
             ("rules", "General and repository rules: show, set, sync"),
             (
                 "skill",
-                "Skills kept in SecondBrain: list, show, add, remove",
+                "Skills kept in SecondBrain: list, show, add, update, remove",
             ),
         ],
     },
@@ -359,6 +359,8 @@ struct Facts {
     executable: executable::Status,
     /// COMMANDS.md in a known source checkout of SecondBrain, when one exists.
     commands_doc: Option<String>,
+    /// Bundled skills missing from the data folder or older than this build.
+    skills_outdated: usize,
 }
 
 impl Facts {
@@ -517,6 +519,11 @@ fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
         dossier_error: dossier.err().map(|e| e.to_string()),
         executable,
         commands_doc,
+        skills_outdated: if initialized {
+            crate::skills::outdated(home).len()
+        } else {
+            0
+        },
     }
 }
 
@@ -729,6 +736,9 @@ fn setup_steps(f: &Facts) -> Vec<(&'static str, &'static str)> {
     if f.problems() > 0 {
         steps.push(("sb doctor", "Review local alignment findings"));
     }
+    if f.skills_outdated > 0 {
+        steps.push(("sb skill update", "Refresh the skills shipped with sb"));
+    }
     let Some(repo) = f.repo() else {
         if f.dossier_error.is_none() {
             if f.checkout.is_some() {
@@ -854,6 +864,14 @@ fn render(f: &Facts, directive_version: &str) -> String {
     row(&mut s, "Home", home);
     s.push_str(&f.executable.text());
     row(&mut s, "Directive", directive_version);
+    if f.initialized {
+        let skills = if f.skills_outdated == 0 {
+            "up to date".to_string()
+        } else {
+            format!("{} outdated", f.skills_outdated)
+        };
+        row(&mut s, "Skills", skills);
+    }
     if let Some(c) = &f.checkout {
         row(&mut s, "Path", &c.root);
         if let Some(url) = &c.github {

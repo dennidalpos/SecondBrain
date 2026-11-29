@@ -24,6 +24,10 @@ The lockfile records the exact versions for all direct and transitive dependenci
 - [Model Context Protocol](https://modelcontextprotocol.io/): the stdio transport and tool interface served by `sb mcp`.
 - The name echoes Tiago Forte's *Building a Second Brain* (2022); SecondBrain does not implement its method.
 
+## Referenced projects
+
+- [ECC (Everything Claude Code)](https://github.com/affaan-m/ECC) by Affaan Mustafa, MIT: the bundled skill `ecc` links to it and describes when to use it. No ECC code or text is copied or redistributed, and SecondBrain is not affiliated with the project.
+
 ## Trademarks
 
 Claude, Codex, Gemini, Cursor, Visual Studio Code, Windsurf and the other names mentioned belong to their owners. SecondBrain is not affiliated with them.

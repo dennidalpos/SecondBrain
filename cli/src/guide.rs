@@ -150,6 +150,7 @@ read by any agent when it needs them. Nothing is written to your repositories.
 sb skill list                list the skills with their descriptions
 sb skill show <name>         print a skill: read it before doing the kind of work it covers
 sb skill add <name> [--file SKILL.md]   store or replace a skill (text from the file or standard input)
+sb skill update [--check]   install or refresh the skills shipped with sb (a changed copy is kept as SKILL.md.bak)
 sb skill remove <name>
 
 A skill is a Markdown file with front matter (name, description), then the instructions.

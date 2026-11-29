@@ -5,6 +5,74 @@ use anyhow::{Result, anyhow, bail};
 use std::fs;
 use std::path::PathBuf;
 
+/// Skills shipped with `sb`, taken from this repository's skill folder at build time.
+const BUNDLED: &[(&str, &str)] = &[
+    (
+        "ci-failure-triage",
+        include_str!("../../.claude/skills/ci-failure-triage/SKILL.md"),
+    ),
+    ("ecc", include_str!("../../.claude/skills/ecc/SKILL.md")),
+    (
+        "repo-map",
+        include_str!("../../.claude/skills/repo-map/SKILL.md"),
+    ),
+    (
+        "review-checklist",
+        include_str!("../../.claude/skills/review-checklist/SKILL.md"),
+    ),
+    (
+        "secondbrain-context",
+        include_str!("../../.claude/skills/secondbrain-context/SKILL.md"),
+    ),
+];
+
+fn normalized(text: &str) -> String {
+    format!("{}\n", text.replace("\r\n", "\n").trim_end())
+}
+
+/// Bundled skills that are missing from the data folder or differ from this build's text.
+pub fn outdated(home: &Home) -> Vec<&'static str> {
+    BUNDLED
+        .iter()
+        .filter(|(name, text)| {
+            dir(home, name)
+                .ok()
+                .and_then(|d| fs::read_to_string(d.join("SKILL.md")).ok())
+                .is_none_or(|stored| normalized(&stored) != normalized(text))
+        })
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// Installs or refreshes the bundled skills; a changed stored copy is kept as `SKILL.md.bak`.
+pub fn update(home: &Home, check: bool) -> Result<String> {
+    if !check {
+        home.require()?;
+    }
+    let stale = outdated(home);
+    if stale.is_empty() {
+        return Ok("Bundled skills are up to date.\n".into());
+    }
+    let mut s = String::new();
+    for name in stale {
+        if check {
+            s.push_str(&format!("outdated: {name}\n"));
+            continue;
+        }
+        let text = BUNDLED.iter().find(|(n, _)| *n == name).map_or("", |b| b.1);
+        let file = dir(home, name)?.join("SKILL.md");
+        if let Ok(old) = fs::read_to_string(&file) {
+            write_atomic(&file.with_file_name("SKILL.md.bak"), &old)?;
+        }
+        write_atomic(&file, &normalized(text))?;
+        s.push_str(&format!("updated: {name}\n"));
+    }
+    if check {
+        s.push_str("Run `sb skill update` to refresh them.\n");
+    }
+    Ok(s)
+}
+
 pub struct Skill {
     pub name: String,
     pub description: String,
@@ -116,6 +184,14 @@ pub fn remove(home: &Home, name: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_skills_are_valid() {
+        for (name, text) in BUNDLED {
+            assert!(valid_name(name));
+            assert!(!description(text).is_empty(), "{name} needs a description");
+        }
+    }
 
     #[test]
     fn names_and_descriptions() {

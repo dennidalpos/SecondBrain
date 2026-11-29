@@ -2763,3 +2763,42 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
     assert!(err, "{text}");
     assert!(sb(&home, &repo, &["prepare"]).contains("1 task(s) to prepare"));
 }
+
+#[test]
+fn bundled_skills_install_update_and_stay_in_sync() {
+    let home = temp("bundledskills").join("h");
+    let repo = git_repo("https://github.com/o/n.git");
+    sb(&home, &repo, &["init"]);
+
+    assert!(sb(&home, &repo, &["skill", "update", "--check"]).contains("outdated: ecc"));
+    assert!(sb(&home, &repo, &["skill", "update"]).contains("updated: ecc"));
+    assert!(sb(&home, &repo, &["skill", "list"]).contains("ecc  Points to ECC"));
+    assert!(sb(&home, &repo, &["skill", "update", "--check"]).contains("up to date"));
+
+    // A stale stored copy is refreshed and kept as a backup.
+    let stored = home.join("skills").join("ecc").join("SKILL.md");
+    fs::write(&stored, "---\nname: ecc\ndescription: old\n---\nold\n").unwrap();
+    assert!(sb(&home, &repo, &["skill", "update"]).contains("updated: ecc"));
+    assert!(stored.with_file_name("SKILL.md.bak").is_file());
+    assert!(sb(&home, &repo, &["skill", "show", "ecc"]).contains("Affaan Mustafa"));
+}
+
+#[test]
+fn agent_skill_copies_are_identical() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let a = root.join(".claude").join("skills");
+    let b = root.join(".agents").join("skills");
+    let names = |d: &Path| {
+        let mut v: Vec<_> = fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(names(&a), names(&b));
+    for n in names(&a) {
+        let f = |d: &Path| fs::read_to_string(d.join(&n).join("SKILL.md")).unwrap();
+        assert_eq!(f(&a), f(&b), "skill {n:?} differs between the two copies");
+    }
+}

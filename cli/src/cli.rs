@@ -526,6 +526,12 @@ pub enum SkillCmd {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Install or refresh the skills shipped with sb
+    Update {
+        /// Only report outdated skills, change nothing
+        #[arg(long)]
+        check: bool,
+    },
     /// Remove a skill
     Remove {
         /// Skill name
@@ -1027,6 +1033,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 SkillCmd::List => skills::list_text(&home),
                 SkillCmd::Show { name } => skills::show(&home, &name),
                 SkillCmd::Remove { name } => skills::remove(&home, &name),
+                SkillCmd::Update { check } => skills::update(&home, check),
                 SkillCmd::Add { name, file } => {
                     let text = match file {
                         Some(f) => std::fs::read_to_string(&f)

@@ -193,13 +193,15 @@ Use `sb prepare` to list the tasks waiting for input; an agent then interviews y
 | `sb rules sync` | Refresh managed instructions in linked repositories or explicit agent files | `sb rules sync` |
 | ↳ `--agent-file <FILE>` | Global agent instructions file (repeat to select more files) | `sb rules sync --agent-file ./agent-profile/AGENTS.md` |
 | ↳ `--check` | Check the selected files without writing (exit 2 if any differ) | `sb rules sync --check --agent-file ./agent-profile/AGENTS.md` |
-| `sb skill` | Skills kept in SecondBrain: list, show, add, remove | `sb skill list` |
+| `sb skill` | Skills kept in SecondBrain: list, show, add, update, remove | `sb skill list` |
 | `sb skill list` | List the skills | `sb skill list` |
 | `sb skill show` | Print a skill | `sb skill show review-checklist` |
 | ↳ `<NAME>` | Skill name (required) | `sb skill show review-checklist` |
 | `sb skill add` | Store or replace a skill (text from --file or standard input) | `sb skill add review-checklist --file ./SKILL.md` |
 | ↳ `<NAME>` | Skill name (required) | `sb skill add review-checklist --file ./SKILL.md` |
 | ↳ `--file <FILE>` | Source Markdown file (default: read standard input) | `sb skill add review-checklist --file ./SKILL.md` |
+| `sb skill update` | Install or refresh the skills shipped with sb | `sb skill update` |
+| ↳ `--check` | Only report outdated skills, change nothing | `sb skill update --check` |
 | `sb skill remove` | Remove a skill | `sb skill remove review-checklist` |
 | ↳ `<NAME>` | Skill name (required) | `sb skill remove review-checklist` |
 
