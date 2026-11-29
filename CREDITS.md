@@ -27,6 +27,7 @@ The lockfile records the exact versions for all direct and transitive dependenci
 ## Referenced projects
 
 - [ECC (Everything Claude Code)](https://github.com/affaan-m/ECC) by Affaan Mustafa, MIT: the bundled skill `ecc` links to it and describes when to use it. No ECC code or text is copied or redistributed, and SecondBrain is not affiliated with the project.
+- [billion-context](https://github.com/ranxianglei/billion-context) by ranxianglei, MIT: the bundled skill `billion-context` links to it and describes when to use it. Nothing is copied or redistributed, and SecondBrain is not affiliated with the project.
 
 ## Trademarks
 

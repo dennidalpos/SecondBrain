@@ -8,6 +8,10 @@ use std::path::PathBuf;
 /// Skills shipped with `sb`, taken from this repository's skill folder at build time.
 const BUNDLED: &[(&str, &str)] = &[
     (
+        "billion-context",
+        include_str!("../../.claude/skills/billion-context/SKILL.md"),
+    ),
+    (
         "ci-failure-triage",
         include_str!("../../.claude/skills/ci-failure-triage/SKILL.md"),
     ),
