@@ -23,4 +23,4 @@ A plugin that sits between an agent and its model API and rewrites the Anthropic
 - Credit it when you rely on it in a deliverable.
 
 ## Staying current
-Check the latest release before relying on a remembered detail: `gh release view --repo ranxianglei/billion-context` (or `npm view billion-context version`). Run `sb skill update` to refresh this skill itself.
+Check the latest release before relying on a remembered detail: `gh release view --repo ranxianglei/billion-context` (or `npm view billion-context version`). `sb` never contacts the network, so it cannot tell you about a new upstream release. Run `sb skill update` to refresh this skill itself.

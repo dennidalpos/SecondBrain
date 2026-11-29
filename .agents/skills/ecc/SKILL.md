@@ -19,4 +19,4 @@ ECC is a third-party project: <https://github.com/affaan-m/ECC> (MIT, Copyright 
 - Credit ECC when you rely on it in a deliverable.
 
 ## Staying current
-Check the latest release before relying on a remembered detail: `gh release view --repo affaan-m/ECC` (or `npm view ecc-universal version`). Run `sb skill update` to refresh this skill itself.
+Check the latest release before relying on a remembered detail: `gh release view --repo affaan-m/ECC` (or `npm view ecc-universal version`). `sb` never contacts the network, so it cannot tell you about a new upstream release. Run `sb skill update` to refresh this skill itself.

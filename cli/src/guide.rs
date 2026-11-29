@@ -154,6 +154,7 @@ sb skill update [--check]   install or refresh the skills shipped with sb (a cha
 sb skill remove <name>
 
 A skill is a Markdown file with front matter (name, description), then the instructions.
+The skills shipped with sb (the repository skills, plus pointers to ECC and billion-context) come from `sb skill update`; `sb start` reports them as outdated after an upgrade.
 `sb context` lists the available skills; MCP clients use list_skills and get_skill.
 ";
 

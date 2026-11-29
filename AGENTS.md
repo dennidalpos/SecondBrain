@@ -8,7 +8,7 @@ SecondBrain is a single Rust binary, `sb`, in `cli/`. Everything else in the rep
 - [cli/tests/](cli/tests/) contains integration tests that use temporary data folders and Git repositories.
 - `.github/workflows/cli.yml`: fmt, clippy, tests and a release smoke run on Ubuntu, macOS and Windows.
 - `.github/workflows/release.yml` and `.github/scripts/third_party_licenses.py`: build the six release archives and attach them to a published release (or by hand, for an existing tag).
-- `.claude/skills/` and `.agents/skills/`: the same skills for Claude Code and for other agents; keep the two copies identical.
+- `.claude/skills/` and `.agents/skills/`: the same skills for Claude Code and for other agents; keep the two copies identical (a test checks it). The skills built into `sb` are listed in `BUNDLED` in `cli/src/skills.rs` and installed by `sb skill update`; a new one also needs its `cli/README.md` list, a `CHANGELOG.md` line and, for a third-party project, a `CREDITS.md` entry (link only, never copy upstream text).
 
 ## Checks
 Run from `cli/` before every commit:

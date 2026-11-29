@@ -5,6 +5,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ## [Unreleased]
 
 ### Added
+- `sb skill update` now ships 20 skills: the four repository skills, the pointers to ECC and billion-context, and 14 general ones (code audit, database work, security review, GitHub hardening, language checks for .NET, Go, Node, PHP, Python and PowerShell, web audits, site management and human writing). Third-party skills (Anthropic frontend-design, Vercel web-interface-guidelines, the impeccable summary) are not bundled and stay private.
+- `sb forget REPO [--dry-run]` deletes a dossier that no checkout uses any more. It refuses while a recorded folder still exists (run `sb unlink` there first) and copies the dossier to `<home>/backups/<dossier>-<time>/` before deleting it.
+- `sb relink` accepts a dossier with a GitHub identity when the checkout has no GitHub remote any more: the dossier is renamed to the checkout's local identity with its context, decisions and tasks, and a refusal still applies when the checkout keeps a GitHub remote, another dossier holds that identity, or the Git history differs.
 - `sb skill update [--check]` installs and refreshes the skills shipped with `sb`, keeping a changed copy as `SKILL.md.bak`; `sb start` shows a Skills status row and suggests the command when a bundled skill is missing or older than the build. A test keeps `.claude/skills` and `.agents/skills` identical.
 - Skill `billion-context`: a support skill that points to billion-context (MIT, by ranxianglei), a context-compression proxy for very long sessions. It copies nothing, warns that the proxy sees every request, requires the user's approval before installing and credits the author.
 - Skill `ecc`: a support skill that points to ECC (Everything Claude Code, MIT, by Affaan Mustafa) for specialised workflows. It copies nothing from ECC, names only official sources, requires the user's approval before installing anything and credits the author.

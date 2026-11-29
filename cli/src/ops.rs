@@ -532,8 +532,11 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
     home.require()?;
     let (root, identity) = checkout(folder)?;
     let root_path = Path::new(&root);
-    let target = home.resolve_repo(Some(spec), folder)?;
-    if !target.meta.identity.starts_with("local/") {
+    let mut target = home.resolve_repo(Some(spec), folder)?;
+    // A dossier with a GitHub identity is only relinked when this checkout has no GitHub remote
+    // any more (removed, or never existed): the dossier then takes the checkout's local identity.
+    let migrate = !target.meta.identity.starts_with("local/");
+    if migrate && !identity.starts_with("local/") {
         bail!(
             "{} has a GitHub remote; its dossier follows the remote, so there is nothing to relink",
             target.meta.identity
@@ -564,6 +567,18 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
             target.meta.identity
         );
     }
+    if migrate {
+        let new_dir = home.repos_dir().join(crate::store::slug(&identity));
+        if new_dir.exists() {
+            bail!("a dossier for {identity} already exists; resolve it before relinking");
+        }
+        let old = target.meta.identity.clone();
+        fs::rename(&target.dir, &new_dir)
+            .with_context(|| format!("moving the dossier of {old} to {}", new_dir.display()))?;
+        target.dir = new_dir;
+        target.meta.identity = identity.clone();
+        target.save_meta()?;
+    }
     target.with_lock(|| {
         let mut dossier = Dossier::load(&target.dir)?;
         if marker.is_some() {
@@ -583,6 +598,70 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
             dossier.meta.identity
         ))
     })
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes a dossier after copying it to `<home>/backups/<dossier>-<time>/`. A dossier that
+/// still records an existing folder is refused: `sb unlink` it there first.
+pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<String> {
+    home.require()?;
+    let target = home.resolve_repo(Some(spec), cwd)?;
+    let identity = &target.meta.identity;
+    let live: Vec<&String> = target
+        .meta
+        .paths
+        .iter()
+        .filter(|p| Path::new(p).is_dir())
+        .collect();
+    if !live.is_empty() {
+        bail!(
+            "{identity} is still linked to {}; run `sb unlink` there first (the dossier stays), then forget it",
+            live.iter()
+                .map(|p| p.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    let name = target
+        .dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("the dossier folder has no name"))?
+        .to_string();
+    let open = target.tasks()?.iter().filter(|t| t.is_open()).count();
+    let backup = home
+        .root
+        .join("backups")
+        .join(format!("{name}-{}", crate::date::now_secs()));
+    if dry_run {
+        return Ok(format!(
+            "Would delete the dossier of {identity} ({open} open task(s)) after copying it to {}.
+Nothing was changed.
+",
+            backup.display()
+        ));
+    }
+    copy_tree(&target.dir, &backup)?;
+    fs::remove_dir_all(&target.dir)
+        .with_context(|| format!("deleting {}", target.dir.display()))?;
+    Ok(format!(
+        "Deleted the dossier of {identity} ({open} open task(s)). A copy is in {}.
+",
+        backup.display()
+    ))
 }
 
 /// Removes the block and the pointer files that contain nothing else.

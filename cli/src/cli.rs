@@ -66,12 +66,20 @@ pub enum Cmd {
         /// Repository folder (default: the current folder)
         path: Option<PathBuf>,
     },
-    /// Point the dossier of a local repository (no GitHub remote) at the folder it moved to
+    /// Point a dossier at the folder it moved to, or at a checkout whose GitHub remote is gone
     Relink {
         /// Identity or name of the dossier, as listed by `sb repos`
         repo: String,
         /// The checkout's new folder (default: the current folder)
         path: Option<PathBuf>,
+    },
+    /// Delete a dossier that no checkout uses any more, after a backup in <home>/backups
+    Forget {
+        /// Identity or name of the dossier, as listed by `sb repos`
+        repo: String,
+        /// Show what would be deleted and change nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List the repositories
     Repos,
@@ -689,6 +697,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             Ok(s)
         }
         Cmd::Relink { repo, path } => ops::relink(&home, &repo, path.as_deref().unwrap_or(cwd)),
+        Cmd::Forget { repo, dry_run } => ops::forget(&home, &repo, cwd, dry_run),
         Cmd::Repos => {
             home.require()?;
             ops::repos_text(&home)

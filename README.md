@@ -42,7 +42,7 @@ sb run --dry-run       # preview an unattended run, nothing is executed
 sb check               # before every push
 ```
 
-Also: decisions (`sb decide`), sources and search (`sb kb add`, `sb search`), and backup or sync between machines (`sb export`, `sb import`, `sb sync`). In a connected chat, ask the agent: "Onboard this repository", or "Run the next 3 eligible tasks here".
+Also: decisions (`sb decide`), sources and search (`sb kb add`, `sb search`), skills (`sb skill update` installs and refreshes the ones shipped with `sb`, including pointers to the third-party projects ECC and billion-context), and backup or sync between machines (`sb export`, `sb import`, `sb sync`). In a connected chat, ask the agent: "Onboard this repository", or "Run the next 3 eligible tasks here".
 
 ## Build and test
 

@@ -11,7 +11,7 @@ Each row shows a command or parameter, a short description and an example. Inden
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |
 | `sb commands` | List every command with its parameters | `sb commands` |
 | `sb guide` | Explain commands and workflows | `sb guide onboarding` |
-| ↳ `<TOPIC>` | overview, commands, onboarding, tasks, chat, rules, skills, run, check or mcp (default: overview) | `sb guide chat` |
+| ↳ `<TOPIC>` | overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp (default: overview) | `sb guide chat` |
 | `sb` | Open the start screen | `sb` |
 | `sb help` | Show help for a command path | `sb help task add` |
 | ↳ `[COMMAND...]` | Command and optional subcommand | `sb help task add` |
@@ -37,9 +37,12 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `--no-files` | Do not write any file in the repository | `sb add --no-files` |
 | `sb unlink` | Remove the SecondBrain block from a repository | `sb unlink` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb unlink ./sample-project` |
-| `sb relink` | Point a local repository's dossier at its new folder | `sb relink sample-project` |
+| `sb relink` | Point a dossier at the folder it moved to, or at a checkout whose GitHub remote is gone | `sb relink sample-project` |
 | ↳ `<REPO>` | Identity or name of the dossier, as listed by `sb repos` (required) | `sb relink sample-project` |
 | ↳ `<PATH>` | The checkout's new folder (default: the current folder) | `sb relink sample-project ./sample-project` |
+| `sb forget` | Delete a dossier that no checkout uses any more, after a backup in <home>/backups | `sb forget sample-project` |
+| ↳ `<REPO>` | Identity or name of the dossier, as listed by `sb repos` (required) | `sb forget sample-project` |
+| ↳ `--dry-run` | Show what would be deleted and change nothing | `sb forget sample-project --dry-run` |
 | `sb repos` | List the repositories | `sb repos` |
 | `sb doctor` | Find and repair drifted folders, links and MCP registrations | `sb doctor` |
 | ↳ `--fix` | Repair what can be repaired without a decision | `sb doctor --fix` |

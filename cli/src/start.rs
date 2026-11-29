@@ -53,7 +53,11 @@ const GROUPS: &[Group] = &[
             ("unlink", "Remove the SecondBrain block from a repository"),
             (
                 "relink",
-                "Point a local repository's dossier at its new folder",
+                "Point a dossier at its new folder or a checkout without its remote",
+            ),
+            (
+                "forget",
+                "Delete a dossier no checkout uses, after a backup",
             ),
             ("repos", "List the repositories"),
             (

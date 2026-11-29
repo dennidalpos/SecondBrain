@@ -2662,6 +2662,78 @@ fn relink_refuses_a_github_dossier_and_a_folder_that_holds_work() {
 }
 
 #[test]
+fn relink_moves_a_github_dossier_to_a_checkout_whose_remote_is_gone() {
+    let home = temp("relink-gone-home");
+    let repo = git_repo("https://github.com/o/gone.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Keep me"]);
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+
+    // While the remote exists there is nothing to relink.
+    let err = sb_err(&home, &repo, &["relink", "github.com/o/gone"]);
+    assert!(err.contains("GitHub remote"), "{err}");
+
+    git(&["remote", "remove", "origin"]);
+    let out = sb(&home, &repo, &["relink", "github.com/o/gone"]);
+    assert!(out.contains("Relinked") && out.contains("local/"), "{out}");
+    assert!(sb(&home, &repo, &["task", "list"]).contains("Keep me"));
+    let repos = sb(&home, &repo, &["repos"]);
+    assert!(
+        repos.contains("local/") && !repos.contains("github.com/o/gone"),
+        "{repos}"
+    );
+    assert!(!sb(&home, &repo, &["doctor"]).contains("no longer exists"));
+}
+
+#[test]
+fn forget_deletes_an_unused_dossier_after_a_backup() {
+    let home = temp("forget-home");
+    let repo = git_repo("https://github.com/o/forgotten.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Keep a copy"]);
+
+    // A dossier that a checkout still uses is refused.
+    let err = sb_err(&home, &repo, &["forget", "github.com/o/forgotten"]);
+    assert!(
+        err.contains("still linked") && err.contains("sb unlink"),
+        "{err}"
+    );
+
+    sb(&home, &repo, &["unlink"]);
+    let outside = temp("forget-outside");
+    let dry = sb(
+        &home,
+        &outside,
+        &["forget", "github.com/o/forgotten", "--dry-run"],
+    );
+    assert!(
+        dry.contains("Would delete") && dry.contains("1 open"),
+        "{dry}"
+    );
+    assert!(sb(&home, &outside, &["repos"]).contains("forgotten"));
+
+    let out = sb(&home, &outside, &["forget", "github.com/o/forgotten"]);
+    assert!(out.contains("Deleted"), "{out}");
+    assert!(!sb(&home, &outside, &["repos"]).contains("forgotten"));
+    let backups: Vec<_> = fs::read_dir(home.join("backups")).unwrap().collect();
+    assert_eq!(backups.len(), 1);
+    let saved = backups[0].as_ref().unwrap().path();
+    assert!(fs::read_dir(saved.join("tasks")).unwrap().count() >= 1);
+}
+
+#[test]
 fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
     let home = temp("prepare-mcp-home");
     let repo = git_repo("https://example.invalid/fixtures/prepare-mcp.git");

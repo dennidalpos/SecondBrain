@@ -15,7 +15,47 @@ const BUNDLED: &[(&str, &str)] = &[
         "ci-failure-triage",
         include_str!("../../.claude/skills/ci-failure-triage/SKILL.md"),
     ),
+    (
+        "code-audit",
+        include_str!("../../.claude/skills/code-audit/SKILL.md"),
+    ),
+    (
+        "database-work",
+        include_str!("../../.claude/skills/database-work/SKILL.md"),
+    ),
+    (
+        "dotnet-wpf-checks",
+        include_str!("../../.claude/skills/dotnet-wpf-checks/SKILL.md"),
+    ),
     ("ecc", include_str!("../../.claude/skills/ecc/SKILL.md")),
+    (
+        "github-hardening",
+        include_str!("../../.claude/skills/github-hardening/SKILL.md"),
+    ),
+    (
+        "go-checks",
+        include_str!("../../.claude/skills/go-checks/SKILL.md"),
+    ),
+    (
+        "human-writing",
+        include_str!("../../.claude/skills/human-writing/SKILL.md"),
+    ),
+    (
+        "node-ts-checks",
+        include_str!("../../.claude/skills/node-ts-checks/SKILL.md"),
+    ),
+    (
+        "php-web-checks",
+        include_str!("../../.claude/skills/php-web-checks/SKILL.md"),
+    ),
+    (
+        "powershell-scripts",
+        include_str!("../../.claude/skills/powershell-scripts/SKILL.md"),
+    ),
+    (
+        "python-checks",
+        include_str!("../../.claude/skills/python-checks/SKILL.md"),
+    ),
     (
         "repo-map",
         include_str!("../../.claude/skills/repo-map/SKILL.md"),
@@ -27,6 +67,22 @@ const BUNDLED: &[(&str, &str)] = &[
     (
         "secondbrain-context",
         include_str!("../../.claude/skills/secondbrain-context/SKILL.md"),
+    ),
+    (
+        "security-review",
+        include_str!("../../.claude/skills/security-review/SKILL.md"),
+    ),
+    (
+        "ui-ux-review",
+        include_str!("../../.claude/skills/ui-ux-review/SKILL.md"),
+    ),
+    (
+        "web-site-management",
+        include_str!("../../.claude/skills/web-site-management/SKILL.md"),
+    ),
+    (
+        "web-ui-audit",
+        include_str!("../../.claude/skills/web-ui-audit/SKILL.md"),
     ),
 ];
 
