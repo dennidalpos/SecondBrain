@@ -227,35 +227,6 @@ fn archive_moves_old_done_tasks_and_decisions_and_stays_searchable() {
 }
 
 #[test]
-fn migrate_is_idempotent() {
-    let home = temp("home");
-    sb(&home, &home, &["init"]);
-    let export = home.join("export.json");
-    fs::write(&export, json!({"repositories": [{
-        "identity": "github.com/owner/old", "path": "D:/nowhere/old",
-        "tasks": [{"id": "T-1", "title": "#7 - First", "status": "blocked", "priority": "P1", "execution": "user_required"}],
-        "legacyTasks": [{"id": "L-1", "task": "Legacy plan item", "status": "planned"}]
-    }]}).to_string()).unwrap();
-    assert!(
-        sb(&home, &home, &["migrate", export.to_str().unwrap()])
-            .contains("2 tasks imported, 0 skipped")
-    );
-    assert!(
-        sb(&home, &home, &["migrate", export.to_str().unwrap()])
-            .contains("0 tasks imported, 2 skipped")
-    );
-    let list = sb(
-        &home,
-        &home,
-        &["task", "--repo", "github.com/owner/old", "list"],
-    );
-    assert_eq!(
-        list,
-        "#2 [todo] Legacy plan item\n#1 [blocked] P1 First (needs you)\n"
-    );
-}
-
-#[test]
 fn generated_mcp_config_resolves_a_relative_home_for_the_client() {
     let directory = temp("relative-mcp-home");
     let output = Command::new(env!("CARGO_BIN_EXE_sb"))
@@ -1645,41 +1616,6 @@ fn concurrent_decisions_preserve_every_append_and_fail_on_unreadable_data() {
     fs::write(&file, [0xff]).unwrap();
     assert!(d.add_decision("Further decision").is_err());
     assert_eq!(fs::read(file).unwrap(), [0xff]);
-}
-
-#[test]
-fn concurrent_migration_and_task_add_allocate_fresh_numbers_under_one_lock() {
-    let home = Home {
-        root: temp("migration-lock-home"),
-    };
-    home.init().unwrap();
-    let d = home
-        .create("example.invalid/fixtures/migration-lock")
-        .unwrap();
-    let export = temp("migration-lock-export").join("export.json");
-    let tasks: Vec<_> = (0..8)
-        .map(|i| json!({"id": format!("legacy-{i}"), "title": format!("Migrated {i}")}))
-        .collect();
-    fs::write(&export, json!({"repositories":[{"identity":"example.invalid/fixtures/migration-lock", "tasks":tasks}]}).to_string()).unwrap();
-    std::thread::scope(|scope| {
-        for _ in 0..2 {
-            scope.spawn(|| secondbrain::migrate::run(&home, &export, false).unwrap());
-        }
-        for i in 0..8 {
-            let d = &d;
-            scope.spawn(move || d.add_task(&format!("New {i}"), "", None, false).unwrap());
-        }
-    });
-    let tasks = d.tasks().unwrap();
-    assert_eq!(tasks.len(), 16);
-    assert_eq!(
-        tasks.iter().filter(|task| task.legacy_id.is_some()).count(),
-        8
-    );
-    assert_eq!(
-        tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
-        (1..=16).collect::<Vec<_>>()
-    );
 }
 
 #[test]

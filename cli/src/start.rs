@@ -115,10 +115,6 @@ const GROUPS: &[Group] = &[
             ),
             ("mcp", "Run the MCP server or register it with a client"),
             (
-                "migrate",
-                "Import the open tasks exported from SecondBrain 4",
-            ),
-            (
                 "import",
                 "Add a repository's AGENTS.md, CLAUDE.md and Cursor rules to its rules",
             ),

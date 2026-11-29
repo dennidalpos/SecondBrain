@@ -218,9 +218,6 @@ Use `sb prepare` to list the tasks waiting for input; an agent then interviews y
 | ↳ `--json` | Print findings as machine-readable JSON | `sb check --json` |
 | ↳ `--install-hook` | Install a Git pre-push hook that runs `sb check` | `sb check --install-hook` |
 | ↳ `--uninstall-hook` | Remove the pre-push hook installed by sb | `sb check --uninstall-hook` |
-| `sb migrate` | Import the open tasks exported from SecondBrain 4 | `sb migrate ./secondbrain-v4.json` |
-| ↳ `<FILE>` | Path to the export from SecondBrain 4 (required) | `sb migrate ./secondbrain-v4.json` |
-| ↳ `--link` | Also link AGENTS.md and CLAUDE.md in each recorded checkout | `sb migrate ./secondbrain-v4.json --link` |
 | `sb import` | Add a repository's AGENTS.md, CLAUDE.md and Cursor rules to its rules | `sb import` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb import ./sample-project` |
 | ↳ `--pack <FILE>` | Import a repository pack (.sbkb) written by `sb export --format sqlite` | `sb import --pack ./team.sbkb` |

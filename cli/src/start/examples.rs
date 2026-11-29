@@ -78,7 +78,6 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "text") => "\"Use SQLite for search because it works offline\"",
         (_, "query") => "\"login redirect\"",
         (_, "topic") => "chat",
-        ("sb migrate", "file") => "./secondbrain-v4.json",
         (_, "file") => "./SKILL.md",
         (_, "agent_file") => "./agent-profile/AGENTS.md",
         (_, "agent") => "codex",

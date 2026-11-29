@@ -6,7 +6,6 @@ use crate::guide;
 use crate::kb;
 use crate::mcp;
 use crate::mcp_install;
-use crate::migrate;
 use crate::ops;
 use crate::portable;
 use crate::run;
@@ -158,14 +157,6 @@ pub enum Cmd {
     Guide {
         /// overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp (default: overview)
         topic: Option<String>,
-    },
-    /// Import the open tasks exported from SecondBrain 4
-    Migrate {
-        /// Path to the export from SecondBrain 4
-        file: PathBuf,
-        /// Also link AGENTS.md and CLAUDE.md in each recorded checkout
-        #[arg(long)]
-        link: bool,
     },
     /// Scan what a push would publish for secrets, personal data and dossier text (exit 2 on findings)
     Check {
@@ -1058,7 +1049,6 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             }
         }
         Cmd::Guide { topic } => guide::text(topic.as_deref()).map_err(|e| anyhow::anyhow!(e)),
-        Cmd::Migrate { file, link } => migrate::run(&home, &file, link),
         Cmd::Check {
             path,
             history,

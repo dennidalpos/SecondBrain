@@ -13,7 +13,6 @@ pub mod index;
 pub mod kb;
 pub mod mcp;
 pub mod mcp_install;
-pub mod migrate;
 pub mod ops;
 pub mod portable;
 mod prepare;
