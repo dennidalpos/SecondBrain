@@ -1244,7 +1244,12 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                         let place = mcp_install::config_path(c, &dirs)
                             .map(|p| p.display().to_string())
                             .unwrap_or_else(|| "via `claude mcp add`".into());
-                        s.push_str(&format!("{:<15} {:<26} {place}\n", c.id, c.name));
+                        let name = if c.id == "copilot" {
+                            format!("{} (alias: vscode)", c.name)
+                        } else {
+                            c.name.to_string()
+                        };
+                        s.push_str(&format!("{:<15} {:<26} {place}\n", c.id, name));
                     }
                     Ok(s)
                 }

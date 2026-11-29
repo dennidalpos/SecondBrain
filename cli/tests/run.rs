@@ -78,6 +78,49 @@ fn opts(agent_cmd: Option<String>) -> RunOptions {
 }
 
 #[test]
+fn run_blocks_the_task_and_clears_its_claim_when_the_agent_cannot_start() {
+    let home_dir = temp("startup-home");
+    let repo = temp("startup-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Initial commit",
+        ],
+    );
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let identity = secondbrain::git::identity(&repo);
+    let (dossier, _) = home.find_or_create(&identity).unwrap();
+    let created = dossier
+        .add_task("Launch an agent", "", None, false)
+        .unwrap();
+    let invalid = temp("startup-agent").join("fake.exe");
+    fs::write(&invalid, "Not an executable file").unwrap();
+
+    let error = run::run(
+        &home,
+        &repo,
+        opts(Some(format!("\"{}\"", invalid.display()))),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("starting"), "{error:#}");
+    let task = dossier.task(created.id).unwrap();
+    assert_eq!(task.status, Status::Blocked);
+    assert!(task.claimed_by.is_none() && task.claimed_until.is_none());
+    assert!(task.body.contains("Could not run the agent"));
+    assert!(!task.body.contains("Log:"));
+}
+
+#[test]
 fn run_commits_done_work_on_its_own_branch() {
     let home_dir = temp("home");
     let repo = temp("repo");

@@ -893,7 +893,23 @@ pub fn run(
         };
 
         let input = prompt(&d, &root, &branch, &t, &shell);
-        let exec = execute(&task_agent, &root_path, &input, timeout)?;
+        let exec = match execute(&task_agent, &root_path, &input, timeout) {
+            Ok(exec) => exec,
+            Err(error) => {
+                d.finish_owned_claim(&t, |task| {
+                    task.status = Status::Blocked;
+                    task.body = note(
+                        &task.body,
+                        &agent.name,
+                        &format!("Could not run the agent: {error:#}"),
+                        None,
+                    );
+                    Ok(())
+                })
+                .with_context(|| format!("{error:#}; recording the run failure"))?;
+                return Err(error);
+            }
+        };
         let log = logs.join(format!("{}-{}.log", date::stamp(), t.id));
         write_atomic(
             &log,
@@ -925,7 +941,7 @@ pub fn run(
                     &task.body,
                     &agent.name,
                     &format!("the agent switched to branch {now_branch}; run stopped"),
-                    &log,
+                    Some(&log),
                 );
                 Ok(())
             })?;
@@ -974,7 +990,7 @@ pub fn run(
             Some(c) => format!("{label}; commit {c} on {branch}"),
             None => format!("{label}; no file changed"),
         };
-        task.body = note(&task.body, &agent.name, &detail, &log);
+        task.body = note(&task.body, &agent.name, &detail, Some(&log));
         Ok(detail)
         })?;
 
@@ -998,12 +1014,11 @@ pub fn run(
     Ok(s)
 }
 
-fn note(body: &str, agent: &str, detail: &str, log: &Path) -> String {
-    let entry = format!(
-        "## sb run {} ({agent})\n\n{detail}. Log: {}",
-        date::today(),
-        log.display()
-    );
+fn note(body: &str, agent: &str, detail: &str, log: Option<&Path>) -> String {
+    let mut entry = format!("## sb run {} ({agent})\n\n{detail}.", date::today());
+    if let Some(log) = log {
+        entry.push_str(&format!(" Log: {}", log.display()));
+    }
     if body.trim().is_empty() {
         entry
     } else {

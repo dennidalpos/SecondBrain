@@ -302,6 +302,59 @@ fn mcp_install_respects_the_devin_config_home() {
 }
 
 #[test]
+fn vscode_installs_native_copilot_and_manages_the_editor_profile_separately() {
+    let directory = temp("vscode-config-home");
+    let config = if cfg!(target_os = "macos") {
+        directory.join("Library/Application Support")
+    } else {
+        directory.join("config")
+    };
+    let editor = config.join("Code/User/mcp.json");
+    let copilot = directory.join("copilot/mcp-config.json");
+    let run = |action, client| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&directory)
+            .env("HOME", &directory)
+            .env("USERPROFILE", &directory)
+            .env("APPDATA", &config)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("COPILOT_HOME", directory.join("copilot"))
+            .args(["--home", "data", "mcp", action, "--client", client])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    let original = "{\n  // editor settings\n  \"servers\": {},\n}\n";
+    fs::create_dir_all(editor.parent().unwrap()).unwrap();
+    fs::write(&editor, original).unwrap();
+
+    run("install", "vscode");
+    let native = fs::read_to_string(&copilot).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&native).unwrap();
+    assert_eq!(value["mcpServers"]["secondbrain"]["type"], "stdio");
+    assert_eq!(fs::read_to_string(&editor).unwrap(), original);
+    run("install", "vscode-local");
+    assert!(
+        fs::read_to_string(&editor)
+            .unwrap()
+            .contains("// editor settings")
+    );
+    assert_eq!(
+        fs::read_to_string(editor.with_extension("json.sb-backup")).unwrap(),
+        original
+    );
+    run("uninstall", "vscode-local");
+    assert!(!fs::read_to_string(&editor).unwrap().contains("secondbrain"));
+    assert_eq!(fs::read_to_string(&copilot).unwrap(), native);
+    run("uninstall", "copilot");
+    assert!(
+        !fs::read_to_string(&copilot)
+            .unwrap()
+            .contains("secondbrain")
+    );
+}
+
+#[test]
 fn mcp_round_trip() {
     let home_dir = temp("home");
     let repo = git_repo("https://github.com/owner/mcp.git");
@@ -2659,6 +2712,64 @@ fn relink_refuses_a_github_dossier_and_a_folder_that_holds_work() {
         .to_string();
     let err = sb_err(&home, &b, &["relink", &identity]);
     assert!(err.contains("already belongs"), "{err}");
+}
+
+#[test]
+fn relink_leaves_the_existing_dossier_in_place_on_a_history_mismatch() {
+    let home = temp("relink-history-home");
+    let parent = temp("relink-history-checkouts");
+    let source = parent.join("source");
+    let destination = parent.join("destination");
+    sb(&home, &parent, &["init"]);
+    for (checkout, message) in [(&source, "First history"), (&destination, "Other history")] {
+        fs::create_dir(checkout).unwrap();
+        git_in(checkout, &["init", "-q"]);
+        git_in(
+            checkout,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                message,
+            ],
+        );
+        sb(&home, checkout, &["add", "--no-files"]);
+    }
+    let data = Home::resolve(Some(&home)).unwrap();
+    let existing = data.resolve_repo(None, &destination).unwrap();
+    let before = fs::read(existing.dir.join(secondbrain::store::PATHS_FILE)).unwrap();
+    let error = sb_err(&home, &destination, &["relink", "source"]);
+    assert!(error.contains("different Git history"), "{error}");
+    assert_eq!(
+        fs::read(existing.dir.join(secondbrain::store::PATHS_FILE)).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn relink_resolves_the_destination_to_the_transferred_dossier() {
+    let home = temp("relink-transfer-home");
+    let source = temp("relink-transfer-source");
+    let destination = temp("relink-transfer-dest");
+    git_in(&source, &["init", "-q"]);
+    git_in(&destination, &["init", "-q"]);
+    sb(&home, &source, &["init"]);
+    sb(&home, &source, &["add", "--no-files"]);
+    sb(&home, &source, &["task", "add", "Transferred work"]);
+    sb(&home, &destination, &["add", "--no-files"]);
+
+    let data = Home::resolve(Some(&home)).unwrap();
+    let source_dossier = data.resolve_repo(None, &source).unwrap();
+    sb(
+        &home,
+        &destination,
+        &["relink", &source_dossier.meta.identity],
+    );
+    assert!(sb(&home, &destination, &["task", "list"]).contains("Transferred work"));
 }
 
 #[test]

@@ -7,11 +7,14 @@
 
 use crate::store::{read_optional, write_atomic};
 use anyhow::{Context as _, Result, anyhow, bail};
+use jsonc_parser::ParseOptions;
+use jsonc_parser::cst::{CstInputValue, CstRootNode};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike};
 
 pub const SERVER: &str = "secondbrain";
 
@@ -19,6 +22,8 @@ pub const SERVER: &str = "secondbrain";
 enum Format {
     /// `{ "<key>": { "secondbrain": {...} } }`
     Json { key: &'static str, typed: bool },
+    /// VS Code's editor-managed `servers` object permits comments and trailing commas.
+    VsCodeJsonc,
     /// `[mcp_servers.secondbrain]` in a TOML file.
     CodexToml,
     /// The client's own `claude mcp add` command.
@@ -60,16 +65,13 @@ pub const CLIENTS: &[Client] = &[
         },
     },
     Client {
-        id: "vscode",
-        name: "VS Code (user mcp.json)",
-        format: Format::Json {
-            key: "servers",
-            typed: true,
-        },
+        id: "vscode-local",
+        name: "VS Code (editor-managed mcp.json)",
+        format: Format::VsCodeJsonc,
     },
     Client {
         id: "copilot",
-        name: "GitHub Copilot CLI (global)",
+        name: "GitHub Copilot CLI and VS Code",
         format: Format::Json {
             key: "mcpServers",
             typed: false,
@@ -147,12 +149,17 @@ fn claude_user_config(dirs: &Dirs) -> PathBuf {
 }
 
 pub fn find(id: &str) -> Result<Client> {
-    CLIENTS.iter().copied().find(|c| c.id == id).ok_or_else(|| {
-        anyhow!(
-            "unknown client '{id}'; use one of: {}",
-            CLIENTS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ")
-        )
-    })
+    let canonical = if id == "vscode" { "copilot" } else { id };
+    CLIENTS
+        .iter()
+        .copied()
+        .find(|c| c.id == canonical)
+        .ok_or_else(|| {
+            anyhow!(
+                "unknown client '{id}'; use vscode (an alias for copilot) or one of: {}",
+                CLIENTS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ")
+            )
+        })
 }
 
 /// The configuration file of a client (None for clients configured through their own command).
@@ -163,7 +170,7 @@ pub fn config_path(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
             .unwrap_or_else(|| dirs.home.join(".codex"))
             .join("config.toml"),
         "cursor" => dirs.home.join(".cursor").join("mcp.json"),
-        "vscode" => dirs.config.join("Code").join("User").join("mcp.json"),
+        "vscode-local" => dirs.config.join("Code").join("User").join("mcp.json"),
         "copilot" => env_path("COPILOT_HOME")
             .unwrap_or_else(|| dirs.home.join(".copilot"))
             .join("mcp-config.json"),
@@ -239,7 +246,7 @@ fn entry(launch: &Launch, typed: bool) -> Value {
 fn client_entry(client: &Client, launch: &Launch, typed: bool) -> Value {
     let mut value = entry(launch, typed);
     if client.id == "copilot" {
-        value["type"] = json!("local");
+        value["type"] = json!("stdio");
         value["tools"] = json!(["*"]);
     }
     value
@@ -285,60 +292,209 @@ pub fn json_uninstall(text: &str, key: &str) -> Result<Option<String>> {
         .transpose()?)
 }
 
-fn toml_string(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
+const VSCODE_SERVERS: &str = "servers";
+const JSONC: ParseOptions = ParseOptions {
+    allow_comments: true,
+    allow_trailing_commas: true,
+    allow_loose_object_property_names: false,
+    allow_missing_commas: false,
+    allow_single_quoted_strings: false,
+    allow_hexadecimal_numbers: false,
+    allow_unary_plus_numbers: false,
+    allow_bare_decimal_point_numbers: false,
+    allow_non_finite_numbers: false,
+    allow_extended_string_escapes: false,
+};
+
+fn jsonc_string(object: &jsonc_parser::cst::CstObject, key: &str) -> Option<String> {
+    object
+        .get(key)?
+        .value()?
+        .as_string_lit()?
+        .decoded_value()
+        .ok()
+}
+
+fn jsonc_set(
+    object: &jsonc_parser::cst::CstObject,
+    key: &str,
+    value: CstInputValue,
+    expected: Value,
+) {
+    if let Some(prop) = object.get(key) {
+        let old = prop.value().and_then(|node| {
+            jsonc_parser::parse_to_serde_value::<Value>(&node.to_string(), &JSONC).ok()
+        });
+        if old.as_ref() != Some(&expected) {
+            prop.set_value(value);
+        }
+    } else {
+        object.append(key, value);
+    }
+}
+
+fn vscode_edit(text: &str, launch: Option<&Launch>) -> Result<Option<String>> {
+    let content = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let document = CstRootNode::parse(content, &JSONC).context("parsing VS Code MCP JSONC")?;
+    if let Some(launch) = launch {
+        let root = document
+            .object_value_or_create()
+            .context("the file is not a JSON object")?;
+        let servers = root
+            .object_value_or_create(VSCODE_SERVERS)
+            .context("'servers' is not a JSON object")?;
+        let server = servers
+            .object_value_or_create(SERVER)
+            .context("'secondbrain' is not a JSON object")?;
+        if server.get("url").is_some() {
+            bail!(
+                "'secondbrain' is configured as a remote server; remove that entry before registering a local server"
+            );
+        }
+        jsonc_set(&server, "type", "stdio".into(), json!("stdio"));
+        jsonc_set(
+            &server,
+            "command",
+            launch.command.as_str().into(),
+            json!(launch.command),
+        );
+        jsonc_set(&server, "args", vec!["mcp"].into(), json!(["mcp"]));
+        if let Some(home) = &launch.sb_home {
+            let env = server
+                .object_value_or_create("env")
+                .context("'env' is not a JSON object")?;
+            jsonc_set(&env, "SB_HOME", home.as_str().into(), json!(home));
+        } else if let Some(prop) = server
+            .object_value("env")
+            .and_then(|env| env.get("SB_HOME"))
+        {
+            prop.remove();
+        }
+    } else if let Some(prop) = document
+        .object_value()
+        .and_then(|root| root.object_value(VSCODE_SERVERS))
+        .and_then(|servers| servers.get(SERVER))
+    {
+        prop.remove();
+    }
+    let edited = document.to_string();
+    if edited == content {
+        return Ok(None);
+    }
+    CstRootNode::parse(&edited, &JSONC).context("validating edited VS Code MCP JSONC")?;
+    Ok(Some(format!(
+        "{}{}",
+        &text[..text.len() - content.len()],
+        edited
+    )))
+}
+
+const CODEX_SERVERS: &str = "mcp_servers";
+
+fn toml_table<'a>(parent: &'a mut dyn TableLike, key: &str) -> Result<&'a mut dyn TableLike> {
+    if !parent.contains_key(key) {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        parent.insert(key, Item::Table(table));
+    }
+    parent
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| anyhow!("'{key}' is not a TOML table"))
+}
+
+fn toml_set(table: &mut dyn TableLike, key: &str, mut value: toml_edit::Value) {
+    if let Some(old) = table.get(key).and_then(Item::as_value) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    if let Some(old) = table.get_mut(key) {
+        *old = Item::Value(value);
+    } else {
+        table.insert(key, Item::Value(value));
+    }
 }
 
 fn codex_block(launch: &Launch) -> String {
-    let mut b = format!(
-        "[mcp_servers.{SERVER}]\ncommand = {}\nargs = [\"mcp\"]\n",
-        toml_string(&launch.command)
-    );
-    if let Some(h) = &launch.sb_home {
-        b.push_str(&format!("env = {{ SB_HOME = {} }}\n", toml_string(h)));
-    }
-    b
+    let mut document = DocumentMut::new();
+    let mut servers = Table::new();
+    servers.set_implicit(true);
+    let mut server = Table::new();
+    configure_codex(&mut server, launch).expect("new Codex table");
+    servers.insert(SERVER, Item::Table(server));
+    document.insert(CODEX_SERVERS, Item::Table(servers));
+    document.to_string()
 }
 
-/// The byte range of `[mcp_servers.secondbrain]` and its keys, up to the next table header.
-fn codex_span(text: &str) -> Option<(usize, usize)> {
-    let header = format!("[mcp_servers.{SERVER}]");
-    let mut offset = 0;
-    let mut start = None;
-    for line in text.split_inclusive('\n') {
-        let t = line.trim();
-        if start.is_none() && t == header {
-            start = Some(offset);
-        } else if start.is_some() && t.starts_with('[') {
-            return Some((start?, offset));
+fn configure_codex(server: &mut dyn TableLike, launch: &Launch) -> Result<()> {
+    if server.contains_key("url") {
+        bail!(
+            "'secondbrain' is configured as a remote server; remove that entry before registering a local server"
+        );
+    }
+    if server.get("command").and_then(Item::as_str) != Some(launch.command.as_str()) {
+        toml_set(server, "command", launch.command.as_str().into());
+    }
+    if !server
+        .get("args")
+        .and_then(Item::as_array)
+        .is_some_and(|args| {
+            args.len() == 1 && args.get(0).and_then(toml_edit::Value::as_str) == Some("mcp")
+        })
+    {
+        let mut args = Array::new();
+        args.push("mcp");
+        toml_set(server, "args", args.into());
+    }
+    if let Some(home) = &launch.sb_home {
+        if !server.contains_key("env") {
+            toml_set(server, "env", InlineTable::new().into());
         }
-        offset += line.len();
-    }
-    start.map(|s| (s, text.len()))
-}
-
-pub fn codex_install(text: &str, launch: &Launch) -> Option<String> {
-    let block = codex_block(launch);
-    match codex_span(text) {
-        Some((s, e)) if text[s..e].trim_end() == block.trim_end() => None,
-        Some((s, e)) => {
-            let tail = &text[e..];
-            let sep = if tail.is_empty() { "" } else { "\n" };
-            Some(format!("{}{block}{sep}{tail}", &text[..s]))
+        let env = toml_table(server, "env")?;
+        if env.get("SB_HOME").and_then(Item::as_str) != Some(home.as_str()) {
+            toml_set(env, "SB_HOME", home.as_str().into());
         }
-        None if text.trim().is_empty() => Some(block),
-        None => Some(format!("{}\n\n{block}", text.trim_end())),
+    } else if let Some(env) = server.get_mut("env").and_then(Item::as_table_like_mut)
+        && env.remove("SB_HOME").is_some()
+        && env.is_empty()
+    {
+        server.remove("env");
     }
+    Ok(())
 }
 
-pub fn codex_uninstall(text: &str) -> Option<String> {
-    let (s, e) = codex_span(text)?;
-    let before = text[..s].trim_end();
-    let after = text[e..].trim_start_matches(['\r', '\n']);
-    Some(match (before.is_empty(), after.is_empty()) {
-        (true, _) => after.to_string(),
-        (false, true) => format!("{before}\n"),
-        (false, false) => format!("{before}\n\n{after}"),
+fn codex_edit(text: &str, launch: Option<&Launch>) -> Result<Option<String>> {
+    let mut document = parse_codex(text)?;
+    let original = document.to_string();
+    if let Some(launch) = launch {
+        let servers = toml_table(document.as_table_mut(), CODEX_SERVERS)?;
+        let server = toml_table(servers, SERVER)?;
+        configure_codex(server, launch)?;
+    } else if let Some(servers) = document
+        .get_mut(CODEX_SERVERS)
+        .and_then(Item::as_table_like_mut)
+    {
+        servers.remove(SERVER);
+    }
+    let edited = document.to_string();
+    if edited == original {
+        return Ok(None);
+    }
+    parse_codex(&edited).context("validating edited Codex MCP TOML")?;
+    Ok(Some(edited))
+}
+
+fn parse_codex(text: &str) -> Result<DocumentMut> {
+    text.parse::<DocumentMut>().map_err(|error| {
+        // The parser's full diagnostic echoes the line, which may contain credentials.
+        if let Some(span) = error.span() {
+            anyhow!(
+                "invalid Codex MCP TOML at byte {}: {}",
+                span.start,
+                error.message()
+            )
+        } else {
+            anyhow!("invalid Codex MCP TOML: {}", error.message())
+        }
     })
 }
 
@@ -392,12 +548,30 @@ pub fn registered(
 ) -> Option<(String, Option<String>)> {
     match client.format {
         Format::Json { key, .. } => json_registration(&config_path(client, dirs)?, key),
+        Format::VsCodeJsonc => {
+            let text = fs::read_to_string(config_path(client, dirs)?).ok()?;
+            let content = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let document = CstRootNode::parse(content, &JSONC).ok()?;
+            let server = document
+                .object_value()?
+                .object_value(VSCODE_SERVERS)?
+                .object_value(SERVER)?;
+            let home = server
+                .object_value("env")
+                .and_then(|env| jsonc_string(&env, "SB_HOME"));
+            Some((jsonc_string(&server, "command")?, home))
+        }
         Format::CodexToml => {
             let text = fs::read_to_string(config_path(client, dirs)?).ok()?;
-            let (start, end) = codex_span(&text)?;
-            let block = &text[start..end];
-            let command = toml_value(block, "command")?;
-            Some((command, toml_value(block, "SB_HOME")))
+            let document = text.parse::<DocumentMut>().ok()?;
+            let server = document.get(CODEX_SERVERS)?.get(SERVER)?;
+            let command = server.get("command")?.as_str()?.to_string();
+            let home = server
+                .get("env")
+                .and_then(|env| env.get("SB_HOME"))
+                .and_then(Item::as_str)
+                .map(String::from);
+            Some((command, home))
         }
         Format::ClaudeCli => {
             if let Some(entry) = json_registration(&claude_user_config(dirs), "mcpServers") {
@@ -436,17 +610,6 @@ fn json_registration(path: &Path, key: &str) -> Option<(String, Option<String>)>
     Some((command, home.map(String::from)))
 }
 
-/// The quoted string after `key` in a small TOML block (`command = "x"`, `env = { SB_HOME = "y" }`).
-fn toml_value(block: &str, key: &str) -> Option<String> {
-    let at = block.find(key)?;
-    let rest = &block[at + key.len()..];
-    let quote = rest.find('"')?;
-    serde_json::Deserializer::from_str(&rest[quote..])
-        .into_iter::<String>()
-        .next()?
-        .ok()
-}
-
 const RESTART: &str = "Restart the client so it loads the change.";
 
 pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> {
@@ -476,31 +639,19 @@ pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> 
                 client.name
             ))
         }
-        Format::Json { key, typed } => {
-            let path = config_path(client, dirs).expect("json clients have a path");
+        format => {
+            let path = config_path(client, dirs).expect("file-based client");
             let old = read_optional(&path)?.unwrap_or_default();
-            let new = json_install(&old, key, client_entry(client, launch, typed))
-                .with_context(|| format!("{}", path.display()))?;
-            match new {
-                None => Ok(format!(
-                    "{} already has {SERVER}: {}\n",
-                    client.name,
-                    path.display()
-                )),
-                Some(new) => {
-                    write_with_backup(&path, &new)?;
-                    Ok(format!(
-                        "Added {SERVER} to {}: {}. {RESTART}\n",
-                        client.name,
-                        path.display()
-                    ))
+            let new = match format {
+                Format::Json { key, typed } => {
+                    json_install(&old, key, client_entry(client, launch, typed))
                 }
+                Format::VsCodeJsonc => vscode_edit(&old, Some(launch)),
+                Format::CodexToml => codex_edit(&old, Some(launch)),
+                Format::ClaudeCli => unreachable!(),
             }
-        }
-        Format::CodexToml => {
-            let path = config_path(client, dirs).expect("codex has a path");
-            let old = read_optional(&path)?.unwrap_or_default();
-            match codex_install(&old, launch) {
+            .with_context(|| format!("{}", path.display()))?;
+            match new {
                 None => Ok(format!(
                     "{} already has {SERVER}: {}\n",
                     client.name,
@@ -528,21 +679,17 @@ pub fn uninstall(client: &Client, dirs: &Dirs) -> Result<String> {
             }
             ok
         }
-        Format::Json { key, .. } => {
-            let path = config_path(client, dirs).expect("json clients have a path");
+        format => {
+            let path = config_path(client, dirs).expect("file-based client");
             let old = read_optional(&path)?.unwrap_or_default();
-            match json_uninstall(&old, key).with_context(|| format!("{}", path.display()))? {
-                Some(new) => {
-                    write_with_backup(&path, &new)?;
-                    true
-                }
-                None => false,
+            let new = match format {
+                Format::Json { key, .. } => json_uninstall(&old, key),
+                Format::VsCodeJsonc => vscode_edit(&old, None),
+                Format::CodexToml => codex_edit(&old, None),
+                Format::ClaudeCli => unreachable!(),
             }
-        }
-        Format::CodexToml => {
-            let path = config_path(client, dirs).expect("codex has a path");
-            let old = read_optional(&path)?.unwrap_or_default();
-            match codex_uninstall(&old) {
+            .with_context(|| format!("{}", path.display()))?;
+            match new {
                 Some(new) => {
                     write_with_backup(&path, &new)?;
                     true
@@ -580,6 +727,11 @@ pub fn config_text(client: &Client, dirs: &Dirs, launch: &Launch) -> String {
                 path.display(),
                 serde_json::to_string_pretty(&snippet).unwrap_or_default()
             )
+        }
+        Format::VsCodeJsonc => {
+            let path = config_path(client, dirs).expect("VS Code has a path");
+            let snippet = json!({VSCODE_SERVERS: {SERVER: entry(launch, true)}});
+            format!("Add to {}:\n{snippet:#}\n", path.display())
         }
         Format::CodexToml => {
             let path = config_path(client, dirs).expect("codex has a path");
@@ -664,25 +816,92 @@ mod tests {
     }
 
     #[test]
-    fn codex_toml_block() {
-        let text = "model = \"o4\"\n\n[mcp_servers.other]\ncommand = \"x\"\n";
-        let new = codex_install(text, &launch(None)).unwrap();
-        assert!(new.starts_with(text.trim_end()));
-        assert!(new.contains(
-            "[mcp_servers.secondbrain]\ncommand = \"C:\\\\Tools\\\\sb.exe\"\nargs = [\"mcp\"]\n"
-        ));
-        assert!(codex_install(&new, &launch(None)).is_none());
-        let changed = codex_install(&new, &launch(Some("D:/b"))).unwrap();
-        assert_eq!(changed.matches("[mcp_servers.secondbrain]").count(), 1);
-        assert!(changed.contains("env = { SB_HOME = \"D:/b\" }"));
-        let middle = format!("{}\n[profiles.x]\nmodel = \"y\"\n", changed.trim_end());
-        let again = codex_install(&middle, &launch(None)).unwrap();
-        assert!(again.contains("[profiles.x]") && !again.contains("SB_HOME"));
-        assert_eq!(
-            codex_uninstall(&again).unwrap(),
-            "model = \"o4\"\n\n[mcp_servers.other]\ncommand = \"x\"\n\n[profiles.x]\nmodel = \"y\"\n"
+    fn codex_edits_a_commented_header_and_preserves_other_settings() {
+        let text = concat!(
+            "model = 'example'\n\n",
+            "[mcp_servers.'secondbrain'] # keep this header\n",
+            "command = 'sb' # keep this comment\nargs = ['old']\nenabled = false\n\n",
+            "[mcp_servers.secondbrain.env]\nOTHER = 'keep'\n\n",
+            "[mcp_servers.other]\ncommand = 'x'\n",
         );
-        assert!(codex_uninstall(text).is_none());
+        let launch = launch(Some("D:/brain"));
+        let edited = codex_edit(text, Some(&launch)).unwrap().unwrap();
+        assert!(edited.contains("[mcp_servers.'secondbrain'] # keep this header"));
+        assert!(edited.contains("# keep this comment"));
+        let doc: DocumentMut = edited.parse().unwrap();
+        let server = &doc[CODEX_SERVERS][SERVER];
+        assert_eq!(server["command"].as_str(), Some(launch.command.as_str()));
+        assert_eq!(server["enabled"].as_bool(), Some(false));
+        assert_eq!(server["env"]["OTHER"].as_str(), Some("keep"));
+        assert_eq!(server["env"]["SB_HOME"].as_str(), Some("D:/brain"));
+        assert!(codex_edit(&edited, Some(&launch)).unwrap().is_none());
+
+        let removed = codex_edit(&edited, None).unwrap().unwrap();
+        let doc: DocumentMut = removed.parse().unwrap();
+        assert!(doc[CODEX_SERVERS].get(SERVER).is_none());
+        assert_eq!(doc[CODEX_SERVERS]["other"]["command"].as_str(), Some("x"));
+        assert!(codex_edit(&removed, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn codex_creates_updates_and_validates_an_entry() {
+        let with_home = launch(Some("D:/brain"));
+        let without_home = launch(None);
+        let created = codex_edit("", Some(&with_home)).unwrap().unwrap();
+        assert!(created.contains("[mcp_servers.secondbrain]\n"));
+        assert!(created.contains("SB_HOME"));
+        let updated = codex_edit(&created, Some(&without_home)).unwrap().unwrap();
+        assert!(!updated.contains("SB_HOME"));
+        assert_eq!(codex_edit(&updated, None).unwrap().as_deref(), Some(""));
+        let malformed = format!("{created}\n[mcp_servers.secondbrain]\n");
+        assert!(codex_edit(&malformed, Some(&with_home)).is_err());
+        assert!(codex_edit(&malformed, None).is_err());
+        assert!(
+            codex_edit("[mcp_servers] # keep\n", None)
+                .unwrap()
+                .is_none()
+        );
+        let inline = "mcp_servers = { other = { command = 'x' } }\n";
+        let edited = codex_edit(inline, Some(&with_home)).unwrap().unwrap();
+        let doc: DocumentMut = edited.parse().unwrap();
+        assert_eq!(
+            doc[CODEX_SERVERS][SERVER]["command"].as_str(),
+            Some(with_home.command.as_str())
+        );
+        assert_eq!(doc[CODEX_SERVERS]["other"]["command"].as_str(), Some("x"));
+    }
+
+    #[test]
+    fn vscode_edits_jsonc_and_preserves_comments() {
+        let text = concat!(
+            "\u{feff}{\r\n  // existing servers\r\n  \"servers\": {\r\n",
+            "    \"other\": { \"command\": \"echo // literal\", }, // keep\r\n",
+            "    \"secondbrain\": { \"command\": \"old\", \"env\": { \"OTHER\": \"keep\", }, },\r\n",
+            "  },\r\n  \"inputs\": [], // keep inputs\r\n}\r\n",
+        );
+        let launch = launch(Some("D:/brain"));
+        let edited = vscode_edit(text, Some(&launch)).unwrap().unwrap();
+        assert!(edited.starts_with('\u{feff}'));
+        for preserved in [
+            "// existing servers",
+            "\"echo // literal\"",
+            "// keep\r\n",
+            "// keep inputs",
+        ] {
+            assert!(edited.contains(preserved), "{edited}");
+        }
+        let content = edited.strip_prefix('\u{feff}').unwrap();
+        let value: Value = jsonc_parser::parse_to_serde_value(content, &JSONC).unwrap();
+        let server = &value[VSCODE_SERVERS][SERVER];
+        assert_eq!(server["command"], launch.command);
+        assert_eq!(server["env"]["OTHER"], "keep");
+        assert_eq!(server["env"]["SB_HOME"], "D:/brain");
+        assert!(vscode_edit(&edited, Some(&launch)).unwrap().is_none());
+        let removed = vscode_edit(&edited, None).unwrap().unwrap();
+        assert!(!removed.contains("\"secondbrain\""));
+        assert!(removed.contains("// keep inputs") && removed.contains("echo // literal"));
+        assert!(vscode_edit(&removed, None).unwrap().is_none());
+        assert!(vscode_edit(r#"{"servers": {} "missingComma": 1}"#, Some(&launch)).is_err());
     }
 
     #[test]
@@ -717,14 +936,17 @@ mod tests {
             p("claude-desktop").unwrap(),
             "/c/Claude/claude_desktop_config.json"
         );
-        assert_eq!(p("vscode").unwrap(), "/c/Code/User/mcp.json");
+        assert_eq!(p("vscode-local").unwrap(), "/c/Code/User/mcp.json");
         let copilot = env_path("COPILOT_HOME")
             .unwrap_or_else(|| dirs.home.join(".copilot"))
             .join("mcp-config.json");
         let client = find("copilot").unwrap();
-        assert_eq!(config_path(&client, &dirs), Some(copilot));
+        assert_eq!(config_path(&client, &dirs), Some(copilot.clone()));
+        let vscode = find("vscode").unwrap();
+        assert_eq!(vscode.id, client.id);
+        assert_eq!(config_path(&vscode, &dirs), Some(copilot));
         let config = client_entry(&client, &launch(Some("D:/brain")), false);
-        assert_eq!(config["type"], "local");
+        assert_eq!(config["type"], "stdio");
         assert_eq!(config["tools"], json!(["*"]));
         assert_eq!(p("cursor").unwrap(), "/h/.cursor/mcp.json");
         let codex = env_path("CODEX_HOME")

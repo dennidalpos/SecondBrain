@@ -201,7 +201,7 @@ Agent flow (MCP, with the client's structured question tool, for example AskUser
 
 const MCP: &str = "\
 sb mcp                       serve MCP on standard input and output
-sb mcp install [--client c]  register it (claude-desktop, claude-code, codex, cursor, vscode, copilot, windsurf, devin, gemini)
+sb mcp install [--client c]  register it (claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin, gemini)
 sb mcp uninstall|config|clients
 
 Tools: list_repos, link_repo, get_context, list_tasks, get_task, add_task, update_task, ready_tasks, claim_task,

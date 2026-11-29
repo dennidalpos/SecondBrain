@@ -542,24 +542,19 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
             target.meta.identity
         );
     }
-    if let Some(current) = home.find_checkout(&identity, root_path)?
-        && current.dir != target.dir
-    {
-        let empty = current.context().trim().is_empty() && current.tasks()?.is_empty();
-        if !empty {
-            bail!(
-                "this folder already belongs to {} and that dossier holds work; run `sb unlink` here first, or relink that one",
-                current.meta.identity
-            );
-        }
-        current.with_lock(|| {
-            let mut other = Dossier::load(&current.dir)?;
-            other.remove_path(&root);
-            other.save_meta()
-        })?;
-    }
     let marker = git::root_commit(root_path);
-    if let (Some(recorded), Some(actual)) = (&target.meta.root, &marker)
+    // Older dossiers may predate root recording. A still available checkout supplies it.
+    let recorded = target.meta.root.clone().or_else(|| {
+        target.meta.paths.iter().find_map(|path| {
+            let path = Path::new(path);
+            if path != root_path && git::repo_root(path).as_deref() == Some(path) {
+                git::root_commit(path)
+            } else {
+                None
+            }
+        })
+    });
+    if let (Some(recorded), Some(actual)) = (&recorded, &marker)
         && recorded != actual
     {
         bail!(
@@ -567,37 +562,55 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
             target.meta.identity
         );
     }
-    if migrate {
-        let new_dir = home.repos_dir().join(crate::store::slug(&identity));
-        if new_dir.exists() {
-            bail!("a dossier for {identity} already exists; resolve it before relinking");
-        }
-        let old = target.meta.identity.clone();
-        fs::rename(&target.dir, &new_dir)
-            .with_context(|| format!("moving the dossier of {old} to {}", new_dir.display()))?;
-        target.dir = new_dir;
-        target.meta.identity = identity.clone();
-        target.save_meta()?;
+    let new_dir = migrate.then(|| home.repos_dir().join(crate::store::slug(&identity)));
+    if let Some(new_dir) = &new_dir
+        && new_dir.exists()
+    {
+        bail!("a dossier for {identity} already exists; resolve it before relinking");
     }
-    target.with_lock(|| {
-        let mut dossier = Dossier::load(&target.dir)?;
-        if marker.is_some() {
-            dossier.meta.root = marker.clone();
+    let current = home
+        .find_checkout(&identity, root_path)?
+        .filter(|dossier| dossier.dir != target.dir && dossier.has_path(&root));
+    let link_target = || {
+        if let Some(new_dir) = new_dir {
+            let old = target.meta.identity.clone();
+            fs::rename(&target.dir, &new_dir)
+                .with_context(|| format!("moving the dossier of {old} to {}", new_dir.display()))?;
+            target.dir = new_dir;
+            target.meta.identity = identity.clone();
+            target.save_meta()?;
         }
-        let before = dossier.meta.paths.clone();
-        for old in before {
-            if !Path::new(&old).is_dir() {
-                dossier.remove_path(&old);
+        target.with_lock(|| {
+            let mut dossier = Dossier::load(&target.dir)?;
+            if marker.is_some() {
+                dossier.meta.root = marker.clone();
             }
-        }
-        dossier.add_path(&root);
-        dossier.save_meta()?;
-        Ok(format!(
-            "Relinked {} to {root}. Its context, decisions and tasks follow this folder; run `sb start` to check.
-",
-            dossier.meta.identity
-        ))
-    })
+            dossier.meta.paths.retain(|old| Path::new(old).is_dir());
+            dossier.add_path(&root);
+            dossier.save_meta()?;
+            Ok(format!(
+                "Relinked {} to {root}. Its context, decisions and tasks follow this folder; run `sb start` to check.\n",
+                dossier.meta.identity
+            ))
+        })
+    };
+    if let Some(current) = current {
+        current.with_lock(|| {
+            let mut other = Dossier::load(&current.dir)?;
+            if !other.context().trim().is_empty() || !other.tasks()?.is_empty() {
+                bail!(
+                    "this folder already belongs to {} and that dossier holds work; run `sb unlink` here first, or relink that one",
+                    other.meta.identity
+                );
+            }
+            let result = link_target()?;
+            other.remove_path(&root);
+            other.save_meta()?;
+            Ok(result)
+        })
+    } else {
+        link_target()
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {

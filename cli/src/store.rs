@@ -398,6 +398,10 @@ impl Home {
 
     pub(crate) fn find_checkout(&self, identity: &str, root: &Path) -> Result<Option<Dossier>> {
         if let Some(dossier) = self.find(identity)? {
+            // A relink can leave the old dossier on disk with its checkout reassigned.
+            if identity.starts_with("local/") && !dossier.has_path(&root.to_string_lossy()) {
+                return Ok(self.find_by_path(root)?.or(Some(dossier)));
+            }
             return Ok(Some(dossier));
         }
         if let Some(legacy) = git::legacy_local_identity(identity)

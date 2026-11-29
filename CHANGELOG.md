@@ -20,6 +20,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - MCP tools `add_source`, `list_sources`, `get_source`, `search_sources` and `update_source` (23 tools), the guide topic `sources`, a Sources section in `sb context`, source hits in `sb search`, and a `doctor` check of `kb.db`. MCP messages over 8 MiB are refused.
 
 ### Changed
+- `sb mcp install --client vscode` now uses the native Copilot configuration, shared with `--client copilot`. Use `--client vscode-local` to manage the editor's existing registration.
 - `sb run` gives Gemini CLI 0.68 and later the task's programs through a per-run `--policy` file under the data folder instead of the deprecated `--allowed-tools`; older or unknown builds keep `--allowed-tools`.
 - `sb run` pre-approves the shell programs each task names, for Claude Code and Gemini CLI (Codex runs them in its sandbox), (its acceptance command, the new **Commands** question of `sb task prepare`, `--allow-cmd`), skips a task whose programs are not on the PATH, and tells the agent exactly what it may run, what was authorized, and that unverified work is `needs-user`, not `blocked`. Before, every `cargo` command was denied and every task ended unverified. Local repositories (no GitHub remote) keep their dossier when the folder moves or is renamed: `sb relink REPO [PATH]` points the dossier at the new folder, `sb doctor` suggests it when a recorded folder is gone, and a relinked checkout passes the doctor's identity check. Commit subjects of `sb run` no longer carry the task title (`Complete sb task #id`), so `sb check` does not flag them as dossier text.
 - The managed directive block asks agents to interview the user with the client's structured question tool when several scenarios exist, never to drift from the stated intent on their own, and to collect authorizations before a task starts so unattended work is not interrupted. `sb task prepare` asks which approvals are needed and saves them as **Authorizations**; `sb run` tells the agent they were collected. The directive version changes, so `sb start` refreshes the recorded checkouts.
@@ -54,6 +55,8 @@ First stable release of the Rust executable. The 1.0.0 entry from 2026-11-01 ref
 - The default data folder is now the user data folder `sb` (`%LOCALAPPDATA%\sb` on Windows, `~/Library/Application Support/sb` on macOS, `$XDG_DATA_HOME/sb` or `~/.local/share/sb` on Linux). An existing `~/.secondbrain` is moved there on first use, leaving `MOVED.txt`. `SB_HOME` and `--home` still win.
 
 ### Fixed
+- MCP registration preserves comments and other settings in Codex TOML and in the editor-managed VS Code JSONC file.
+- `sb relink` validates the destination before detaching its existing dossier. `sb run` records an agent startup failure and clears the task's claim.
 - Respect `DEVIN_CONFIG_HOME` when finding or installing the Devin MCP registration.
 - Preserve customized local data when a new sync home meets an existing remote. Keep task dependencies attached to stable identities when sync reassigns duplicate task numbers.
 - Serialize decision appends and v4 task migration, distinguish same-name local repositories and use independent temporary files for atomic writes.

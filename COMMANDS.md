@@ -245,7 +245,7 @@ The publication scan includes unpublished commit messages and changed Git blobs.
 |---|---|---|
 | `sb mcp` | Run the MCP server or register it with a client | `sb mcp` |
 | `sb mcp install` | Add `sb mcp` to a client's configuration (asked when --client is omitted) | `sb mcp install --client codex` |
-| ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode, copilot, windsurf, devin or gemini | `sb mcp install --client codex` |
+| ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client vscode` |
 | `sb mcp uninstall` | Remove `sb mcp` from a client's configuration | `sb mcp uninstall --client codex` |
 | ↳ `--client <CLIENT>` | Client ID (see sb mcp clients) | `sb mcp uninstall --client codex` |
 | `sb mcp config` | Print the entry to add by hand, and the file it goes in | `sb mcp config --client codex` |
