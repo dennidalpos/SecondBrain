@@ -7,10 +7,10 @@
 //! Sources are organized with PARA (project, area, resource, archive).
 
 use crate::check::{self, Kind, Scope};
-use crate::store::{Dossier, Home};
-use crate::task::one_line;
+use crate::store::{Dossier, Home, read_optional};
+use crate::task::{Task, one_line};
 use anyhow::{Context as _, Result, anyhow, bail};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1335,14 +1335,6 @@ pub fn check(d: &Dossier) -> Result<()> {
 /// Format of a repository pack (`.sbkb`): the kb tables plus `dossier_files`.
 const PACK_FORMAT: &str = "1";
 
-fn read_text(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
-}
-
 /// Paths a pack may carry: the dossier files and task files, nothing else.
 fn pack_path_ok(path: &str) -> bool {
     match path.strip_prefix("tasks/") {
@@ -1361,7 +1353,7 @@ fn pack_path_ok(path: &str) -> bool {
 fn dossier_files(d: &Dossier) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     for name in ["context.md", "decisions.md", "rules.md"] {
-        if let Some(text) = read_text(&d.dir.join(name))? {
+        if let Some(text) = read_optional(&d.dir.join(name))? {
             out.push((name.to_string(), text));
         }
     }
@@ -1531,16 +1523,17 @@ fn pack_findings(conn: &Connection, files: &[(String, String)]) -> Result<Vec<St
 }
 
 /// Copies what `replace` is about to overwrite to `<home>/backups/<dossier>-<time>/`.
-fn backup_dossier(home: &Home, d: &Dossier) -> Result<PathBuf> {
+fn backup_dossier(home: &Home, d: &Dossier, had_database: bool) -> Result<PathBuf> {
     let name = d
         .dir
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow!("the dossier folder has no name"))?;
-    let dest = home
-        .root
-        .join("backups")
-        .join(format!("{name}-{}", crate::date::now_secs()));
+    let dest = home.root.join("backups").join(format!(
+        "{name}-{}-{}",
+        crate::date::now_secs(),
+        crate::store::unique_token()
+    ));
     fs::create_dir_all(dest.join("tasks"))?;
     for name in ["repo.json", "context.md", "decisions.md", "rules.md"] {
         if d.dir.join(name).is_file() {
@@ -1552,7 +1545,8 @@ fn backup_dossier(home: &Home, d: &Dossier) -> Result<PathBuf> {
             fs::copy(&path, dest.join("tasks").join(name))?;
         }
     }
-    if let Some(conn) = connect(d, false)? {
+    if had_database {
+        let conn = Connection::open_with_flags(db_path(d), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.execute(
             "VACUUM INTO ?1",
             params![dest.join("kb.db").to_string_lossy()],
@@ -1561,10 +1555,283 @@ fn backup_dossier(home: &Home, d: &Dossier) -> Result<PathBuf> {
     Ok(dest)
 }
 
-fn write_task_file(d: &Dossier, rel: &str, text: &str) -> Result<()> {
-    let name = rel.strip_prefix("tasks/").unwrap_or(rel);
-    fs::create_dir_all(d.tasks_dir())?;
-    crate::store::write_atomic(&d.tasks_dir().join(name), text)
+struct PackFileChange {
+    path: PathBuf,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+impl PackFileChange {
+    fn plan(path: PathBuf, after: Option<String>, changes: &mut Vec<Self>) -> Result<()> {
+        let before = read_optional(&path)?;
+        if before != after {
+            changes.push(Self {
+                path,
+                before,
+                after,
+            });
+        }
+        Ok(())
+    }
+
+    fn write(&self, text: Option<&str>) -> Result<()> {
+        match text {
+            Some(text) => crate::store::write_atomic(&self.path, text),
+            None => fs::remove_file(&self.path)
+                .with_context(|| format!("removing {}", self.path.display())),
+        }
+    }
+}
+
+/// Keep SQLite uncommitted until the file changes succeed. Restore the files already changed
+/// if a later file operation or the database commit fails.
+fn apply_pack_files(changes: &[PackFileChange], tx: rusqlite::Transaction<'_>) -> Result<()> {
+    let mut applied = 0;
+    let writes = changes.iter().try_for_each(|change| {
+        change.write(change.after.as_deref())?;
+        applied += 1;
+        Ok(())
+    });
+    let restore = |error: anyhow::Error| {
+        let failures: Vec<String> = changes[..applied]
+            .iter()
+            .rev()
+            .filter_map(|change| change.write(change.before.as_deref()).err())
+            .map(|error| format!("{error:#}"))
+            .collect();
+        if failures.is_empty() {
+            error
+        } else {
+            anyhow!(
+                "{error:#}; could not restore previous dossier files: {}",
+                failures.join(", ")
+            )
+        }
+    };
+    match writes {
+        Ok(()) => tx.commit().map_err(|error| restore(error.into())),
+        Err(error) => Err(restore(error)),
+    }
+}
+
+fn task_path_key(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if cfg!(any(windows, target_os = "macos")) {
+        name.to_lowercase()
+    } else {
+        name.into_owned()
+    }
+}
+
+/// Plan identity and display-number mappings before copying tasks, dependencies or sources.
+fn plan_pack_tasks(
+    d: &Dossier,
+    pack_tasks: Vec<(PathBuf, Task)>,
+    replace: bool,
+    changes: &mut Vec<PackFileChange>,
+    notes: &mut Vec<String>,
+) -> Result<HashMap<u32, u32>> {
+    let local = d.task_files()?;
+    let mut paths: HashMap<_, _> = local
+        .iter()
+        .map(|(path, _)| (task_path_key(path), path))
+        .collect();
+    let mut final_tasks: Vec<_> = if replace {
+        Vec::new()
+    } else {
+        local.iter().map(|(_, task)| task.clone()).collect()
+    };
+    let local_keys = crate::store::task_keys(&final_tasks)?;
+    let mut pack_keys = HashMap::new();
+    let mut pack_ids = HashSet::new();
+    let mut pack_paths = HashSet::new();
+    for (path, task) in &pack_tasks {
+        if !pack_ids.insert(task.id) || !pack_paths.insert(task_path_key(path)) {
+            bail!(
+                "the pack has a duplicate task number or file at {}",
+                path.display()
+            );
+        }
+        if let Some(key) = &task.key
+            && pack_keys.insert(key.clone(), task.id).is_some()
+        {
+            bail!("the pack has duplicate task identities");
+        }
+    }
+    let mut local_ids: HashSet<_> = final_tasks.iter().map(|task| task.id).collect();
+    if local_ids.len() != final_tasks.len() {
+        bail!("local task numbers are ambiguous; review `sb doctor` before importing");
+    }
+    if !replace {
+        local_ids.extend(d.archived_tasks()?.iter().map(|task| task.id));
+    }
+    let mut next = local_ids
+        .union(&pack_ids)
+        .copied()
+        .max()
+        .unwrap_or_default();
+    let mut mapped = HashMap::new();
+    let mut pending = Vec::new();
+    let mut pending_paths = HashSet::new();
+    let mut kept = 0;
+    for (path, mut task) in pack_tasks {
+        let original_id = task.id;
+        if let Some(&id) = task.key.as_ref().and_then(|key| local_keys.get(key)) {
+            mapped.insert(original_id, id);
+            kept += 1;
+            continue;
+        }
+        if local_ids.contains(&task.id) {
+            next = next
+                .checked_add(1)
+                .ok_or_else(|| anyhow!("task ids exhausted"))?;
+            task.id = next;
+        }
+        let target = if replace {
+            paths.remove(&task_path_key(&path)).cloned().unwrap_or(path)
+        } else if paths.contains_key(&task_path_key(&path)) {
+            d.tasks_dir().join(format!(
+                "{:04}-{}.md",
+                task.id,
+                crate::store::unique_token()
+            ))
+        } else {
+            path
+        };
+        let target_key = task_path_key(&target);
+        if (!replace && paths.contains_key(&target_key)) || !pending_paths.insert(target_key) {
+            bail!("task filename {} is already in use", target.display());
+        }
+        mapped.insert(original_id, task.id);
+        pending.push((target, task));
+    }
+
+    let added = pending.len();
+    let removed = if replace { paths.len() } else { 0 };
+    if replace {
+        for (path, _) in &local {
+            if paths.contains_key(&task_path_key(path)) {
+                PackFileChange::plan(path.clone(), None, changes)?;
+            }
+        }
+    }
+    for (path, mut task) in pending {
+        let id = task.id;
+        let mut blockers = Vec::new();
+        if task.blocker_keys.is_empty() {
+            for blocker in &task.blocked_by {
+                match mapped.get(blocker) {
+                    Some(&id) => blockers.push(id),
+                    None if task.is_open() => {
+                        bail!("imported task #{id} refers to missing pack task #{blocker}")
+                    }
+                    None => {}
+                }
+            }
+        } else {
+            for key in &task.blocker_keys {
+                let blocker = local_keys
+                    .get(key)
+                    .copied()
+                    .or_else(|| pack_keys.get(key).and_then(|id| mapped.get(id)).copied());
+                match blocker {
+                    Some(id) => blockers.push(id),
+                    None if task.is_open() => {
+                        bail!("imported task #{id} has a missing blocker key")
+                    }
+                    None => {}
+                }
+            }
+        }
+        task.blocked_by = blockers;
+        PackFileChange::plan(path, Some(task.to_markdown()), changes)?;
+        final_tasks.push(task);
+    }
+    let keys = crate::store::task_keys(&final_tasks)?;
+    for task in &mut final_tasks {
+        if !task.blocker_keys.is_empty()
+            && let Some(ids) = crate::store::resolve_blocker_keys(task, &keys)
+        {
+            task.blocked_by = ids;
+        }
+    }
+    crate::store::validate_graph(&final_tasks)?;
+    notes.push(format!(
+        "tasks: {added} {}, {kept} already present{}",
+        if replace { "written" } else { "added" },
+        if replace {
+            format!(", {removed} removed")
+        } else {
+            String::new()
+        },
+    ));
+    Ok(mapped)
+}
+
+fn plan_pack_notes(
+    d: &Dossier,
+    files: &[(String, String)],
+    replace: bool,
+    changes: &mut Vec<PackFileChange>,
+    notes: &mut Vec<String>,
+) -> Result<()> {
+    for name in ["context.md", "decisions.md", "rules.md"] {
+        let incoming = files
+            .iter()
+            .find(|(path, _)| path == name)
+            .map(|(_, text)| text);
+        if incoming.is_none() && !replace {
+            continue;
+        }
+        let path = d.dir.join(name);
+        let before = read_optional(&path)?;
+        let local = before.as_deref().unwrap_or_default();
+        let (after, note) = match incoming {
+            Some(text) if replace => (Some(text.clone()), "replaced".to_owned()),
+            None if before.is_some() => (None, "removed (not in the pack)".to_owned()),
+            None => continue,
+            Some(text) if name == "decisions.md" => {
+                let have: HashSet<&str> = local.lines().collect();
+                let new: Vec<_> = text
+                    .lines()
+                    .filter(|l| l.starts_with("- ") && !have.contains(l))
+                    .collect();
+                if new.is_empty() {
+                    notes.push(format!("{name}: nothing new"));
+                    continue;
+                }
+                let mut all = if local.trim().is_empty() {
+                    "# Decisions\n\n".to_owned()
+                } else {
+                    local.to_owned()
+                };
+                if !all.ends_with('\n') {
+                    all.push('\n');
+                }
+                for line in &new {
+                    all.push_str(line);
+                    all.push('\n');
+                }
+                (Some(all), format!("{} new line(s)", new.len()))
+            }
+            Some(text) if local.trim().is_empty() => {
+                (Some(text.clone()), "taken from the pack".to_owned())
+            }
+            Some(_) => {
+                notes.push(format!("{name}: kept the local text"));
+                continue;
+            }
+        };
+        notes.push(format!("{name}: {note}"));
+        if before != after {
+            changes.push(PackFileChange {
+                path,
+                before,
+                after,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Brings a pack into the dossier `d`. `Merge` adds what is missing; `Replace` makes the dossier
@@ -1576,6 +1843,43 @@ pub fn import_pack(
     pack: &Path,
     mode: PackMode,
     dry_run: bool,
+) -> Result<String> {
+    let import = || import_pack_into(home, d, pack, mode, dry_run, false);
+    if dry_run {
+        import()
+    } else {
+        d.with_lock(import)
+    }
+}
+
+pub fn import_new_pack(
+    home: &Home,
+    identity: &str,
+    pack: &Path,
+    mode: PackMode,
+    dry_run: bool,
+) -> Result<String> {
+    let draft = home.draft_dossier(identity);
+    if dry_run {
+        let plan = import_pack_into(home, &draft, pack, mode, true, true)?;
+        return Ok(format!(
+            "Dry run: would create a dossier for {identity}\n{plan}"
+        ));
+    }
+    draft.with_lock(|| match home.find(identity)? {
+        Some(d) if d.dir == draft.dir => import_pack_into(home, &d, pack, mode, false, false),
+        Some(d) => import_pack(home, &d, pack, mode, false),
+        None => import_pack_into(home, &draft, pack, mode, false, true),
+    })
+}
+
+fn import_pack_into(
+    home: &Home,
+    d: &Dossier,
+    pack: &Path,
+    mode: PackMode,
+    dry_run: bool,
+    new_dossier: bool,
 ) -> Result<String> {
     let (src, identity) = open_pack(pack)?;
     if identity != d.meta.identity {
@@ -1596,12 +1900,15 @@ pub fn import_pack(
             files.push((path, content));
         }
     }
-    let mut pack_tasks: Vec<(String, crate::task::Task)> = Vec::new();
+    let mut pack_tasks = Vec::new();
     for (path, content) in &files {
         if path.starts_with("tasks/") {
-            let task = crate::task::Task::parse(content)
-                .with_context(|| format!("task file {path} in the pack"))?;
-            pack_tasks.push((path.clone(), task));
+            let path = d.dir.join(path);
+            let mut task = Task::parse(content)
+                .with_context(|| format!("task file {} in the pack", path.display()))?;
+            task.key
+                .get_or_insert_with(|| crate::store::legacy_task_key(&path));
+            pack_tasks.push((path, task));
         }
     }
     let found = pack_findings(&src, &files)?;
@@ -1612,12 +1919,14 @@ pub fn import_pack(
         );
     }
 
-    let local_tasks = d.task_files()?;
-    let mut known_tasks: HashSet<i64> = HashSet::new();
-    if replace {
-        known_tasks.extend(pack_tasks.iter().map(|(_, t)| i64::from(t.id)));
-    } else {
-        known_tasks.extend(local_tasks.iter().map(|(_, t)| i64::from(t.id)));
+    let mut changes = Vec::new();
+    let mut notes = Vec::new();
+    plan_pack_notes(d, &files, replace, &mut changes, &mut notes)?;
+    let task_ids = plan_pack_tasks(d, pack_tasks, replace, &mut changes, &mut notes)?;
+    if new_dossier {
+        for (path, text) in d.meta_files()?.into_iter().rev() {
+            PackFileChange::plan(path, Some(text), &mut changes)?;
+        }
     }
 
     // Sources to bring in.
@@ -1651,8 +1960,30 @@ pub fn import_pack(
         }
     }
     let replaced: HashSet<i64> = picks.iter().filter_map(|s| s.supersedes).collect();
-    let mut conn = connect(d, !dry_run)?;
-    let existing: HashSet<String> = match &conn {
+    let database = db_path(d);
+    let had_database = database.try_exists()?;
+    let mut conn = if !dry_run {
+        connect(d, true)?
+    } else if had_database {
+        Some(Connection::open_with_flags(
+            &database,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?)
+    } else {
+        None
+    };
+    let tx;
+    let view = if dry_run {
+        tx = None;
+        conn.as_ref()
+    } else {
+        tx = conn
+            .as_mut()
+            .map(|conn| conn.transaction_with_behavior(TransactionBehavior::Immediate))
+            .transpose()?;
+        tx.as_deref()
+    };
+    let existing: HashSet<String> = match view {
         Some(c) if !replace => {
             let mut stmt = c.prepare("SELECT text_hash FROM sources")?;
             stmt.query_map([], |r| r.get::<_, String>(0))?
@@ -1683,13 +2014,12 @@ pub fn import_pack(
         pack.display()
     ));
 
-    // File plan, applied or only reported.
-    let backup = if replace && !dry_run {
-        Some(backup_dossier(home, d)?)
+    let backup = if replace && !dry_run && !new_dossier {
+        Some(backup_dossier(home, d, had_database)?)
     } else {
         None
     };
-    if let Some(conn) = conn.as_mut() {
+    if let Some(tx) = tx {
         let pack_chunks = |id: i64| -> Result<Vec<(i64, String, i64)>> {
             let mut stmt = src.prepare(
                 "SELECT ord, text, tokens FROM chunks WHERE source_id = ?1 ORDER BY ord",
@@ -1697,17 +2027,16 @@ pub fn import_pack(
             let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
-        if !dry_run {
-            let tx = conn.transaction()?;
-            if replace {
-                tx.execute_batch(
-                    "DELETE FROM chunks_fts; DELETE FROM chunks; DELETE FROM sources;",
-                )?;
-            }
-            for s in &picks {
-                let task_id = s.task_id.filter(|t| known_tasks.contains(t));
-                let id = if replace {
-                    tx.execute(
+        if replace {
+            tx.execute_batch("DELETE FROM chunks_fts; DELETE FROM chunks; DELETE FROM sources;")?;
+        }
+        for s in &picks {
+            let task_id = s
+                .task_id
+                .and_then(|id| u32::try_from(id).ok())
+                .and_then(|id| task_ids.get(&id).copied());
+            let id = if replace {
+                tx.execute(
                         "INSERT INTO sources (id, kind, title, origin, mime, bytes, text_hash, para,
                                               tags, summary, task_id, rev, supersedes, added_at, added_by)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
@@ -1716,9 +2045,9 @@ pub fn import_pack(
                             s.tags, s.summary, task_id, s.rev, s.supersedes, s.added_at, s.added_by
                         ],
                     )?;
-                    s.id
-                } else {
-                    tx.execute(
+                s.id
+            } else {
+                tx.execute(
                         "INSERT INTO sources (kind, title, origin, mime, bytes, text_hash, para,
                                               tags, summary, task_id, rev, supersedes, added_at, added_by)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, NULL, ?11, ?12)",
@@ -1727,18 +2056,17 @@ pub fn import_pack(
                             s.summary, task_id, s.added_at, s.added_by
                         ],
                     )?;
-                    tx.last_insert_rowid()
-                };
-                for (ord, text, cost) in pack_chunks(s.id)? {
-                    tx.execute(
-                        "INSERT INTO chunks (source_id, ord, text, tokens) VALUES (?1, ?2, ?3, ?4)",
-                        params![id, ord, text, cost],
-                    )?;
-                }
-                reindex(&tx, id)?;
+                tx.last_insert_rowid()
+            };
+            for (ord, text, cost) in pack_chunks(s.id)? {
+                tx.execute(
+                    "INSERT INTO chunks (source_id, ord, text, tokens) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, ord, text, cost],
+                )?;
             }
-            tx.commit()?;
+            reindex(&tx, id)?;
         }
+        apply_pack_files(&changes, tx)?;
     }
     out.push_str(&format!(
         "- sources: {} {}{}\n",
@@ -1751,112 +2079,6 @@ pub fn import_pack(
         }
     ));
 
-    let mut notes = Vec::new();
-    for (path, content) in &files {
-        if path.starts_with("tasks/") {
-            continue;
-        }
-        let target = d.dir.join(path);
-        let local = read_text(&target)?.unwrap_or_default();
-        if replace {
-            if !dry_run {
-                crate::store::write_atomic(&target, content)?;
-            }
-            notes.push(format!("{path}: replaced"));
-        } else if path == "decisions.md" {
-            let have: HashSet<&str> = local.lines().collect();
-            let new: Vec<&str> = content
-                .lines()
-                .filter(|l| l.starts_with("- ") && !have.contains(l))
-                .collect();
-            if new.is_empty() {
-                notes.push(format!("{path}: nothing new"));
-            } else {
-                notes.push(format!("{path}: {} new line(s)", new.len()));
-                if !dry_run {
-                    d.with_lock(|| {
-                        let mut all = if local.trim().is_empty() {
-                            "# Decisions\n\n".to_string()
-                        } else {
-                            local.clone()
-                        };
-                        if !all.ends_with('\n') {
-                            all.push('\n');
-                        }
-                        for line in &new {
-                            all.push_str(line);
-                            all.push('\n');
-                        }
-                        crate::store::write_atomic(&target, &all)
-                    })?;
-                }
-            }
-        } else if local.trim().is_empty() {
-            if !dry_run {
-                crate::store::write_atomic(&target, content)?;
-            }
-            notes.push(format!("{path}: taken from the pack"));
-        } else {
-            notes.push(format!("{path}: kept the local text"));
-        }
-    }
-    if replace {
-        for name in ["context.md", "decisions.md", "rules.md"] {
-            if !files.iter().any(|(p, _)| p == name) && d.dir.join(name).is_file() {
-                if !dry_run {
-                    fs::remove_file(d.dir.join(name))?;
-                }
-                notes.push(format!("{name}: removed (not in the pack)"));
-            }
-        }
-    }
-    let (mut added, mut kept, mut removed) = (0, 0, 0);
-    if replace {
-        let keep: HashSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
-        for (path, _) in &local_tasks {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            if !keep.contains(format!("tasks/{name}").as_str()) {
-                if !dry_run {
-                    fs::remove_file(path)?;
-                }
-                removed += 1;
-            }
-        }
-    }
-    for (rel, task) in &pack_tasks {
-        let name = rel.strip_prefix("tasks/").unwrap_or(rel);
-        let clash = !replace
-            && local_tasks.iter().any(|(p, t)| {
-                p.file_name().and_then(|n| n.to_str()) == Some(name)
-                    || t.id == task.id
-                    || (task.key.is_some() && t.key == task.key)
-            });
-        if clash {
-            kept += 1;
-            continue;
-        }
-        if !dry_run {
-            let content = files
-                .iter()
-                .find(|(p, _)| p == rel)
-                .map(|(_, c)| c.as_str())
-                .unwrap_or_default();
-            write_task_file(d, rel, content)?;
-        }
-        added += 1;
-    }
-    notes.push(format!(
-        "tasks: {added} {}, {kept} already present{}",
-        if replace { "written" } else { "added" },
-        if replace {
-            format!(", {removed} removed")
-        } else {
-            String::new()
-        }
-    ));
     for note in notes {
         out.push_str(&format!("- {note}\n"));
     }
@@ -1939,6 +2161,44 @@ pub fn export_md(d: &Dossier, dir: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_file_failure_restores_written_files_and_rolls_back_sqlite() {
+        let dir = std::env::temp_dir().join(format!("sb-pack-{}", crate::store::unique_token()));
+        fs::create_dir(&dir).unwrap();
+        let existing = dir.join("context.md");
+        let new = dir.join("rules.md");
+        let failed = dir.join("decisions.md");
+        fs::write(&existing, "previous context").unwrap();
+        let mut changes = Vec::new();
+        PackFileChange::plan(existing.clone(), Some("new context".into()), &mut changes).unwrap();
+        PackFileChange::plan(new.clone(), Some("new rules".into()), &mut changes).unwrap();
+
+        // The destination is replaced after planning, so applying its removal fails.
+        changes.push(PackFileChange {
+            path: failed.clone(),
+            before: Some("previous decisions".into()),
+            after: None,
+        });
+        fs::create_dir(&failed).unwrap();
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE sources (id INTEGER)", [])
+            .unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("INSERT INTO sources VALUES (1)", []).unwrap();
+        assert!(apply_pack_files(&changes, tx).is_err());
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "previous context");
+        assert!(!new.exists());
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM sources", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+
+        fs::remove_dir(failed).unwrap();
+        fs::remove_file(existing).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn pack_paths_are_limited_to_dossier_files() {

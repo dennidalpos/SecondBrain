@@ -137,7 +137,7 @@ pub fn context_with_options(
 ) -> Result<String> {
     let budget = budget.or(compact.then_some(COMPACT_BUDGET));
     let mut s = format!("# {}\n\n## Context\n\n", d.meta.identity);
-    let context = d.context();
+    let context = d.context()?;
     if context.trim().is_empty() {
         s.push_str(
             "(empty: follow `sb guide onboarding` or `get_guide` with topic `onboarding`)\n",
@@ -150,7 +150,7 @@ pub fn context_with_options(
         s.push_str(text.trim_end());
         s.push('\n');
     }
-    let rules = d.rules();
+    let rules = d.rules()?;
     if !rules.trim().is_empty() {
         s.push_str("\n## Repository rules\n\n");
         s.push_str(rules.trim_end());
@@ -261,14 +261,14 @@ pub fn context_with_options(
 }
 
 /// The general rules and, for a repository, its own rules.
-pub fn rules_text(home: &Home, d: Option<&Dossier>) -> String {
+pub fn rules_text(home: &Home, d: Option<&Dossier>) -> Result<String> {
     let general = home.rules();
     let mut s = String::from("## General rules\n\n");
     s.push_str(general.trim());
     s.push('\n');
     if let Some(d) = d {
         s.push_str(&format!("\n## Rules of {}\n\n", d.meta.identity));
-        let r = d.rules();
+        let r = d.rules()?;
         if r.trim().is_empty() {
             s.push_str("(none: set them with `sb rules set`)\n");
         } else {
@@ -276,7 +276,7 @@ pub fn rules_text(home: &Home, d: Option<&Dossier>) -> String {
             s.push('\n');
         }
     }
-    s
+    Ok(s)
 }
 
 pub fn task_list_text(tasks: &[Task]) -> String {
@@ -355,7 +355,7 @@ pub fn search_text(dossiers: &[Dossier], query: &str) -> Result<String> {
     for d in dossiers {
         let id = &d.meta.identity;
         for line in d
-            .context()
+            .context()?
             .lines()
             .filter(|l| l.to_lowercase().contains(&q))
         {
@@ -508,6 +508,7 @@ pub fn link_checkout(
     };
     dossier.with_lock(|| {
         let mut dossier = Dossier::load(&dossier.dir)?;
+        let context_is_empty = dossier.context()?.trim().is_empty();
         if dossier.add_path(&root) {
             dossier.save_meta()?;
         }
@@ -518,7 +519,7 @@ pub fn link_checkout(
             }
         }
         result.push_str(&format!("Dossier: {}\n", dossier.dir.display()));
-        if dossier.context().trim().is_empty() {
+        if context_is_empty {
             result.push_str("Initial context is empty. Use `sb guide onboarding` or `get_guide` with topic `onboarding` to analyze the checkout and save a starting dossier.\n");
         }
         Ok(result)
@@ -597,7 +598,7 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
     if let Some(current) = current {
         current.with_lock(|| {
             let mut other = Dossier::load(&current.dir)?;
-            if !other.context().trim().is_empty() || !other.tasks()?.is_empty() {
+            if !other.context()?.trim().is_empty() || !other.tasks()?.is_empty() {
                 bail!(
                     "this folder already belongs to {} and that dossier holds work; run `sb unlink` here first, or relink that one",
                     other.meta.identity

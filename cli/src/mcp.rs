@@ -661,7 +661,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         "get_rules" => {
             home.require()?;
             let d = home.resolve_repo(repo, cwd).ok();
-            Ok(ops::rules_text(home, d.as_ref()))
+            ops::rules_text(home, d.as_ref())
         }
         "set_repo_rules" => {
             let d = home.resolve_repo(repo, cwd)?;

@@ -597,7 +597,7 @@ fn with_allowed_policy(
     }
 }
 
-pub fn prompt(d: &Dossier, root: &str, branch: &str, t: &Task, shell: &Shell) -> String {
+pub fn prompt(d: &Dossier, root: &str, branch: &str, t: &Task, shell: &Shell) -> Result<String> {
     let approvals = if t.body.contains("**Authorizations**") {
         "- Approvals were collected before the run and are recorded under Authorizations in the task. Do not ask for more and do not act beyond them.".to_string()
     } else {
@@ -618,7 +618,7 @@ pub fn prompt(d: &Dossier, root: &str, branch: &str, t: &Task, shell: &Shell) ->
         ),
         None => "- sb runs no check after you. If you could not compile or test the change, report needs-user and say what was not verified.".to_string(),
     };
-    let context = d.context();
+    let context = d.context()?;
     let context = if context.trim().is_empty() {
         "(none recorded)".to_string()
     } else {
@@ -629,13 +629,13 @@ pub fn prompt(d: &Dossier, root: &str, branch: &str, t: &Task, shell: &Shell) ->
     } else {
         t.body.trim().to_string()
     };
-    let rules = d.rules();
+    let rules = d.rules()?;
     let rules = if rules.trim().is_empty() {
         String::new()
     } else {
         format!("# Repository rules\n\n{}\n\n", rules.trim())
     };
-    format!(
+    Ok(format!(
         "You are working unattended on one task in the Git repository at {root} (branch {branch}). \
 Nobody can answer questions during this run.\n\n\
 # Task #{id}: {title}\n\n{body}\n\n\
@@ -657,7 +657,7 @@ Nobody can answer questions during this run.\n\n\
         id = t.id,
         title = t.title,
         m = RESULT_MARKER,
-    )
+    ))
 }
 
 /// The last `SB-RESULT:` line of the agent's output.
@@ -784,7 +784,14 @@ pub fn run(
     let d = home.resolve_repo(None, cwd)?;
     let (root, _) = ops::checkout(cwd)?;
     let root_path = PathBuf::from(&root);
-    let tasks = runnable(&d, opts.task, None)?;
+    let mut tasks = runnable(&d, opts.task, None)?;
+    let configured_limit = if opts.task.is_some() && opts.agent_cmd.is_none() {
+        Some(1)
+    } else if opts.all {
+        None
+    } else {
+        opts.limit
+    };
     if tasks.is_empty() {
         return Ok(
             "No task can run unattended (todo, unblocked, free and not waiting on you). Nothing to do.\n"
@@ -792,6 +799,9 @@ pub fn run(
         );
     }
     if opts.dry_run {
+        if let Some(limit) = configured_limit {
+            tasks.truncate(limit);
+        }
         let mut s = format!(
             "{} task(s) would run now, in this order (tasks they unblock follow):\n",
             tasks.len()
@@ -807,7 +817,7 @@ pub fn run(
     };
     // The queue only starts once the model, the effort and the number of tasks are settled.
     // A custom agent command owns its own model, so only the limit applies to it.
-    let mut limit = if opts.all { None } else { opts.limit };
+    let mut limit = configured_limit;
     if opts.agent_cmd.is_none() {
         let interactive = std::io::stdin().is_terminal();
         let c = resolve_choices(
@@ -906,8 +916,10 @@ pub fn run(
             }
         };
 
-        let input = prompt(&d, &root, &branch, &t, &shell);
-        let exec = match execute(&task_agent, &root_path, &input, timeout) {
+        let exec = prompt(&d, &root, &branch, &t, &shell).and_then(|input| {
+            execute(&task_agent, &root_path, &input, timeout).map(|exec| (input, exec))
+        });
+        let (input, exec) = match exec {
             Ok(exec) => exec,
             Err(error) => {
                 d.finish_owned_claim(&t, |task| {

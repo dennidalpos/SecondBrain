@@ -128,6 +128,41 @@ fn init_add_tasks_context_unlink() {
 }
 
 #[test]
+fn unreadable_dossier_text_is_reported_by_context_and_export() {
+    let home = temp("invalid-context");
+    let repo = git_repo("https://example.invalid/audit/context.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let dossier = Home::resolve(Some(&home))
+        .unwrap()
+        .resolve_repo(None, &repo)
+        .unwrap();
+    let context = dossier.dir.join("context.md");
+    fs::write(&context, [0xff, 0xfe, b'A', 0]).unwrap();
+
+    for args in [
+        &["context"][..],
+        &["export", "--format", "json"],
+        &["export", "--format", "md"],
+    ] {
+        let error = sb_err(&home, &repo, args);
+        assert!(
+            error.contains("context.md") && error.contains("valid UTF-8"),
+            "{error}"
+        );
+    }
+
+    fs::remove_file(context).unwrap();
+    assert!(sb(&home, &repo, &["context"]).contains("(empty:"));
+    fs::write(dossier.dir.join("rules.md"), [0xff, 0xfe, b'A', 0]).unwrap();
+    let error = sb_err(&home, &repo, &["export", "--format", "json"]);
+    assert!(
+        error.contains("rules.md") && error.contains("valid UTF-8"),
+        "{error}"
+    );
+}
+
+#[test]
 fn archive_moves_old_done_tasks_and_decisions_and_stays_searchable() {
     let home = temp("home");
     let repo = git_repo("git@github.com:Owner/Demo.git");
@@ -604,30 +639,34 @@ fn skills_and_repository_rules() {
 }
 
 #[test]
-fn start_screen_shows_the_checkout_alignment_and_next_steps() {
+fn start_screen_shows_project_and_one_contextual_action() {
     let home = temp("start-home");
     let repo = git_repo("https://github.com/acme/start-demo.git");
 
     let before = sb(&home, &repo, &["start"]);
     assert!(before.contains("not set up"), "{before}");
-    let (git_root, _) = secondbrain::ops::checkout(&repo).unwrap();
-    assert!(
-        before.contains(&format!("- Path        {git_root}")),
-        "{before}"
-    );
-    assert!(
-        before.contains("- GitHub      https://github.com/acme/start-demo"),
-        "{before}"
-    );
-    assert!(before.contains("sb init"), "{before}");
-    assert!(before.contains("Menus"), "{before}");
+    assert!(before.contains("Next: sb init"), "{before}");
+    assert!(!before.contains("GitHub"), "{before}");
 
     sb(&home, &repo, &["init"]);
     let unlinked = sb(&home, &repo, &["start"]);
     assert!(unlinked.contains("none linked here"), "{unlinked}");
-    assert!(unlinked.contains("sb add"), "{unlinked}");
+    assert!(unlinked.contains("Next: sb add"), "{unlinked}");
 
     sb(&home, &repo, &["add", "--no-files"]);
+    let no_context = sb(&home, &repo, &["start"]);
+    assert!(no_context.contains("Context: empty"), "{no_context}");
+    assert!(
+        no_context.contains("Next: sb guide onboarding"),
+        "{no_context}"
+    );
+    let dossier = Home { root: home.clone() }
+        .resolve_repo(None, &repo)
+        .unwrap();
+    dossier.set_context("Synthetic fixture context.").unwrap();
+    let empty = sb(&home, &repo, &["start"]);
+    assert_eq!(empty.matches("sb task add").count(), 1, "{empty}");
+
     sb(&home, &repo, &["task", "add", "first"]);
     sb(
         &home,
@@ -638,42 +677,90 @@ fn start_screen_shows_the_checkout_alignment_and_next_steps() {
     let screen = sb(&home, &repo, &["start"]);
     for needle in [
         "github.com/acme/start-demo (linked)",
+        "Context: updated",
         "Tasks: 2 open, 1 ready, 1 needs input",
         "- #1    ready",
         "- #2    needs input",
-        "Quick start",
-        "Run the next eligible task here",
-        "sb task set 2 --needs-user false",
-        "Prepare task #2 for unattended work",
-        "sb run --task 1 --agent",
-        "/blob/master/COMMANDS.md",
-        "Alignment (local)",
-        "checkout recorded in the dossier",
-        "no managed AGENTS.md block",
-        "SecondBrain hook installed",
-        "- MCP ",
-        "- Health ",
-        "sb task prepare 2",
-        "sb run --dry-run",
-        "Menus",
-        "sb commands",
+        "Agent files: no managed AGENTS.md block.",
+        "Next: sb run --dry-run",
+        "Help: sb start help",
     ] {
-        assert!(
-            screen.contains(needle),
-            "missing `{needle}`:
-{screen}"
-        );
+        assert!(screen.contains(needle), "missing {needle}: {screen}");
     }
-    assert!(
-        screen.lines().count() < 70,
-        "the dashboard stays compact:
-{screen}"
-    );
+    for needle in [
+        "Next: sb add",
+        "cargo test",
+        "--agent",
+        "Quick start",
+        "Alignment (local)",
+        "hook installed",
+    ] {
+        assert!(!screen.contains(needle), "unexpected {needle}: {screen}");
+    }
+    assert_eq!(screen.matches("Next:").count(), 1, "{screen}");
+    assert!(screen.lines().count() <= 16, "{screen}");
     assert_eq!(
         sb(&home, &repo, &[]),
         screen,
-        "bare `sb` shows the same screen"
+        "bare sb shows the same screen"
     );
+
+    let details = sb(&home, &repo, &["start", "--details"]);
+    let (git_root, _) = secondbrain::ops::checkout(&repo).unwrap();
+    for needle in [
+        format!("- Path        {git_root}"),
+        "- GitHub      https://github.com/acme/start-demo".into(),
+        "Alignment (local)".into(),
+        "SecondBrain hook installed".into(),
+        "[configuration]".into(),
+    ] {
+        assert!(details.contains(&needle), "missing {needle}: {details}");
+    }
+
+    sb(&home, &repo, &["task", "done", "1"]);
+    assert!(sb(&home, &repo, &["start"]).contains("Next: sb task prepare 2"));
+}
+
+#[test]
+fn start_shows_manual_work_and_never_suggests_running_an_invalid_queue() {
+    let home = temp("start-queue");
+    let repo = git_repo("https://example.invalid/fixtures/start-queue.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let dossier = Home { root: home.clone() }
+        .resolve_repo(None, &repo)
+        .unwrap();
+    dossier.set_context("Synthetic fixture context.").unwrap();
+    sb(&home, &repo, &["task", "add", "Started by hand"]);
+    sb(&home, &repo, &["task", "set", "1", "--status", "doing"]);
+
+    let screen = sb(&home, &repo, &["start"]);
+    assert!(screen.contains("- #1    in progress"), "{screen}");
+    assert!(screen.contains("Next: sb task list"), "{screen}");
+    assert!(!screen.contains("sb task add"), "{screen}");
+
+    sb(&home, &repo, &["task", "add", "Otherwise ready"]);
+    let task_path = dossier.task_files().unwrap().remove(0).0;
+    let task = fs::read_to_string(&task_path).unwrap();
+    let broken = task.replace("status: doing\n", "status: todo\nblocked_by: 999\n");
+    assert_ne!(task, broken);
+    fs::write(task_path, broken).unwrap();
+
+    for args in [&["start"][..], &["start", "--details"]] {
+        let screen = sb(&home, &repo, args);
+        assert!(screen.contains("Tasks: queue unavailable"), "{screen}");
+        assert!(screen.contains("blocked-by: no task #999"), "{screen}");
+        assert!(screen.contains("Next: sb doctor"), "{screen}");
+        assert!(
+            !screen.contains("sb run") && !screen.contains("sb task prepare"),
+            "{screen}"
+        );
+    }
+
+    fs::write(dossier.dir.join("context.md"), [0xff, 0xfe, b'A', 0]).unwrap();
+    let screen = sb(&home, &repo, &["start"]);
+    assert!(screen.contains("Context: unreadable"), "{screen}");
+    assert!(screen.contains("start-queue (linked)"), "{screen}");
 }
 
 #[test]
@@ -715,7 +802,7 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
         .env("COPILOT_HOME", profile.join("empty-copilot"))
         .arg("--home")
         .arg(&home)
-        .arg("start")
+        .args(["start", "--details"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -733,10 +820,7 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
     assert!(!screen.contains("- GitHub "), "{screen}");
     assert!(screen.contains("sb mcp install --client codex"), "{screen}");
     assert!(screen.contains("add a line `@AGENTS.md`"), "{screen}");
-    assert!(
-        screen.contains("sb doctor") && screen.contains("Review local alignment findings"),
-        "{screen}"
-    );
+    assert!(screen.contains("Next: sb doctor"), "{screen}");
     let updated = fs::read_to_string(&agents).unwrap();
     assert!(updated.starts_with("# My repository\n\nKeep this text.\n"));
     assert!(updated.contains("Updated fixture rules."));
@@ -749,7 +833,7 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
         fs::read_to_string(profile.join("config.toml")).unwrap(),
         config
     );
-    assert!(!sb(&home, &repo, &["start"]).contains("2 repaired"));
+    assert!(!sb(&home, &repo, &["start", "--details"]).contains("2 repaired"));
 
     let broken = "<!-- secondbrain:begin -->\nUnfinished block\n";
     fs::write(&agents, broken).unwrap();
@@ -780,17 +864,15 @@ fn start_menus_work_without_a_linked_repository_or_initialized_home() {
     let home = directory.join("missing-home");
     let dashboard = sb(&home, &directory, &[]);
     assert_eq!(dashboard, sb(&home, &directory, &["start"]));
-    assert!(
-        dashboard
-            .contains("commands and parameter descriptions in bullet lists in the first reply")
-    );
-    assert!(dashboard.contains("sb guide onboarding"));
+    assert!(dashboard.contains("Next: sb init"));
+    assert!(!dashboard.contains("bullet lists in the first reply"));
+    let help = sb(&home, &directory, &["start", "help"]);
     assert!(
         sb(&home, &directory, &["start", "work", "run"])
             .contains("--limit <LIMIT>  Run at most this many tasks")
     );
     for area in ["setup", "work", "rules", "publish", "help"] {
-        assert!(dashboard.contains(&format!("sb start {area}")));
+        assert!(help.contains(&format!("sb start {area}")));
         let menu = sb(&home, &directory, &["start", area]);
         assert!(menu.contains(&format!("Details: sb start {area} <command>")));
         assert!(menu.contains("Back: sb start"));
@@ -921,7 +1003,7 @@ fn start_checks_current_tasks_without_scanning_other_task_files_or_the_index() {
         sb(&home, checkout, &["task", "add", "Fixture task"]);
     }
     let health = || {
-        sb(&home, &current, &["start"])
+        sb(&home, &current, &["start", "--details"])
             .lines()
             .find(|line| line.starts_with("- Health "))
             .unwrap()
@@ -979,7 +1061,7 @@ fn start_repairs_other_recorded_checkouts_and_skips_changed_identities() {
     fs::create_dir_all(&broken).unwrap();
     fs::write(broken.join("repo.json"), "invalid JSON").unwrap();
     fs::write(home.join("rules.md"), "Fixture alignment rule.\n").unwrap();
-    let screen = sb(&home, &elsewhere, &["start"]);
+    let screen = sb(&home, &elsewhere, &["start", "--details"]);
     assert!(screen.contains("3 checkouts checked"), "{screen}");
     assert!(screen.contains("3 repaired"), "{screen}");
     assert!(screen.contains("Git identity changed"), "{screen}");
@@ -1039,7 +1121,7 @@ fn start_finds_a_newer_build_behind_an_unmarked_path_entry_without_running_it() 
     let result = Command::new(env!("CARGO_BIN_EXE_sb"))
         .current_dir(&repo)
         .env("PATH", search)
-        .args(["--home", home.to_str().unwrap(), "start"])
+        .args(["--home", home.to_str().unwrap(), "start", "--details"])
         .output()
         .unwrap();
     assert!(result.status.success());
@@ -2288,6 +2370,95 @@ fn kb_compact_removes_duplicates_and_search_still_finds_the_kept_text() {
 }
 
 #[test]
+fn pack_merge_remaps_dependencies_and_sources_and_validates_before_writing() {
+    let sender = temp("pack-sender");
+    let target = temp("pack-target");
+    let blocked = temp("pack-blocked");
+    let files = temp("pack-transfer");
+    let repo = git_repo("https://example.invalid/audit/pack.git");
+    for home in [&sender, &target, &blocked] {
+        sb(home, &repo, &["init"]);
+        sb(home, &repo, &["add", "--no-files"]);
+    }
+
+    sb(
+        &sender,
+        &repo,
+        &["task", "add", "Verify spreadsheet totals"],
+    );
+    sb(
+        &sender,
+        &repo,
+        &["task", "add", "Approve spreadsheet", "--blocked-by", "1"],
+    );
+    let sender_dossier = Home::resolve(Some(&sender))
+        .unwrap()
+        .resolve_repo(None, &repo)
+        .unwrap();
+    sender_dossier.set_context("Spreadsheet review").unwrap();
+    let text = files.join("totals.txt");
+    fs::write(&text, "Synthetic quarterly totals.").unwrap();
+    sb(
+        &sender,
+        &repo,
+        &[
+            "kb",
+            "add",
+            "Totals worksheet",
+            "--task",
+            "1",
+            "--text-file",
+            text.to_str().unwrap(),
+        ],
+    );
+    let pack = files.join("audit.sbkb");
+    let pack = pack.to_str().unwrap();
+    sb(
+        &sender,
+        &repo,
+        &["export", "--format", "sqlite", "--out", pack],
+    );
+
+    sb(
+        &target,
+        &repo,
+        &["task", "add", "Prepare presentation slides"],
+    );
+    sb(&target, &repo, &["import", "--pack", pack]);
+    let target_dossier = Home::resolve(Some(&target))
+        .unwrap()
+        .resolve_repo(None, &repo)
+        .unwrap();
+    assert_eq!(target_dossier.task(2).unwrap().blocked_by, [3]);
+    assert_eq!(
+        target_dossier.task(3).unwrap().title,
+        "Verify spreadsheet totals"
+    );
+    assert!(sb(&target, &repo, &["kb", "list", "--task", "3"]).contains("Totals worksheet"));
+    assert!(!sb(&target, &repo, &["kb", "list", "--task", "1"]).contains("Totals worksheet"));
+    assert!(!sb(&target, &repo, &["task", "ready"]).contains("Approve spreadsheet"));
+    sb(&target, &repo, &["task", "done", "3"]);
+    assert!(sb(&target, &repo, &["task", "ready"]).contains("Approve spreadsheet"));
+
+    let again = sb(&target, &repo, &["import", "--pack", pack]);
+    assert!(
+        again.contains("tasks: 0 added, 2 already present"),
+        "{again}"
+    );
+    assert!(again.contains("sources: 0 imported"), "{again}");
+
+    let blocked_dossier = Home::resolve(Some(&blocked))
+        .unwrap()
+        .resolve_repo(None, &repo)
+        .unwrap();
+    fs::create_dir(blocked_dossier.dir.join("context.md")).unwrap();
+    let error = sb_err(&blocked, &repo, &["import", "--pack", pack]);
+    assert!(error.contains("context.md"), "{error}");
+    assert!(!secondbrain::kb::db_path(&blocked_dossier).exists());
+    assert!(blocked_dossier.tasks().unwrap().is_empty());
+}
+
+#[test]
 fn repository_pack_round_trips_between_homes_and_refuses_unsafe_packs() {
     let home = temp("pack-home");
     let other = temp("pack-other");
@@ -2400,7 +2571,7 @@ fn repository_pack_round_trips_between_homes_and_refuses_unsafe_packs() {
         all.extend_from_slice(&repo_spec);
         sb(&other, &files, &all)
     };
-    assert!(with_repo(&["kb", "list"]).contains("Supplier contract"));
+    assert!(with_repo(&["kb", "list", "--task", "1"]).contains("Supplier contract"));
     assert!(with_repo(&["kb", "search", "renewal"]).contains("Supplier contract"));
     assert!(with_repo(&["task", "list"]).contains("Renew the supplier contract"));
     assert!(

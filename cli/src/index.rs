@@ -34,7 +34,7 @@ fn open(home: &Home) -> Result<Connection> {
 fn lines(d: &Dossier) -> Result<Vec<(String, String)>> {
     let id = &d.meta.identity;
     let mut out = Vec::new();
-    for line in d.context().lines().filter(|l| !l.trim().is_empty()) {
+    for line in d.context()?.lines().filter(|l| !l.trim().is_empty()) {
         out.push((format!("{id} context: {}", line.trim()), line.to_string()));
     }
     for line in d.decisions()? {

@@ -14,6 +14,7 @@ use crate::store::{Dossier, Home, legacy_slug, slug};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +101,9 @@ pub(crate) struct StartupHealth {
     pub findings: Vec<Finding>,
     pub checkouts: usize,
     pub instruction_issues: usize,
+    pub current_instructions: Range<usize>,
     pub task_issues: usize,
+    pub current_tasks: Range<usize>,
     pub mcp_issues: usize,
     pub has_block: bool,
     pub agents: Vec<&'static mcp_install::Client>,
@@ -128,7 +131,9 @@ pub(crate) fn startup_health(
         findings: Vec::new(),
         checkouts: 0,
         instruction_issues: 0,
+        current_instructions: 0..0,
         task_issues: 0,
+        current_tasks: 0..0,
         mcp_issues: 0,
         has_block: false,
         agents: Vec::new(),
@@ -144,7 +149,8 @@ pub(crate) fn startup_health(
         if let Some((_, dossier)) = checkout {
             let before = cx.out.len();
             tasks(dossier, &mut cx);
-            health.task_issues = cx.out.len() - before;
+            health.current_tasks = before..cx.out.len();
+            health.task_issues = health.current_tasks.len();
         }
         let before = cx.out.len();
         health.agents = mcp(home, &opts, Some(executable), &mut cx);
@@ -230,6 +236,7 @@ fn startup_checkouts(
             let has_block = startup_files(root, &dossier, &body, &rules, repair, cx);
             if is_current {
                 health.has_block = has_block;
+                health.current_instructions = before..cx.out.len();
                 health.instruction_issues = cx.out[before..]
                     .iter()
                     .filter(|finding| finding.state != State::Fixed)
@@ -277,7 +284,12 @@ fn startup_files(
             ),
         }
     }
-    cx.out.extend(local.out);
+    for mut finding in local.out {
+        if finding.state == State::Fixed {
+            finding.scope = root.display().to_string();
+        }
+        cx.out.push(finding);
+    }
     has_block
 }
 
@@ -378,7 +390,14 @@ fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {
             linked_files(&identity, &root, &body, &rules, cx);
         }
         tasks(&d, cx);
-        let size = crate::ops::tokens(&d.context());
+        let context = match d.context() {
+            Ok(context) => context,
+            Err(error) => {
+                cx.manual(&identity, format!("{error:#}"));
+                continue;
+            }
+        };
+        let size = crate::ops::tokens(&context);
         if size > crate::ops::CONTEXT_WARN_TOKENS {
             cx.manual(
                 &identity,

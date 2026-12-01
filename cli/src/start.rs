@@ -13,7 +13,7 @@ use anyhow::{Result, bail};
 use clap::{CommandFactory, ValueEnum};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 mod examples;
 
@@ -176,7 +176,14 @@ pub fn menu(area: Area, path: &[String]) -> Result<String> {
     let route = group.route();
     let root = command_tree();
     if path.is_empty() {
-        let mut s = format!("{}\n\nCommands\n", group.title);
+        let mut s = format!("{}\n", group.title);
+        if area == Area::Help {
+            s.push_str("\nAreas\n");
+            for group in GROUPS {
+                s.push_str(&format!("  {:<18} {}\n", group.route(), group.description));
+            }
+        }
+        s.push_str("\nCommands\n");
         for (name, about) in group.commands {
             if let Some(cmd) = root.find_subcommand(name) {
                 let example = examples::invocation(&format!("sb {name}"), cmd, None);
@@ -337,18 +344,32 @@ struct Repo {
     open: usize,
     ready: usize,
     needs_user: usize,
-    /// Ready tasks that have no acceptance command.
-    unchecked: Vec<u32>,
-    prepare: Option<(u32, bool)>,
-    context_age: Option<u64>,
+    prepare: Option<u32>,
+    context: ContextStatus,
+    queue_error: Option<String>,
     /// Open tasks: ready first, then waiting on a person, in progress and blocked.
     lines: Vec<TaskLine>,
 }
 
-/// Most task rows shown on the dashboard.
-const TASK_ROWS: usize = 8;
-/// Longest task title shown on the dashboard.
-const TITLE_WIDTH: usize = 64;
+enum ContextStatus {
+    Empty,
+    Updated(Option<String>),
+    Unreadable(String),
+}
+
+impl ContextStatus {
+    fn text(&self) -> String {
+        match self {
+            Self::Empty => "empty".into(),
+            Self::Updated(Some(date)) => format!("updated {date}"),
+            Self::Updated(None) => "update date unavailable".into(),
+            Self::Unreadable(error) => format!("unreadable ({error})"),
+        }
+    }
+}
+
+const TASK_ROWS: usize = 3;
+const DETAILS_TASK_ROWS: usize = 8;
 
 struct Facts {
     initialized: bool,
@@ -379,26 +400,37 @@ impl Facts {
 }
 
 fn repo_facts(d: &Dossier, root: &str) -> Repo {
-    let tasks = d.tasks().unwrap_or_default();
+    let (tasks, queue_error) = match d.tasks() {
+        Ok(tasks) => {
+            let error = crate::store::validate_graph(&tasks)
+                .err()
+                .map(|e| format!("{e:#}"));
+            (tasks, error)
+        }
+        Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+    };
     let open = tasks.iter().filter(|t| t.is_open()).count();
     let now = crate::date::now_secs();
-    let ready = tasks
-        .iter()
-        .filter(|t| crate::store::is_ready(t, &tasks, now))
-        .count();
+    let ready = |task| queue_error.is_none() && crate::store::is_ready(task, &tasks, now);
+    let ready_count = tasks.iter().filter(|task| ready(task)).count();
     let needs_user = tasks.iter().filter(|t| t.is_open() && t.needs_user).count();
     let prepare = tasks
         .iter()
-        .filter(|t| crate::prepare::can_prepare(t, now))
-        .min_by_key(|t| (!t.needs_user, t.priority.unwrap_or(9), t.id))
-        .map(|t| (t.id, t.needs_user));
-    let context_age = (!d.context().trim().is_empty()).then(|| {
-        fs::metadata(d.dir.join("context.md"))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| SystemTime::now().duration_since(m).ok())
-            .map_or(0, |age| age.as_secs() / 86_400)
-    });
+        .filter(|t| t.needs_user && crate::prepare::can_prepare(t, now))
+        .min_by_key(|t| (t.priority.unwrap_or(9), t.id))
+        .map(|t| t.id);
+    let context = match d.context() {
+        Ok(text) if text.trim().is_empty() => ContextStatus::Empty,
+        Ok(_) => {
+            let date = fs::metadata(d.dir.join("context.md"))
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|elapsed| crate::date::from_days((elapsed.as_secs() / 86_400) as i64));
+            ContextStatus::Updated(date)
+        }
+        Err(error) => ContextStatus::Unreadable(format!("{error:#}")),
+    };
     let mut lines: Vec<TaskLine> = tasks
         .iter()
         .filter(|t| t.is_open())
@@ -409,12 +441,14 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
                 .copied()
                 .filter(|id| tasks.iter().any(|o| o.id == *id && o.is_open()))
                 .collect();
-            let kind = if crate::store::is_ready(t, &tasks, now) {
+            let kind = if ready(t) {
                 Kind::Ready
+            } else if t.status == crate::task::Status::Doing
+                && (t.claimed_until.is_none() || t.is_claimed(now))
+            {
+                Kind::Doing
             } else if t.needs_user {
                 Kind::NeedsInput
-            } else if t.status == crate::task::Status::Doing && t.is_claimed(now) {
-                Kind::Doing
             } else {
                 Kind::Blocked
             };
@@ -428,19 +462,14 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
         })
         .collect();
     lines.sort_by_key(|l| (l.kind as u8, l.priority.unwrap_or(9), l.id));
-    let unchecked = tasks
-        .iter()
-        .filter(|t| crate::store::is_ready(t, &tasks, now) && t.accept.is_none())
-        .map(|t| t.id)
-        .collect();
     Repo {
         recorded: doctor::recorded_checkout(d, root),
         open,
-        ready,
+        ready: ready_count,
         needs_user,
-        unchecked,
         prepare,
-        context_age,
+        context,
+        queue_error,
         lines,
     }
 }
@@ -504,10 +533,15 @@ fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
             .map(|((root, _), d)| (Path::new(root), d));
         doctor::startup_health(home, &dirs, launch, current, &executable)
     });
+    let facts = location
+        .as_ref()
+        .zip(found)
+        .map(|((root, _), d)| repo_facts(d, root));
+    let dossier_error = dossier.err().map(|error| format!("{error:#}"));
     let checkout = location.map(|(root, identity)| Checkout {
         github: github_url(&identity),
         hook: crate::check::hook_status(Path::new(&root)),
-        dossier: found.map(|d| repo_facts(d, &root)),
+        dossier: facts,
         root,
         identity,
     });
@@ -516,7 +550,7 @@ fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
         home: home.root.display().to_string(),
         checkout,
         health,
-        dossier_error: dossier.err().map(|e| e.to_string()),
+        dossier_error,
         executable,
         commands_doc,
         skills_outdated: if initialized {
@@ -529,14 +563,6 @@ fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
-}
-
-fn age(days: u64) -> String {
-    match days {
-        0 => "today".into(),
-        1 => "yesterday".into(),
-        n => format!("{n} days ago"),
-    }
 }
 
 fn row(s: &mut String, label: &str, value: impl std::fmt::Display) {
@@ -567,7 +593,7 @@ fn alignment(s: &mut String, f: &Facts) {
             } else if !repo.recorded {
                 "run `sb add` to link this checkout before checking agent files".into()
             } else {
-                "no managed AGENTS.md block (run `sb add` to enable managed agent files)".into()
+                "no managed AGENTS.md block".into()
             };
             row(s, "Agent files", instructions);
             if h.task_issues > 0 {
@@ -663,11 +689,11 @@ fn alignment(s: &mut String, f: &Facts) {
     }
 }
 
-fn short(title: &str) -> String {
-    if title.chars().count() <= TITLE_WIDTH {
+fn short(title: &str, width: usize) -> String {
+    if title.chars().count() <= width {
         return title.to_string();
     }
-    let cut: String = title.chars().take(TITLE_WIDTH - 1).collect();
+    let cut: String = title.chars().take(width - 1).collect();
     format!("{}…", cut.trim_end())
 }
 
@@ -684,9 +710,14 @@ fn state_label(line: &TaskLine) -> String {
     }
 }
 
-fn tasks_section(s: &mut String, f: &Facts, repo: &Repo) {
-    if f.health.as_ref().is_some_and(|h| h.task_issues > 0) {
-        s.push_str("\nTasks\n- See the task file findings above.\n");
+fn tasks_section(s: &mut String, f: &Facts, repo: &Repo, limit: usize) {
+    if let Some(error) = &repo.queue_error {
+        let detail = f
+            .health
+            .as_ref()
+            .and_then(|health| health.findings[health.current_tasks.clone()].first());
+        let message = detail.map_or(error.as_str(), |finding| finding.text.as_str());
+        s.push_str(&format!("\nTasks: queue unavailable\n- {message}\n"));
         return;
     }
     let mut counts = format!("{} open, {} ready", repo.open, repo.ready);
@@ -699,159 +730,141 @@ fn tasks_section(s: &mut String, f: &Facts, repo: &Repo) {
         counts.push_str(&format!(", {} {verb} input", repo.needs_user));
     }
     s.push_str(&format!("\nTasks: {counts}\n"));
-    if repo.lines.is_empty() {
-        s.push_str("- No open tasks. Create one: sb task add \"Title\"\n");
-        return;
-    }
-    for line in repo.lines.iter().take(TASK_ROWS) {
+    for line in repo.lines.iter().take(limit) {
         let priority = line
             .priority
             .map_or_else(|| "  ".into(), |p| format!("P{p}"));
-        s.push_str(&format!(
-            "- {:<5} {:<14} {priority}  {}\n",
-            format!("#{}", line.id),
-            state_label(line),
-            short(&line.title)
-        ));
+        let state = short(&state_label(line), 24);
+        let id = format!("#{}", line.id);
+        let prefix = format!("- {id:<5} {state:<14} {priority}  ");
+        let title = short(&line.title, 80 - prefix.chars().count());
+        s.push_str(&format!("{prefix}{title}\n"));
     }
-    if repo.lines.len() > TASK_ROWS {
+    if repo.lines.len() > limit {
         s.push_str(&format!(
             "- +{} more: sb task list\n",
-            repo.lines.len() - TASK_ROWS
+            repo.lines.len() - limit
         ));
     }
 }
 
-fn setup_steps(f: &Facts) -> Vec<(&'static str, &'static str)> {
+fn next_action(f: &Facts) -> String {
     if !f.initialized {
-        return vec![
-            ("sb init", "Create the SecondBrain data folder"),
-            (
-                "sb guide onboarding",
-                "Analyze a checkout and save its starting dossier",
-            ),
-        ];
+        return "sb init".into();
     }
-    let mut steps = Vec::new();
-    if f.problems() > 0 {
-        steps.push(("sb doctor", "Review local alignment findings"));
+    if f.dossier_error.is_some() {
+        return "sb doctor".into();
     }
-    if f.skills_outdated > 0 {
-        steps.push(("sb skill update", "Refresh the skills shipped with sb"));
-    }
-    let Some(repo) = f.repo() else {
-        if f.dossier_error.is_none() {
-            if f.checkout.is_some() {
-                steps.push(("sb add", "Link this checkout and its agent files"));
-            } else {
-                steps.push(("sb add <PATH>", "Link a Git checkout"));
-            }
-            steps.push((
-                "sb guide onboarding",
-                "Analyze the checkout and save its starting dossier",
-            ));
-        }
-        return steps;
+    let Some(checkout) = &f.checkout else {
+        return "sb repos".into();
     };
+    let Some(repo) = &checkout.dossier else {
+        return "sb add".into();
+    };
+    if repo.queue_error.is_some() || matches!(repo.context, ContextStatus::Unreadable(_)) {
+        return "sb doctor".into();
+    }
     if !repo.recorded {
-        steps.push((
-            "sb add",
-            "Record this checkout and link its agent files (--no-files to record only)",
-        ));
+        return "sb add".into();
     }
-    if repo.context_age.is_none() {
-        steps.push((
-            "sb guide onboarding",
-            "Analyze the checkout and save its starting dossier",
-        ));
-        steps.push((
-            "sb context --set --if-empty",
-            "Save the verified analysis as initial context (Markdown on standard input)",
-        ));
+    if let Some(path) = f.executable.newer_path() {
+        return format!("Run start with the newer executable\n  {}", path.display());
     }
-    steps
+    if f.health.as_ref().is_some_and(|h| h.instruction_issues != 0) {
+        return "sb doctor".into();
+    }
+    if matches!(repo.context, ContextStatus::Empty) {
+        return "sb guide onboarding".into();
+    }
+    if repo.ready > 0 {
+        return "sb run --dry-run".into();
+    }
+    if let Some(id) = repo.prepare {
+        return format!("sb task prepare {id}");
+    }
+    if repo.open == 0 {
+        return "sb task add \"Title\"".into();
+    }
+    "sb task list".into()
 }
 
-fn quick_start(s: &mut String, repo: &Repo) {
-    const AGENT: &str = "--agent codex --model gpt-6.2-sol";
-    let ready: Vec<&TaskLine> = repo
-        .lines
+fn compact_health(s: &mut String, f: &Facts) {
+    if f.executable.newer_path().is_some() {
+        s.push_str("Build: newer executable found. Managed file repairs are paused.\n");
+    }
+    if let Some(warning) = f.executable.path_warning() {
+        s.push_str(&format!("PATH: {warning}\n"));
+    }
+    let Some(h) = &f.health else { return };
+    let current = &h.findings[h.current_instructions.clone()];
+    if let Some(issue) = current.iter().find(|f| f.state != doctor::State::Fixed) {
+        s.push_str(&format!("Agent files: {}\n", issue.text));
+    } else if f.repo().is_some_and(|r| r.recorded) && !h.has_block {
+        s.push_str("Agent files: no managed AGENTS.md block.\n");
+    }
+    let mut repairs = std::collections::BTreeMap::new();
+    for finding in &h.findings {
+        if finding.state == doctor::State::Fixed {
+            *repairs.entry(&finding.scope).or_insert(0) += 1;
+        }
+    }
+    for (checkout, count) in repairs {
+        s.push_str(&format!("Repaired {count} agent file(s) in {checkout}\n"));
+    }
+    if h.mcp_issues > 0 {
+        s.push_str(&format!(
+            "MCP configuration: {}. See sb start --details.\n",
+            plural(h.mcp_issues, "finding", "findings")
+        ));
+    }
+    let other = h
+        .findings
         .iter()
-        .filter(|l| l.kind == Kind::Ready)
-        .collect();
-    let mut body = String::new();
-    if !ready.is_empty() {
-        let request = match ready.len().min(3) {
-            1 => "Run the next eligible task here".to_string(),
-            n => format!("Run the next {n} eligible tasks here"),
+        .filter(|f| f.state != doctor::State::Fixed)
+        .count()
+        - h.instruction_issues
+        - h.task_issues
+        - h.mcp_issues;
+    if other > 0 {
+        s.push_str(&format!(
+            "Other local checks: {}. See sb doctor.\n",
+            plural(other, "finding", "findings")
+        ));
+    }
+}
+
+fn render_compact(f: &Facts) -> String {
+    let mut s = format!("SecondBrain {}\n\n", env!("CARGO_PKG_VERSION"));
+    if !f.initialized {
+        s.push_str("Data folder: not set up\n");
+    }
+    if let Some(checkout) = &f.checkout {
+        let state = match &checkout.dossier {
+            Some(repo) if repo.recorded => "linked",
+            Some(_) => "checkout path not recorded",
+            None if f.dossier_error.is_some() => "dossier unavailable",
+            None => "none linked here",
         };
-        body.push_str(&format!(
-            "- Batch of ready tasks in the desktop app\n  - Ask the chat agent: \"{request}\"  (rules: sb guide chat)\n"
-        ));
-        body.push_str(&format!(
-            "- Unattended in the CLI (nobody at the keyboard)\n  - Preview the queue: sb run --dry-run\n  - Run every ready task: sb run --all {AGENT}\n"
-        ));
+        s.push_str(&format!("Project: {} ({state})\n", checkout.identity));
+    } else {
+        s.push_str("Project: outside a Git checkout\n");
     }
-    if let Some((id, true)) = repo.prepare {
-        body.push_str(&format!(
-            "- Make \"needs input\" tasks unattended\n  - CLI: sb task prepare {id}  (interview; or sb task set {id} --needs-user false)\n  - Desktop app: ask the chat agent \"Prepare task #{id} for unattended work: interview me\"\n  - All of them: sb prepare, or ask the chat agent \"Prepare all tasks that need input\"\n"
-        ));
+    if let Some(error) = &f.dossier_error {
+        s.push_str(&format!("Dossier: {error}\n"));
     }
-    if let Some(first) = ready.first() {
-        body.push_str(&format!(
-            "- One task at a time\n  - CLI: sb run --task {} {AGENT}\n  - Desktop app: ask the chat agent \"Start task #{}\"\n",
-            first.id, first.id
-        ));
-        if let Some(next) = ready.get(1) {
-            body.push_str(&format!(
-                "  - Next in line: #{} {}\n",
-                next.id,
-                short(&next.title)
-            ));
-        }
-    }
-    if body.is_empty() {
-        body.push_str(
-            "- Nothing to run yet. Create a task: sb task add \"Title\" --accept \"cargo test\"\n",
-        );
-    }
-    s.push_str("\nQuick start\n");
-    s.push_str(&body);
-}
-
-fn tips(s: &mut String, f: &Facts) {
-    let mut tips: Vec<String> = Vec::new();
     if let Some(repo) = f.repo() {
-        if let Some(id) = repo.unchecked.first() {
-            tips.push(format!(
-                "Give ready tasks an acceptance command so unattended runs verify their work: sb task set {id} --accept \"cargo test\""
-            ));
-        }
-        if f.health.as_ref().is_some_and(|h| h.agents.is_empty()) {
-            tips.push("No agent has the MCP server registered, so desktop chats cannot see the queue: sb mcp install".into());
-        }
-        if let Some(days) = repo.context_age.filter(|d| *d > 14) {
-            tips.push(format!(
-                "The context is {days} days old. Refresh it: sb context --set"
-            ));
-        }
+        s.push_str(&format!("Context: {}\n", repo.context.text()));
     }
-    if f.checkout
-        .as_ref()
-        .is_some_and(|c| c.hook == "optional hook not installed")
-    {
-        tips.push("Scan pushes automatically: sb check --install-hook".into());
+    compact_health(&mut s, f);
+    if let Some(repo) = f.repo() {
+        tasks_section(&mut s, f, repo, TASK_ROWS);
     }
-    if tips.is_empty() {
-        return;
-    }
-    s.push_str("\nTips\n");
-    for tip in tips.iter().take(3) {
-        s.push_str(&format!("- {tip}\n"));
-    }
+    s.push_str(&format!("\nNext: {}\n", next_action(f)));
+    s.push_str("Help: sb start help · Details: sb start --details\n");
+    s
 }
 
-fn render(f: &Facts, directive_version: &str) -> String {
+fn render_details(f: &Facts, directive_version: &str) -> String {
     let mut s = format!(
         "SecondBrain {}\nPrivate context, decisions and tasks for your coding agents.\n\nStatus\n",
         env!("CARGO_PKG_VERSION")
@@ -885,11 +898,8 @@ fn render(f: &Facts, directive_version: &str) -> String {
             "none linked here"
         };
         row(&mut s, "Repository", format!("{} ({state})", c.identity));
-        if let Some(r) = &c.dossier {
-            let context = r
-                .context_age
-                .map_or_else(|| "empty".into(), |d| format!("updated {}", age(d)));
-            row(&mut s, "Context", context);
+        if let Some(repo) = &c.dossier {
+            row(&mut s, "Context", repo.context.text());
         }
         alignment(&mut s, f);
     } else {
@@ -899,41 +909,25 @@ fn render(f: &Facts, directive_version: &str) -> String {
         }
     }
     if let Some(repo) = f.repo() {
-        tasks_section(&mut s, f, repo);
+        tasks_section(&mut s, f, repo, DETAILS_TASK_ROWS);
     }
-    let steps = setup_steps(f);
-    if !steps.is_empty() {
-        s.push_str("\nNext steps\n");
-        for (command, purpose) in steps {
-            s.push_str(&format!("- {command:<28} {purpose}\n"));
-        }
-    }
-    if let Some(repo) = f.repo() {
-        quick_start(&mut s, repo);
-    }
-    tips(&mut s, f);
-    s.push_str("\nMenus (commands, parameters and examples)\n");
-    for group in GROUPS {
-        s.push_str(&format!("- {:<18} {}\n", group.route(), group.description));
-    }
-    s.push_str("\nReference\n");
-    s.push_str(&format!(
-        "- All commands and parameters: {}/blob/master/COMMANDS.md\n",
-        env!("CARGO_PKG_REPOSITORY").trim_end_matches('/')
-    ));
+    s.push_str(&format!("\nNext: {}\n", next_action(f)));
     if let Some(path) = &f.commands_doc {
-        s.push_str(&format!("- Local copy: {path}\n"));
+        s.push_str(&format!("Command reference: {path}\n"));
     }
-    s.push_str("- sb commands                 List every command with its parameters\n- sb guide                    Explain commands and workflows\n");
-    s.push_str("\nIn chat, report the status, alignment, findings, next steps, commands and parameter descriptions in bullet lists in the first reply.\n");
-    s.push_str("Put an example beside each command and parameter.\n");
+    s.push_str("Help: sb start help\n");
     s
 }
 
-pub fn text(home: &Home, cwd: &Path, launch: &Launch) -> String {
-    let body = crate::block::body(&home.rules());
-    let version = crate::block::directive_version(&body).unwrap_or("unknown");
-    render(&gather(home, cwd, launch), version)
+pub fn text(home: &Home, cwd: &Path, launch: &Launch, details: bool) -> String {
+    let facts = gather(home, cwd, launch);
+    if details {
+        let body = crate::block::body(&home.rules());
+        let version = crate::block::directive_version(&body).unwrap_or("unknown");
+        render_details(&facts, version)
+    } else {
+        render_compact(&facts)
+    }
 }
 
 #[cfg(test)]

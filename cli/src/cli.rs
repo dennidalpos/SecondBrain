@@ -38,6 +38,9 @@ pub struct Cli {
 pub enum Cmd {
     /// Check recorded checkouts, repair managed files and browse command menus
     Start {
+        /// Show full local diagnostics and executable information
+        #[arg(long, conflicts_with = "area")]
+        details: bool,
         /// Command area to browse
         #[arg(value_enum)]
         area: Option<start::Area>,
@@ -641,10 +644,17 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
         Some(Cmd::Start {
             area: Some(area),
             path,
+            ..
         }) => return start::menu(area, &path),
-        None | Some(Cmd::Start { area: None, .. }) => {
+        dashboard @ (None | Some(Cmd::Start { area: None, .. })) => {
             let home = Home::for_start(cli.home.as_deref())?;
-            return Ok(start::text(&home, cwd, &launch_for(&home, custom_home)?));
+            let details = matches!(dashboard, Some(Cmd::Start { details: true, .. }));
+            return Ok(start::text(
+                &home,
+                cwd,
+                &launch_for(&home, custom_home)?,
+                details,
+            ));
         }
         Some(cmd) => cmd,
     };
@@ -886,7 +896,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             RulesCmd::Show { repo } => {
                 home.require()?;
                 let d = home.resolve_repo(repo.as_deref(), cwd).ok();
-                Ok(ops::rules_text(&home, d.as_ref()))
+                ops::rules_text(&home, d.as_ref())
             }
             RulesCmd::Set { repo, general } => {
                 home.require()?;
@@ -1126,24 +1136,19 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             home.require()?;
             let pack = cwd.join(pack);
             let identity = kb::pack_identity(&pack)?;
-            let d = match repo {
-                Some(spec) => home.resolve_repo(Some(&spec), cwd)?,
-                None => match home.find(&identity)? {
-                    Some(d) => d,
-                    None if dry_run => {
-                        return Ok(format!(
-                            "Dry run: {identity} has no dossier here; a real import would create it and add everything in the pack\n"
-                        ));
-                    }
-                    None => home.create(&identity)?,
-                },
+            let dossier = match repo {
+                Some(spec) => Some(home.resolve_repo(Some(&spec), cwd)?),
+                None => home.find(&identity)?,
             };
             let mode = if replace {
                 kb::PackMode::Replace
             } else {
                 kb::PackMode::Merge
             };
-            kb::import_pack(&home, &d, &pack, mode, dry_run)
+            match dossier {
+                Some(d) => kb::import_pack(&home, &d, &pack, mode, dry_run),
+                None => kb::import_new_pack(&home, &identity, &pack, mode, dry_run),
+            }
         }
         Cmd::Import {
             path,

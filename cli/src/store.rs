@@ -37,7 +37,7 @@ pub(crate) fn unique_token() -> String {
     format!("{high:016x}{low:016x}")
 }
 
-fn legacy_task_key(path: &Path) -> String {
+pub(crate) fn legacy_task_key(path: &Path) -> String {
     use std::fmt::Write as _;
     let mut key = String::from("legacy-");
     for byte in path
@@ -369,17 +369,20 @@ impl Home {
         Ok(None)
     }
 
-    pub fn create(&self, identity: &str) -> Result<Dossier> {
-        let dir = self.repos_dir().join(slug(identity));
-        let d = Dossier {
-            dir,
+    pub(crate) fn draft_dossier(&self, identity: &str) -> Dossier {
+        Dossier {
+            dir: self.repos_dir().join(slug(identity)),
             meta: RepoMeta {
                 identity: identity.to_string(),
                 paths: Vec::new(),
                 created: date::today(),
                 root: None,
             },
-        };
+        }
+    }
+
+    pub fn create(&self, identity: &str) -> Result<Dossier> {
+        let d = self.draft_dossier(identity);
         fs::create_dir_all(d.tasks_dir())?;
         d.save_meta()?;
         Ok(d)
@@ -555,15 +558,24 @@ impl Dossier {
         })
     }
 
+    pub(crate) fn meta_files(&self) -> Result<[(PathBuf, String); 2]> {
+        Ok([
+            (
+                self.dir.join("repo.json"),
+                serde_json::to_string_pretty(&self.meta)? + "\n",
+            ),
+            (
+                self.dir.join(PATHS_FILE),
+                serde_json::to_string_pretty(&self.meta.paths)? + "\n",
+            ),
+        ])
+    }
+
     pub fn save_meta(&self) -> Result<()> {
-        write_atomic(
-            &self.dir.join("repo.json"),
-            &(serde_json::to_string_pretty(&self.meta)? + "\n"),
-        )?;
-        write_atomic(
-            &self.dir.join(PATHS_FILE),
-            &(serde_json::to_string_pretty(&self.meta.paths)? + "\n"),
-        )
+        for (path, text) in self.meta_files()? {
+            write_atomic(&path, &text)?;
+        }
+        Ok(())
     }
 
     /// Remembers a checkout folder; true when it was new.
@@ -590,16 +602,20 @@ impl Dossier {
         self.dir.join("tasks")
     }
 
-    pub fn context(&self) -> String {
-        fs::read_to_string(self.dir.join("context.md")).unwrap_or_default()
+    pub fn context(&self) -> Result<String> {
+        Ok(read_optional(&self.dir.join("context.md"))?.unwrap_or_default())
     }
 
     /// The rules of this repository only (`rules.md` in its dossier).
-    pub fn rules(&self) -> String {
-        fs::read_to_string(self.dir.join("rules.md")).unwrap_or_default()
+    pub fn rules(&self) -> Result<String> {
+        Ok(read_optional(&self.dir.join("rules.md"))?.unwrap_or_default())
     }
 
     pub fn set_rules(&self, text: &str) -> Result<()> {
+        self.with_lock(|| self.write_rules(text))
+    }
+
+    pub(crate) fn write_rules(&self, text: &str) -> Result<()> {
         let text = text.replace("\r\n", "\n");
         write_atomic(
             &self.dir.join("rules.md"),
@@ -1207,7 +1223,7 @@ pub fn is_ready(t: &Task, all: &[Task], now: u64) -> bool {
         })
 }
 
-fn task_keys(tasks: &[Task]) -> Result<std::collections::HashMap<String, u32>> {
+pub(crate) fn task_keys(tasks: &[Task]) -> Result<std::collections::HashMap<String, u32>> {
     let mut keys = std::collections::HashMap::new();
     for task in tasks {
         if let Some(key) = &task.key
@@ -1221,7 +1237,7 @@ fn task_keys(tasks: &[Task]) -> Result<std::collections::HashMap<String, u32>> {
     Ok(keys)
 }
 
-fn resolve_blocker_keys(
+pub(crate) fn resolve_blocker_keys(
     task: &Task,
     keys: &std::collections::HashMap<String, u32>,
 ) -> Option<Vec<u32>> {

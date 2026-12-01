@@ -73,9 +73,18 @@ fn useful_text(raw: &str) -> String {
 
 /// Imports what the repository at `root` already tells agents, as repository rules.
 pub fn import(d: &Dossier, root: &Path, dry_run: bool) -> Result<String> {
+    let import = || import_instructions(d, root, dry_run);
+    if dry_run {
+        import()
+    } else {
+        d.with_lock(import)
+    }
+}
+
+fn import_instructions(d: &Dossier, root: &Path, dry_run: bool) -> Result<String> {
     let mut candidates: Vec<PathBuf> = FILES.iter().map(|f| root.join(f)).collect();
     candidates.extend(cursor_rules(root));
-    let mut rules = d.rules();
+    let mut rules = d.rules()?;
     let mut out = String::new();
     let mut imported = 0;
     for path in candidates.into_iter().filter(|p| p.is_file()) {
@@ -130,7 +139,7 @@ pub fn import(d: &Dossier, root: &Path, dry_run: bool) -> Result<String> {
         out.push_str("No instruction files found (AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules, .cursor/rules, copilot-instructions.md).\n");
     }
     if imported > 0 && !dry_run {
-        d.set_rules(&rules)?;
+        d.write_rules(&rules)?;
         out.push_str(&format!(
             "Added to the rules of {}; nothing in the repository changed.\n",
             d.meta.identity
@@ -142,8 +151,8 @@ pub fn import(d: &Dossier, root: &Path, dry_run: bool) -> Result<String> {
 fn dossier_json(d: &Dossier) -> Result<serde_json::Value> {
     Ok(json!({
         "identity": d.meta.identity,
-        "context": d.context(),
-        "rules": d.rules(),
+        "context": d.context()?,
+        "rules": d.rules()?,
         "decisions": d.decisions()?,
         "tasks": d.tasks()?,
     }))
@@ -151,14 +160,14 @@ fn dossier_json(d: &Dossier) -> Result<serde_json::Value> {
 
 fn dossier_markdown(d: &Dossier) -> Result<String> {
     let mut s = format!("# {}\n\n## Context\n\n", d.meta.identity);
-    let context = d.context();
+    let context = d.context()?;
     s.push_str(if context.trim().is_empty() {
         "(empty)"
     } else {
         context.trim()
     });
     s.push('\n');
-    let rules = d.rules();
+    let rules = d.rules()?;
     if !rules.trim().is_empty() {
         s.push_str(&format!("\n## Rules\n\n{}\n", rules.trim()));
     }

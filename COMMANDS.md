@@ -7,6 +7,7 @@ Each row shows a command or parameter, a short description and an example. Inden
 | Command or parameter | Description | Example |
 |---|---|---|
 | `sb start` | Show the start screen: status and the next step | `sb start` |
+| ↳ `--details` | Show full local diagnostics and executable information | `sb start --details` |
 | ↳ `<AREA>` | Command area to browse | `sb start work` |
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |
 | `sb commands` | List every command with its parameters | `sb commands` |

@@ -187,6 +187,21 @@ impl Status {
         self.newer.is_none()
     }
 
+    pub(crate) fn newer_path(&self) -> Option<&Path> {
+        self.newer.as_ref().map(|(path, _)| path.as_path())
+    }
+
+    pub(crate) fn path_warning(&self) -> Option<&'static str> {
+        match &self.first_on_path {
+            None => Some("No native sb found on PATH."),
+            Some((_, None)) => Some("First native sb on PATH has no build marker."),
+            Some((_, Some(build))) if self.build.newer_than(build) => {
+                Some("The first native sb on PATH is an older build.")
+            }
+            _ => None,
+        }
+    }
+
     pub fn older_registration(&self, path: &Path) -> bool {
         path.is_absolute()
             && is_executable(path)
