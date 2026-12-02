@@ -61,6 +61,10 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<String>> {
 
 /// Writes through a temporary file and a rename, so a crash never leaves half a file.
 pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    write_atomic_bytes(path, content.as_bytes())
+}
+
+pub(crate) fn write_atomic_bytes(path: &Path, content: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
@@ -72,7 +76,7 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
         .create_new(true)
         .open(&tmp)
         .with_context(|| format!("creating {}", tmp.display()))?;
-    let written = file.write_all(content.as_bytes());
+    let written = file.write_all(content);
     drop(file);
     if let Err(error) = written {
         let _ = fs::remove_file(&tmp);
@@ -265,6 +269,9 @@ impl Home {
                     continue;
                 }
                 Some("index.db" | "index.db-wal" | "index.db-shm") if kind.is_file() => continue,
+                Some("skills") if kind.is_dir() && crate::skills::only_bundled_defaults(&path)? => {
+                    continue;
+                }
                 Some("rules.md")
                     if kind.is_file()
                         && fs::read_to_string(&path)?.replace("\r\n", "\n") == RULES_TEMPLATE =>
@@ -1028,6 +1035,12 @@ impl Dossier {
                 .ok_or_else(|| anyhow!("no task #{id} in {}", self.meta.identity))?;
             let mut task = original.clone();
             update(&mut task)?;
+            if task.status == Status::Doing
+                && original.status != Status::Doing
+                && (task.needs_user || !task.interview_ready())
+            {
+                bail!("task #{id} needs a confirmed owner interview before starting; run `sb task prepare {id}`");
+            }
             if task.blocked_by != original.blocked_by || task.blocker_keys != original.blocker_keys
             {
                 validate_blockers(&tasks, id, &task.blocked_by)?;
@@ -1087,6 +1100,8 @@ impl Dossier {
             if !is_ready(&t, &tasks, now) {
                 let why = if t.is_claimed(now) {
                     format!("held by {}", t.claimed_by.as_deref().unwrap_or("someone"))
+                } else if t.is_open() && !t.interview_ready() {
+                    format!("owner interview required; run `sb task prepare {id}`")
                 } else if t.needs_user {
                     "waiting on a person".to_string()
                 } else if t.status != Status::Todo && t.status != Status::Doing {
@@ -1169,7 +1184,7 @@ impl Dossier {
     }
 }
 
-fn with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
     use std::fs::TryLockError;
     use std::time::{Duration, Instant};
 
@@ -1210,6 +1225,7 @@ pub fn is_ready(t: &Task, all: &[Task], now: u64) -> bool {
         _ => false,
     };
     startable
+        && t.interview_ready()
         && !t.needs_user
         && !t.is_claimed(now)
         && t.blocked_by.iter().all(|b| {

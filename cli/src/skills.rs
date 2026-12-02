@@ -1,9 +1,10 @@
 //! Skills kept in SecondBrain: `<data folder>/skills/<name>/SKILL.md`, read by agents on demand.
 
-use crate::store::{Home, write_atomic};
-use anyhow::{Result, anyhow, bail};
+use crate::store::{Home, unique_token, with_dossier_lock, write_atomic, write_atomic_bytes};
+use anyhow::{Context as _, Result, anyhow, bail};
 use std::fs;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 /// Skills shipped with `sb`, taken from this repository's skill folder at build time.
 const BUNDLED: &[(&str, &str)] = &[
@@ -90,45 +91,159 @@ fn normalized(text: &str) -> String {
     format!("{}\n", text.replace("\r\n", "\n").trim_end())
 }
 
+fn matches_bundle(bytes: &[u8], bundled: &str) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|stored| normalized(stored) == normalized(bundled))
+}
+
+/// Managed updates accept real files and directories within the configured skills folder.
+fn ordinary_path(path: &Path, directory: bool) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            bail!("{} is a reparse point", path.display());
+        }
+    }
+    let kind = metadata.file_type();
+    if (directory && !kind.is_dir()) || (!directory && !kind.is_file()) {
+        let expected = if directory {
+            "a directory"
+        } else {
+            "a regular file"
+        };
+        bail!("{} must be {expected}", path.display());
+    }
+    Ok(true)
+}
+
+fn stored_skill(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    let dir = root.join(name);
+    let file = dir.join("SKILL.md");
+    if ordinary_path(&dir, true)? && ordinary_path(&file, false)? {
+        Ok(Some(
+            fs::read(&file).with_context(|| format!("reading {}", file.display()))?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Bundled skills that are missing from the data folder or differ from this build's text.
 pub fn outdated(home: &Home) -> Vec<&'static str> {
+    let root = home.skills_dir();
+    let available = ordinary_path(&root, true).unwrap_or(false);
     BUNDLED
         .iter()
         .filter(|(name, text)| {
-            dir(home, name)
-                .ok()
-                .and_then(|d| fs::read_to_string(d.join("SKILL.md")).ok())
-                .is_none_or(|stored| normalized(&stored) != normalized(text))
+            !available
+                || !stored_skill(&root, name)
+                    .is_ok_and(|stored| stored.is_some_and(|stored| matches_bundle(&stored, text)))
         })
         .map(|(name, _)| *name)
         .collect()
 }
 
-/// Installs or refreshes the bundled skills; a changed stored copy is kept as `SKILL.md.bak`.
-pub fn update(home: &Home, check: bool) -> Result<String> {
-    if !check {
-        home.require()?;
+/// An otherwise empty home can adopt a remote when its skills are regenerable defaults.
+pub(crate) fn only_bundled_defaults(root: &Path) -> Result<bool> {
+    if !ordinary_path(root, true).unwrap_or(false) {
+        return Ok(false);
     }
-    let stale = outdated(home);
-    if stale.is_empty() {
-        return Ok("Bundled skills are up to date.\n".into());
-    }
-    let mut s = String::new();
-    for name in stale {
-        if check {
-            s.push_str(&format!("outdated: {name}\n"));
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_name() == ".lock" && entry.file_type()?.is_file() {
             continue;
         }
-        let text = BUNDLED.iter().find(|(n, _)| *n == name).map_or("", |b| b.1);
-        let file = dir(home, name)?.join("SKILL.md");
-        if let Ok(old) = fs::read_to_string(&file) {
-            write_atomic(&file.with_file_name("SKILL.md.bak"), &old)?;
+        let Some((name, text)) = BUNDLED.iter().find(|(name, _)| entry.file_name() == *name) else {
+            return Ok(false);
+        };
+        if !stored_skill(root, name)
+            .is_ok_and(|stored| stored.is_some_and(|stored| matches_bundle(&stored, text)))
+            || fs::read_dir(entry.path())?.count() != 1
+        {
+            return Ok(false);
         }
-        write_atomic(&file, &normalized(text))?;
-        s.push_str(&format!("updated: {name}\n"));
     }
+    Ok(true)
+}
+
+#[derive(Default)]
+pub(crate) struct Refresh {
+    pub updated: Vec<&'static str>,
+    pub failed: Vec<(&'static str, String)>,
+}
+
+fn with_skills_lock<T>(home: &Home, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let root = home.skills_dir();
+    ordinary_path(&root, true)?;
+    ordinary_path(&root.join(".lock"), false)?;
+    with_dossier_lock(&root, || f(&root))
+}
+
+pub(crate) fn refresh(home: &Home) -> Result<Refresh> {
+    home.require()?;
+    with_skills_lock(home, |root| {
+        let mut result = Refresh::default();
+        for &(name, text) in BUNDLED {
+            match refresh_one(root, name, text) {
+                Ok(true) => result.updated.push(name),
+                Ok(false) => {}
+                Err(error) => result.failed.push((name, format!("{error:#}"))),
+            }
+        }
+        Ok(result)
+    })
+}
+
+fn refresh_one(root: &Path, name: &str, bundled: &str) -> Result<bool> {
+    let file = root.join(name).join("SKILL.md");
+    if let Some(old) = stored_skill(root, name)? {
+        if matches_bundle(&old, bundled) {
+            return Ok(false);
+        }
+        let backup = file.with_file_name("SKILL.md.bak");
+        if !ordinary_path(&backup, false)? {
+            write_atomic_bytes(&backup, &old)?;
+        } else if fs::read(&backup)? != old {
+            write_atomic_bytes(
+                &file.with_file_name(format!("SKILL.md.bak.{}", unique_token())),
+                &old,
+            )?;
+        }
+    }
+    write_atomic(&file, &normalized(bundled))?;
+    Ok(true)
+}
+
+/// Installs or refreshes bundled skills, preserving changed copies as backups.
+pub fn update(home: &Home, check: bool) -> Result<String> {
+    let mut s = String::new();
     if check {
-        s.push_str("Run `sb skill update` to refresh them.\n");
+        for name in outdated(home) {
+            s.push_str(&format!("outdated: {name}\n"));
+        }
+        if !s.is_empty() {
+            s.push_str("Run `sb skill update` to refresh them.\n");
+        }
+    } else {
+        let result = refresh(home)?;
+        for name in result.updated {
+            s.push_str(&format!("updated: {name}\n"));
+        }
+        if !result.failed.is_empty() {
+            for (name, error) in result.failed {
+                s.push_str(&format!("could not update {name}: {error}\n"));
+            }
+            return Err(crate::cli::Exit { code: 2, text: s }.into());
+        }
+    }
+    if s.is_empty() {
+        s.push_str("Bundled skills are up to date.\n");
     }
     Ok(s)
 }
@@ -220,8 +335,13 @@ pub fn add(home: &Home, name: &str, text: &str) -> Result<String> {
     if text.trim().is_empty() {
         bail!("the skill text is empty");
     }
-    let existed = d.join("SKILL.md").exists();
-    write_atomic(&d.join("SKILL.md"), &format!("{}\n", text.trim_end()))?;
+    let file = d.join("SKILL.md");
+    let existed = with_skills_lock(home, |_| {
+        ordinary_path(&d, true)?;
+        let existed = ordinary_path(&file, false)?;
+        write_atomic(&file, &format!("{}\n", text.trim_end()))?;
+        Ok(existed)
+    })?;
     let mut s = format!(
         "{} skill {name}\n",
         if existed { "Replaced" } else { "Added" }
@@ -237,7 +357,11 @@ pub fn remove(home: &Home, name: &str) -> Result<String> {
     if !d.join("SKILL.md").is_file() {
         bail!("unknown skill '{name}'; see `sb skill list`");
     }
-    fs::remove_dir_all(&d)?;
+    with_skills_lock(home, |_| {
+        ordinary_path(&d, true)?;
+        fs::remove_dir_all(&d)?;
+        Ok(())
+    })?;
     Ok(format!("Removed skill {name}\n"))
 }
 

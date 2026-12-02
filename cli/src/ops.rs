@@ -135,6 +135,26 @@ pub fn context_with_options(
     budget: Option<usize>,
     compact: bool,
 ) -> Result<String> {
+    render_context(home, d, budget, compact, None)
+}
+
+pub(crate) fn context_at(
+    home: &Home,
+    d: &Dossier,
+    budget: Option<usize>,
+    compact: bool,
+    checkout: &Path,
+) -> Result<String> {
+    render_context(home, d, budget, compact, Some(checkout))
+}
+
+fn render_context(
+    home: &Home,
+    d: &Dossier,
+    budget: Option<usize>,
+    compact: bool,
+    checkout: Option<&Path>,
+) -> Result<String> {
     let budget = budget.or(compact.then_some(COMPACT_BUDGET));
     let mut s = format!("# {}\n\n## Context\n\n", d.meta.identity);
     let context = d.context()?;
@@ -158,7 +178,8 @@ pub fn context_with_options(
     }
     let fixed = tokens(&s);
 
-    let mut open: Vec<Task> = d.tasks()?.into_iter().filter(Task::is_open).collect();
+    let (mut open, mut done): (Vec<Task>, Vec<Task>) =
+        d.tasks()?.into_iter().partition(Task::is_open);
     sort_open(&mut open);
     let decisions = d.decisions()?;
     let skills = crate::skills::list(home)?;
@@ -170,8 +191,17 @@ pub fn context_with_options(
     let task_cap = left.map(|l| l / 2);
     let mut task_lines = Vec::new();
     let mut used = 0;
+    let now = crate::date::now_secs();
     for t in open.iter().take(CONTEXT_TASK_LIMIT) {
-        let line = format!("- {}\n", clip(&t.summary(), 200));
+        let claim = match (t.claimed_by.as_deref(), t.claimed_until) {
+            (Some(holder), Some(until)) if until > now => {
+                format!(" (claimed by {})", clip(holder, 80))
+            }
+            (_, Some(_)) if t.status == crate::task::Status::Doing => " (claim expired)".into(),
+            _ if !t.interview_ready() => " (interview required)".into(),
+            _ => String::new(),
+        };
+        let line = format!("- {}{claim}\n", clip(&t.summary(), 200));
         let cost = tokens(&line);
         // A tight budget still shows the first few tasks.
         if task_cap.is_some_and(|c| used + cost > c) && task_lines.len() >= 3 {
@@ -190,6 +220,22 @@ pub fn context_with_options(
             "- ... {} more: `sb task list`\n",
             open.len() - task_lines.len()
         ));
+    }
+
+    if let Some(checkout) = checkout {
+        let short = compact || budget.is_some_and(|budget| budget < 2_000);
+        let recovery = crate::checkpoint::overview(d, checkout, short);
+        if !recovery.is_empty() {
+            s.push_str("\n## Repository recovery\n\n");
+            s.push_str(&recovery);
+        }
+        if !done.is_empty() {
+            done.sort_by(|a, b| (&b.updated, b.id).cmp(&(&a.updated, a.id)));
+            s.push_str("\n## Recently completed tasks\n\n");
+            for task in done.iter().take(if short { 3 } else { 6 }) {
+                s.push_str(&format!("- {}\n", clip(&task.summary(), 200)));
+            }
+        }
     }
 
     // Decisions (newest first in the budget, printed oldest to newest).
@@ -316,6 +362,22 @@ pub fn task_text(t: &Task) -> String {
         s.push_str(&format!(", v4 id {l}"));
     }
     s.push('\n');
+    s.push_str(&format!(
+        "Interview: {}\nInterview revision: {}\n",
+        if t.interview_ready() {
+            "confirmed"
+        } else {
+            "required before starting"
+        },
+        t.interview_revision()
+    ));
+    if t.interview_ready() {
+        s.push_str(if t.interview_allows_commit() {
+            "Local runner commits authorized: yes\n"
+        } else {
+            "Local runner commits authorized: no\n"
+        });
+    }
     if let Some(accept) = &t.accept {
         s.push_str(&format!("Acceptance command: {accept}\n"));
     }

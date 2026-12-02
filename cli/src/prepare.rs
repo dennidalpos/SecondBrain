@@ -8,10 +8,16 @@ use std::io::{BufRead, Write};
 const BEGIN: &str = "<!-- sb:handoff:begin -->";
 const END: &str = "<!-- sb:handoff:end -->";
 
+pub(crate) fn handoff_section(body: &str) -> Option<&str> {
+    let (_, rest) = body.rsplit_once(BEGIN)?;
+    rest.split_once(END).map(|(section, _)| section)
+}
+
 pub(crate) fn can_prepare(task: &Task, now: u64) -> bool {
     !task.is_claimed(now)
         && (matches!(task.status, Status::Todo | Status::Blocked)
-            || (task.status == Status::Doing && task.claimed_until.is_some()))
+            || (task.status == Status::Doing
+                && (task.claimed_until.is_some() || !task.interview_ready())))
 }
 
 fn ask(input: &mut dyn BufRead, output: &mut dyn Write, question: &str) -> Result<String> {
@@ -26,7 +32,7 @@ fn ask(input: &mut dyn BufRead, output: &mut dyn Write, question: &str) -> Resul
 
 fn update_handoff(body: &str, handoff: &str) -> String {
     let section = format!("{BEGIN}\n## Unattended handoff\n\n{handoff}{END}");
-    if let Some((before, rest)) = body.split_once(BEGIN)
+    if let Some((before, rest)) = body.rsplit_once(BEGIN)
         && let Some((_, after)) = rest.split_once(END)
     {
         return format!("{before}{section}{after}");
@@ -66,7 +72,11 @@ pub(crate) fn run(
     if scope.is_empty() || criteria.is_empty() {
         bail!("scope and acceptance criteria are required; the task was left unchanged");
     }
-    let checks = ask(input, output, "What checks should be run? (optional)")?;
+    let checks = ask(
+        input,
+        output,
+        "What checks should be run? (state none if inapplicable)",
+    )?;
     let accept = ask(
         input,
         output,
@@ -75,25 +85,33 @@ pub(crate) fn run(
     let commands = ask(
         input,
         output,
-        "Which programs may the agent run without asking (build, test, lint), comma separated, such as cargo, npm? Programs in the acceptance command are included. (optional)",
+        "Which programs may the agent run without asking (build, test, lint)? List names such as cargo, npm, or state none. The acceptance command is included.",
     )?;
     let inputs = ask(
         input,
         output,
-        "What inputs or access are required? Note what is still missing. (optional)",
+        "What inputs or access are required? Record missing items or state none.",
     )?;
     let decisions = ask(
         input,
         output,
-        "What decisions or constraints apply? Note any open decisions. (optional)",
+        "What decisions or constraints apply? Record open choices or state none.",
     )?;
     let approvals = ask(
         input,
         output,
-        "Which approvals are needed before the run starts (push, installs, network, deletions, accounts)? Note any still missing. (optional)",
+        "Which needed actions do you authorize (commit, push, network, installs, data changes, spending, accounts or external services)? Give scope and limits, or state none needed. Record missing approvals and choose hold.",
     )?;
+    let commit = match ask(
+        input, output,
+        "Do you authorize local commits for this task on the runner branch? Type yes or no (default: no).",
+    )?.to_ascii_lowercase().as_str() {
+        "yes" => true,
+        "" | "no" => false,
+        _ => bail!("choose yes or no for local commit authorization; the task was left unchanged"),
+    };
 
-    let answers = Answers {
+    let mut answers = Answers {
         scope,
         acceptance: criteria,
         checks,
@@ -101,6 +119,7 @@ pub(crate) fn run(
         inputs,
         decisions,
         authorizations: approvals,
+        allow_commit: commit,
         accept,
     };
     let handoff = answers.handoff();
@@ -117,21 +136,45 @@ pub(crate) fn run(
             answers.accept
         )?;
     }
-    let ready = match ask(
-        input,
+    writeln!(
         output,
-        "Type ready if the agent has what it needs, hold if a person must act, or cancel to discard. (default: cancel)",
-    )?
-    .to_ascii_lowercase()
-    .as_str()
-    {
-        "ready" => true,
-        "hold" => false,
-        "" | "cancel" => return Ok(format!("Task #{id} left unchanged.\n")),
-        _ => bail!("choose ready, hold or cancel; the task was left unchanged"),
+        "Local runner commits authorized: {}",
+        if commit { "yes" } else { "no" }
+    )?;
+    let ready = loop {
+        match ask(
+            input,
+            output,
+            "Type ready to confirm every answer and required authorization, hold if anything is unresolved, or cancel to discard. (default: cancel)",
+        )?.to_ascii_lowercase().as_str() {
+            "ready" if answers.missing().is_empty() => break true,
+            "ready" => {
+                for (name, answer) in [
+                    ("checks", &mut answers.checks),
+                    ("commands", &mut answers.commands),
+                    ("inputs", &mut answers.inputs),
+                    ("decisions", &mut answers.decisions),
+                    ("authorizations", &mut answers.authorizations),
+                ] {
+                    if answer.trim().is_empty() {
+                        *answer = ask(input, output, &format!("Answer {name}, or leave it blank to keep it pending. Use none if inapplicable."))?;
+                    }
+                }
+                writeln!(output, "{}", answers.handoff())?;
+            }
+            "hold" => break false,
+            "" | "cancel" => return Ok(format!("Task #{id} left unchanged.\n")),
+            _ => writeln!(output, "Choose ready, hold or cancel.")?,
+        }
     };
 
-    save(dossier, id, &answers, ready, Some(&original))
+    save(
+        dossier,
+        id,
+        &answers,
+        ready,
+        Some(&original.interview_revision()),
+    )
 }
 
 /// Saves the handoff and the decision; `expected` guards against edits made meanwhile.
@@ -140,14 +183,25 @@ pub(crate) fn save(
     id: u32,
     answers: &Answers,
     ready: bool,
-    expected: Option<&Task>,
+    expected: Option<&str>,
 ) -> Result<String> {
     if answers.scope.trim().is_empty() || answers.acceptance.trim().is_empty() {
         bail!("scope and acceptance criteria are required; the task was left unchanged");
     }
+    if ready {
+        let missing = answers.missing();
+        if !missing.is_empty() {
+            bail!(
+                "unanswered interview fields: {}; give an explicit answer or record none, or save as hold",
+                missing.join(", ")
+            );
+        }
+    }
     let handoff = answers.handoff();
     let task = dossier.update_task(id, |task| {
-        if expected.is_some_and(|e| task != e) || !can_prepare(task, crate::date::now_secs()) {
+        if expected.is_some_and(|e| task.interview_revision() != e)
+            || !can_prepare(task, crate::date::now_secs())
+        {
             bail!("task #{id} changed during the interview, is closed or claimed; check it again");
         }
         task.body = update_handoff(&task.body, &handoff);
@@ -160,6 +214,8 @@ pub(crate) fn save(
             task.claimed_until = None;
         }
         task.needs_user = !ready;
+        task.interview_commit = ready && answers.allow_commit;
+        task.interview_stamp = ready.then(|| task.interview_revision());
         Ok(())
     })?;
 
@@ -180,7 +236,7 @@ pub(crate) fn save(
 pub(crate) fn queue(dossier: &Dossier) -> Result<Vec<Task>> {
     let now = crate::date::now_secs();
     let mut tasks = dossier.tasks()?;
-    tasks.retain(|t| t.needs_user && can_prepare(t, now));
+    tasks.retain(|t| (t.needs_user || !t.interview_ready()) && can_prepare(t, now));
     crate::ops::sort_open(&mut tasks);
     Ok(tasks)
 }
@@ -194,11 +250,25 @@ pub(crate) struct Answers {
     pub inputs: String,
     pub decisions: String,
     pub authorizations: String,
+    pub allow_commit: bool,
     /// CLI only; empty keeps the current acceptance command.
     pub accept: String,
 }
 
 impl Answers {
+    fn missing(&self) -> Vec<&'static str> {
+        [
+            ("checks", &self.checks),
+            ("commands", &self.commands),
+            ("inputs", &self.inputs),
+            ("decisions", &self.decisions),
+            ("authorizations", &self.authorizations),
+        ]
+        .into_iter()
+        .filter_map(|(name, answer)| answer.trim().is_empty().then_some(name))
+        .collect()
+    }
+
     fn handoff(&self) -> String {
         let mut handoff = String::new();
         for (label, answer) in [
@@ -212,12 +282,18 @@ impl Answers {
         ] {
             let answer = answer.trim();
             if !answer.is_empty() {
-                handoff.push_str(&format!(
-                    "**{label}**
-{answer}
-
-"
-                ));
+                handoff.push_str(&format!("**{label}**\n"));
+                let answer = answer
+                    .replace(BEGIN, "&lt;!-- sb:handoff:begin -->")
+                    .replace(END, "&lt;!-- sb:handoff:end -->");
+                for line in answer.lines() {
+                    if line.starts_with("**") {
+                        handoff.push(' ');
+                    }
+                    handoff.push_str(line);
+                    handoff.push('\n');
+                }
+                handoff.push('\n');
             }
         }
         handoff
@@ -252,7 +328,7 @@ pub(crate) fn instructions(dossier: &Dossier, id: Option<u32>) -> Result<String>
     }
     out.push_str(
         "
-Agent: read `sb guide prepare` (MCP get_guide topic prepare). For each task ask the owner with the structured question tool: scope (required), acceptance (required), checks, commands, inputs, decisions, authorizations. Save with MCP prepare_task (decision ready or hold). In a terminal use `sb task prepare <id>`.
+Agent: read `sb guide prepare` (MCP get_guide topic prepare). Use the structured question tool and wait for every required answer. Save with MCP prepare_task using owner confirmation, the interview revision and the local commit decision for ready. Keep outstanding questions on hold. In a terminal use `sb task prepare <id>`.
 ",
     );
     Ok(out)

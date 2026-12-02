@@ -1,5 +1,7 @@
 //! End-to-end flow on a temporary home and a temporary Git repository.
 
+mod support;
+
 use clap::Parser;
 use secondbrain::cli::{Cli, run};
 use secondbrain::mcp;
@@ -63,6 +65,251 @@ fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
     )
 }
 
+fn confirm_task(home: &Path, repo: &Path, id: u32) {
+    let store = Home {
+        root: home.to_path_buf(),
+    };
+    let dossier = store.resolve_repo(None, repo).unwrap();
+    support::confirm(&store, &dossier, id);
+}
+
+#[test]
+fn session_recovery_keeps_observed_edits_and_tasks_without_saved_context() {
+    let home = temp("checkpoint-home");
+    let repo = git_repo("https://example.invalid/acme/checkpoints.git");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("tracked.txt"), "base\n").unwrap();
+    fs::write(repo.join(".gitignore"), "ignored.bin\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "Fixture base"]);
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Finish the fixture"]);
+    confirm_task(&home, &repo, 1);
+    sb(
+        &home,
+        &repo,
+        &["task", "claim", "1", "--by", "fixture session"],
+    );
+
+    fs::write(repo.join("tracked.txt"), "staged change\n").unwrap();
+    git(&["add", "tracked.txt"]);
+    fs::write(repo.join("tracked.txt"), "observed first edit\n").unwrap();
+    fs::write(repo.join("new data.bin"), [0, 3, 0, 4]).unwrap();
+    fs::write(repo.join("a second new file.txt"), "also observed\n").unwrap();
+    fs::write(repo.join("-"), "literal dash\n").unwrap();
+    fs::write(repo.join("ignored.bin"), [7, 0]).unwrap();
+    let first = sb(&home, &repo, &["context"]);
+    assert!(
+        first.contains("claimed by fixture session") && first.contains("MM tracked.txt"),
+        "{first}"
+    );
+    assert!(
+        first.contains("new data.bin") && !first.contains("ignored.bin"),
+        "{first}"
+    );
+    assert!(!first.contains("observed first edit"), "{first}");
+
+    let store = Home::resolve(Some(&home)).unwrap();
+    let d = store
+        .find("example.invalid/acme/checkpoints")
+        .unwrap()
+        .unwrap();
+    let history = d.dir.join("runs/checkpoints");
+    let snapshots = || {
+        let mut dirs: Vec<_> = fs::read_dir(&history)
+            .unwrap()
+            .map(Result::unwrap)
+            .map(|entry| entry.path())
+            .filter(|path| path.join("state.json").is_file())
+            .collect();
+        dirs.sort();
+        dirs
+    };
+    let observed = snapshots();
+    assert_eq!(sb(&home, &repo, &["context"]), first);
+    assert_eq!(snapshots(), observed);
+    let first_edit = observed.last().unwrap().clone();
+    fs::write(repo.join("tracked.txt"), "observed second edit\n").unwrap();
+    let done = sb(&home, &repo, &["task", "done", "1"]);
+    assert!(!done.contains("Checkpoint unavailable"), "{done}");
+    let second_edit = snapshots().pop().unwrap();
+    assert_ne!(first_edit, second_edit);
+    assert!(
+        fs::read_to_string(first_edit.join("unstaged.patch"))
+            .unwrap()
+            .contains("+observed first edit")
+    );
+    assert!(
+        fs::read_to_string(second_edit.join("unstaged.patch"))
+            .unwrap()
+            .contains("+observed second edit")
+    );
+    assert!(
+        fs::read_to_string(second_edit.join("state.json"))
+            .unwrap()
+            .contains("\"done\"")
+    );
+
+    git(&[
+        "stash",
+        "push",
+        "--include-untracked",
+        "-m",
+        "fixture interruption",
+    ]);
+    let stashed = sb(&home, &repo, &["context"]);
+    assert!(stashed.contains("fixture interruption"), "{stashed}");
+    assert!(!stashed.contains("Checkpoint unavailable"), "{stashed}");
+    let stash_id = git(&["rev-parse", "stash@{0}"]);
+    let stash_patch = history
+        .join("stashes")
+        .join(format!("{}.patch", stash_id.trim()));
+    assert!(
+        fs::read_to_string(&stash_patch)
+            .unwrap()
+            .contains("+observed second edit")
+    );
+    git(&["stash", "drop"]);
+    git(&["switch", "-qc", "restarted"]);
+    let outside = temp("checkpoint-mcp");
+    let response = mcp::handle(
+        &store,
+        &outside,
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "get_context", "arguments": {"repo": "example.invalid/acme/checkpoints"}}
+        }),
+    ).unwrap();
+    let resumed = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        resumed.contains("restarted")
+            && resumed.contains("#1 [done]")
+            && resumed.contains("local checkpoint(s)"),
+        "{resumed}"
+    );
+    assert!(
+        resumed.contains("0 changed path(s)") && d.context().unwrap().trim().is_empty(),
+        "{resumed}"
+    );
+    assert!(stash_patch.is_file());
+
+    let apply = |name: &str, staged: bool| {
+        let file = second_edit.join(name);
+        let mut args = vec!["apply"];
+        if staged {
+            args.push("--index");
+        }
+        args.push(file.to_str().unwrap());
+        git(&args);
+    };
+    apply("staged.patch", true);
+    apply("unstaged.patch", false);
+    apply("untracked.patch", false);
+    assert_eq!(git(&["show", ":tracked.txt"]), "staged change\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "observed second edit\n"
+    );
+    assert_eq!(fs::read(repo.join("new data.bin")).unwrap(), [0, 3, 0, 4]);
+    assert_eq!(
+        fs::read_to_string(repo.join("-")).unwrap(),
+        "literal dash\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("a second new file.txt")).unwrap(),
+        "also observed\n"
+    );
+    let check = Command::new("git")
+        .current_dir(&home)
+        .args(["check-ignore", "--"])
+        .arg(stash_patch.strip_prefix(&home).unwrap())
+        .output()
+        .unwrap();
+    assert!(check.status.success());
+    let export = sb(&home, &repo, &["export", "--format", "json"]);
+    assert!(!export.contains("observed second edit") && !export.contains("checkpoints/stashes"));
+}
+
+#[test]
+fn session_recovery_handles_unborn_and_detached_worktrees_and_partial_captures() {
+    let home = temp("checkpoint-worktrees-home");
+    let repo = git_repo("https://example.invalid/acme/worktrees.git");
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    fs::write(repo.join("before-first-commit.txt"), "first draft\n").unwrap();
+    let start = sb(&home, &repo, &["start"]);
+    assert!(
+        start.contains("Checkpoint:") && !start.contains("Checkpoint: unavailable"),
+        "{start}"
+    );
+    let unborn = sb(&home, &repo, &["context"]);
+    assert!(
+        unborn.contains("(unborn)") && unborn.contains("before-first-commit.txt"),
+        "{unborn}"
+    );
+
+    let store = Home::resolve(Some(&home)).unwrap();
+    let d = store
+        .find("example.invalid/acme/worktrees")
+        .unwrap()
+        .unwrap();
+    let pending = d.dir.join("runs/checkpoints/.pending-interrupted");
+    fs::create_dir(&pending).unwrap();
+    fs::write(pending.join("state.json"), "{").unwrap();
+
+    run_git(&["config", "user.name", "Fixture"]);
+    run_git(&["config", "user.email", "fixture@example.invalid"]);
+    run_git(&["add", "before-first-commit.txt"]);
+    run_git(&["commit", "-qm", "Initial fixture"]);
+    let sibling = temp("checkpoint-worktrees-detached");
+    run_git(&[
+        "worktree",
+        "add",
+        "--detach",
+        sibling.to_str().unwrap(),
+        "HEAD",
+    ]);
+    fs::write(sibling.join("detached-draft.txt"), "separate draft\n").unwrap();
+    let ctx = sb(&home, &repo, &["context"]);
+    assert!(
+        ctx.contains("(detached HEAD)") && ctx.contains("detached-draft.txt"),
+        "{ctx}"
+    );
+    assert!(
+        !ctx.contains(".pending-interrupted") && !ctx.contains("Checkpoint unavailable"),
+        "{ctx}"
+    );
+    assert!(d.context().unwrap().trim().is_empty());
+}
+
 #[test]
 fn init_add_tasks_context_unlink() {
     let home = temp("home");
@@ -80,6 +327,10 @@ fn init_add_tasks_context_unlink() {
     assert!(agents.contains("include the full result in the first reply after execution"));
     assert_eq!(
         fs::read_to_string(repo.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("GEMINI.md")).unwrap(),
         "@AGENTS.md\n"
     );
     assert!(sb(&home, &repo, &["add"]).contains("Already added"));
@@ -100,7 +351,9 @@ fn init_add_tasks_context_unlink() {
             "Call them.",
         ],
     );
+    confirm_task(&home, &repo, 2);
     sb(&home, &repo, &["task", "set", "2", "--status", "doing"]);
+    sb(&home, &repo, &["task", "set", "2", "--needs-user", "true"]);
     let list = sb(&home, &repo, &["task", "list"]);
     assert_eq!(
         list,
@@ -413,6 +666,7 @@ fn mcp_round_trip() {
         json!({"repo": "mcp", "title": "From chat", "priority": 1}),
     );
     assert!(!err && text.contains("#1 [todo] P1 From chat"), "{text}");
+    confirm_task(&home_dir, &repo, 1);
     let (err, _) = tool(
         5,
         "update_task",
@@ -435,6 +689,8 @@ fn mcp_round_trip() {
         &repo,
         &["task", "add", "Next", "--blocked-by", "2"],
     );
+    confirm_task(&home_dir, &repo, 2);
+    confirm_task(&home_dir, &repo, 3);
     let (_, text) = tool(9, "get_task", json!({"repo":"mcp","id":2}));
     assert!(text.contains("Acceptance command: cargo check"), "{text}");
     let (_, text) = tool(10, "ready_tasks", json!({"repo":"mcp"}));
@@ -668,6 +924,7 @@ fn start_screen_shows_project_and_one_contextual_action() {
     assert_eq!(empty.matches("sb task add").count(), 1, "{empty}");
 
     sb(&home, &repo, &["task", "add", "first"]);
+    confirm_task(&home, &repo, 1);
     sb(
         &home,
         &repo,
@@ -732,6 +989,7 @@ fn start_shows_manual_work_and_never_suggests_running_an_invalid_queue() {
         .unwrap();
     dossier.set_context("Synthetic fixture context.").unwrap();
     sb(&home, &repo, &["task", "add", "Started by hand"]);
+    confirm_task(&home, &repo, 1);
     sb(&home, &repo, &["task", "set", "1", "--status", "doing"]);
 
     let screen = sb(&home, &repo, &["start"]);
@@ -948,14 +1206,19 @@ fn prepare_interview_can_cancel_hold_and_make_a_task_eligible() {
     assert!(!interview("src\n").status.success());
     assert_eq!(dossier.task(2).unwrap(), original);
     assert!(
-        interview("src\nExpected result\n\n\n\n\n\n\ncancel\n")
+        interview("src\nExpected result\n\n\n\n\n\n\nno\ncancel\n")
             .status
             .success()
     );
     assert_eq!(dossier.task(2).unwrap(), original);
 
+    let incomplete = interview("src\nExpected result\nnone\n\nnone\nnone\nnone\n\nno\nready\n");
+    assert!(!incomplete.status.success());
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("Answer authorizations"));
+    assert_eq!(dossier.task(2).unwrap(), original);
+
     let hold = interview(
-        "src\nExpected result\nUnit tests\n\n\nInput missing\nUse fixture data\nPush needs approval\nhold\n",
+        "src\nExpected result\nUnit tests\n\n\nInput missing\nUse fixture data\nPush needs approval\nno\nhold\n",
     );
     assert!(
         hold.status.success(),
@@ -972,7 +1235,7 @@ fn prepare_interview_can_cancel_hold_and_make_a_task_eligible() {
     assert_eq!(task.accept.as_deref(), Some("cargo check"));
 
     let ready = interview(
-        "src\nExpected result\nUnit tests\ncargo test\ncargo, npm\nInput provided\nUse fixture data\nNo approvals needed\nready\n",
+        "src\nExpected result\nUnit tests\ncargo test\ncargo, npm\nInput provided\nUse fixture data\nNo additional approvals needed\nyes\nready\n",
     );
     assert!(
         ready.status.success(),
@@ -1142,6 +1405,11 @@ fn start_finds_a_newer_build_behind_an_unmarked_path_entry_without_running_it() 
         "{screen}"
     );
     assert!(
+        screen.contains("Updates paused for the newer build"),
+        "{screen}"
+    );
+    assert!(!home.join("skills").exists());
+    assert!(
         !fs::read_to_string(repo.join("AGENTS.md"))
             .unwrap()
             .contains("Fixture executable rule.")
@@ -1227,6 +1495,8 @@ fn task_graph_ready_claim_and_release() {
     sb(&home, &repo, &["task", "add", "base", "-p", "2"]);
     sb(&home, &repo, &["task", "add", "next", "--blocked-by", "1"]);
     sb(&home, &repo, &["task", "add", "human", "--needs-user"]);
+    confirm_task(&home, &repo, 1);
+    confirm_task(&home, &repo, 2);
 
     let ready = sb(&home, &repo, &["task", "ready"]);
     assert!(ready.contains("#1 [todo]") && !ready.contains("next") && !ready.contains("human"));
@@ -1283,6 +1553,7 @@ fn concurrent_writers_get_distinct_ids_and_one_claim() {
     let mut ids: Vec<u32> = handles.into_iter().map(|h| h.join().unwrap()).collect();
     ids.sort_unstable();
     assert_eq!(ids, (1..=8).collect::<Vec<u32>>());
+    support::confirm(&home, &d, 1);
 
     let claims: Vec<_> = (0..6)
         .map(|i| {
@@ -1500,10 +1771,11 @@ fn sync_moves_the_dossier_between_machines_and_stops_on_secrets() {
         "{tracked}"
     );
 
-    // Machine B starts empty, adopts the remote, adds a task and syncs back.
+    // Machine B starts with bundled defaults, adopts the remote and syncs back.
     let b = temp("sync-b");
     sb(&b, &repo, &["init"]);
     git_in(&b, &["checkout", "-q", "-B", "main"]);
+    assert!(sb(&b, &repo, &["start"]).contains("bundled skill(s) installed or refreshed"));
     let out = sb(&b, &repo, &["sync", "--remote", &url]);
     assert!(out.contains("Adopted"), "{out}");
     sb(&b, &repo, &["task", "add", "from machine B"]);
@@ -1601,6 +1873,7 @@ fn sync_keeps_same_number_same_title_tasks_and_their_original_dependencies() {
                 "1",
             ],
         );
+        confirm_task(home, &repo, 2);
     }
     sb(&a, &repo, &["task", "done", "1"]);
     sb(&a, &repo, &["sync"]);
@@ -1640,15 +1913,23 @@ fn sync_keeps_same_number_same_title_tasks_and_their_original_dependencies() {
             assert_eq!(
                 tasks
                     .iter()
-                    .find(|task| task.body == dependent)
+                    .find(|task| task.body.starts_with(dependent))
                     .unwrap()
                     .blocked_by,
                 [original.id]
             );
         }
         let ready = d.ready_tasks().unwrap();
-        assert!(ready.iter().any(|task| task.body == "A dependent"));
-        assert!(!ready.iter().any(|task| task.body == "B dependent"));
+        assert!(
+            ready
+                .iter()
+                .any(|task| task.body.starts_with("A dependent"))
+        );
+        assert!(
+            !ready
+                .iter()
+                .any(|task| task.body.starts_with("B dependent"))
+        );
     }
 }
 
@@ -2437,6 +2718,7 @@ fn pack_merge_remaps_dependencies_and_sources_and_validates_before_writing() {
     assert!(sb(&target, &repo, &["kb", "list", "--task", "3"]).contains("Totals worksheet"));
     assert!(!sb(&target, &repo, &["kb", "list", "--task", "1"]).contains("Totals worksheet"));
     assert!(!sb(&target, &repo, &["task", "ready"]).contains("Approve spreadsheet"));
+    confirm_task(&target, &repo, 2);
     sb(&target, &repo, &["task", "done", "3"]);
     assert!(sb(&target, &repo, &["task", "ready"]).contains("Approve spreadsheet"));
 
@@ -2975,10 +3257,10 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
     sb(&home, &repo, &["task", "done", "4"]);
 
     let out = sb(&home, &repo, &["prepare"]);
-    assert!(out.contains("2 task(s) to prepare"), "{out}");
+    assert!(out.contains("3 task(s) to prepare"), "{out}");
     assert!(out.contains("Needs input") && out.contains("Held"), "{out}");
     assert!(
-        !out.contains("Autonomous") && !out.contains("Done one"),
+        out.contains("Autonomous") && !out.contains("Done one"),
         "{out}"
     );
     assert!(out.contains("sb guide prepare"), "{out}");
@@ -2989,7 +3271,7 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     assert!(sb(&home, &repo, &["guide", "prepare"]).contains("prepare_task"));
 
@@ -3011,7 +3293,7 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
     };
     let (err, text) = tool("prepare_queue", json!({}));
     assert!(
-        !err && text.contains("Needs input") && !text.contains("Autonomous"),
+        !err && text.contains("Needs input") && text.contains("Autonomous"),
         "{text}"
     );
 
@@ -3019,7 +3301,10 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
         "prepare_task",
         json!({"id": 2, "scope": "", "acceptance": "x", "decision": "ready"}),
     );
-    assert!(err && text.contains("required"), "{text}");
+    assert!(
+        err && text.contains("requires explicit owner confirmation"),
+        "{text}"
+    );
     let (err, text) = tool(
         "prepare_task",
         json!({"id": 2, "scope": "cli/src", "acceptance": "tests pass", "authorizations": "none needed", "decision": "maybe"}),
@@ -3030,13 +3315,21 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
         json!({"id": 3, "scope": "docs", "acceptance": "reviewed", "inputs": "missing logo", "decision": "hold"}),
     );
     assert!(!err, "{text}");
-    let (err, text) = tool(
-        "prepare_task",
-        json!({"id": 2, "scope": "cli/src", "acceptance": "tests pass", "authorizations": "none needed", "decision": "ready"}),
+    let dossier = store.resolve_repo(None, &repo).unwrap();
+    let before = dossier.task(2).unwrap();
+    let mut answers = support::interview_answers(&dossier, 2);
+    answers["scope"] = json!("cli/src");
+    answers["authorizations"] = serde_json::Value::Null;
+    let (err, text) = tool("prepare_task", answers.clone());
+    assert!(
+        err && text.contains("unanswered interview fields: authorizations"),
+        "{text}"
     );
+    assert_eq!(dossier.task(2).unwrap(), before);
+    answers["authorizations"] = json!("none needed");
+    let (err, text) = tool("prepare_task", answers.clone());
     assert!(!err && text.contains("sb run --task 2 --dry-run"), "{text}");
 
-    let dossier = store.resolve_repo(None, &repo).unwrap();
     let ready = dossier.task(2).unwrap();
     assert!(!ready.needs_user);
     assert_eq!(ready.accept.as_deref(), Some("cargo check"));
@@ -3051,7 +3344,41 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
         json!({"id": 4, "scope": "a", "acceptance": "b", "decision": "ready"}),
     );
     assert!(err, "{text}");
-    assert!(sb(&home, &repo, &["prepare"]).contains("1 task(s) to prepare"));
+    assert!(sb(&home, &repo, &["prepare"]).contains("2 task(s) to prepare"));
+    assert!(
+        sb_err(&home, &repo, &["task", "claim", "1", "--by", "fixture"])
+            .contains("owner interview required")
+    );
+    assert!(
+        sb_err(&home, &repo, &["task", "set", "1", "--status", "doing"])
+            .contains("confirmed owner interview")
+    );
+    assert!(
+        sb_err(&home, &repo, &["run", "--task", "1", "--dry-run"])
+            .contains("confirmed owner interview")
+    );
+    assert!(
+        sb_err(
+            &home,
+            &repo,
+            &["run", "--task", "1", "--agent-cmd", "missing-agent"]
+        )
+        .contains("confirmed owner interview")
+    );
+    sb(
+        &home,
+        &repo,
+        &["task", "set", "2", "--accept", "cargo test"],
+    );
+    assert!(
+        sb_err(&home, &repo, &["task", "claim", "2", "--by", "fixture"])
+            .contains("owner interview required")
+    );
+    let (err, text) = tool("prepare_task", answers);
+    assert!(
+        err && text.contains("changed during the interview"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -3061,7 +3388,8 @@ fn bundled_skills_install_update_and_stay_in_sync() {
     sb(&home, &repo, &["init"]);
 
     assert!(sb(&home, &repo, &["skill", "update", "--check"]).contains("outdated: ecc"));
-    assert!(sb(&home, &repo, &["skill", "update"]).contains("updated: ecc"));
+    assert!(!home.join("skills").exists());
+    assert!(sb(&home, &repo, &["start"]).contains("bundled skill(s) installed or refreshed"));
     assert!(sb(&home, &repo, &["skill", "list"]).contains("ecc  Points to ECC"));
     assert!(sb(&home, &repo, &["skill", "update", "--check"]).contains("up to date"));
 
@@ -3071,6 +3399,59 @@ fn bundled_skills_install_update_and_stay_in_sync() {
     assert!(sb(&home, &repo, &["skill", "update"]).contains("updated: ecc"));
     assert!(stored.with_file_name("SKILL.md.bak").is_file());
     assert!(sb(&home, &repo, &["skill", "show", "ecc"]).contains("Affaan Mustafa"));
+
+    let first_backup = fs::read(stored.with_file_name("SKILL.md.bak")).unwrap();
+    let edit = [b'#', b' ', 0xff, b'\r', b'\n'];
+    fs::write(&stored, edit).unwrap();
+    let custom = home.join("skills/custom/SKILL.md");
+    fs::create_dir(custom.parent().unwrap()).unwrap();
+    fs::write(&custom, "Local skill").unwrap();
+    let updated = sb(&home, &repo, &["start", "--details"]);
+    assert!(
+        updated.contains("1 bundled skill(s) installed or refreshed"),
+        "{updated}"
+    );
+    assert!(
+        updated
+            .lines()
+            .any(|line| line.starts_with("- Updated") && line.ends_with("ecc")),
+        "{updated}"
+    );
+    assert_eq!(
+        fs::read(stored.with_file_name("SKILL.md.bak")).unwrap(),
+        first_backup
+    );
+    let archived = fs::read_dir(stored.parent().unwrap())
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("SKILL.md.bak.")
+        })
+        .unwrap()
+        .path();
+    assert_eq!(fs::read(&archived).unwrap(), edit);
+    assert_eq!(fs::read_to_string(custom).unwrap(), "Local skill");
+    assert!(sb(&home, &repo, &["start"]).contains("bundled skills are up to date"));
+}
+
+#[test]
+fn start_reports_a_blocked_skill_and_refreshes_the_rest() {
+    let home = temp("start-skill-blocker");
+    let repo = git_repo("https://example.invalid/fixtures/skills.git");
+    sb(&home, &repo, &["init"]);
+    let blocked = home.join("skills/ecc/SKILL.md");
+    fs::create_dir_all(&blocked).unwrap();
+    let screen = sb(&home, &repo, &["start", "--details"]);
+    assert!(
+        screen.contains("1 failed") && screen.contains("Skill error"),
+        "{screen}"
+    );
+    assert!(screen.contains("must be a regular file"), "{screen}");
+    assert!(blocked.is_dir());
+    assert!(home.join("skills/repo-map/SKILL.md").is_file());
 }
 
 #[test]

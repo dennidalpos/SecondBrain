@@ -1,0 +1,603 @@
+//! Local Git checkpoints. The tracked dossier and portable exports omit the runs directory.
+
+use crate::store::{Dossier, unique_token, write_atomic};
+use crate::task::{Status, Task};
+use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::fmt::Write as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, ErrorKind, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const PATCHES: &[&str] = &[
+    "staged.patch",
+    "unstaged.patch",
+    "untracked.patch",
+    "conflicts.patch",
+];
+const DIFF: &[&str] = &[
+    "--binary",
+    "--full-index",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--no-relative",
+    "--ignore-submodules=none",
+];
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct State {
+    checkout: String,
+    branch: String,
+    head: String,
+    paths: Vec<String>,
+    commits: Vec<String>,
+    stashes: Vec<String>,
+    #[serde(default)]
+    reflog: Vec<String>,
+    unmerged: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<(u32, String)>,
+    #[serde(default)]
+    observed_at: String,
+}
+
+fn git(root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
+fn bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = git(root)
+        .args(args)
+        .output()
+        .context("running Git for the checkpoint")?;
+    if !out.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+fn lines(root: &Path, args: &[&str]) -> Result<Vec<String>> {
+    Ok(String::from_utf8_lossy(&bytes(root, args)?)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+impl State {
+    fn collect(root: &Path) -> Result<Self> {
+        let out = git(root)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+            .output()?;
+        let head = match out.status.code() {
+            Some(0) => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+            Some(1) => String::new(),
+            _ => bail!("could not read checkout HEAD"),
+        };
+        let branch = lines(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .and_then(|mut lines| lines.pop())
+            .filter(|branch| branch != "HEAD");
+        let branch = match branch {
+            Some(branch) => branch,
+            None if head.is_empty() => lines(root, &["symbolic-ref", "--short", "HEAD"])?
+                .pop()
+                .unwrap_or_default(),
+            None => "(detached HEAD)".into(),
+        };
+        let commits = if head.is_empty() {
+            Vec::new()
+        } else {
+            lines(
+                root,
+                &[
+                    "log",
+                    "-8",
+                    "--no-show-signature",
+                    "--format=%h %s",
+                    "HEAD",
+                    "--",
+                ],
+            )?
+        };
+        Ok(Self {
+            checkout: crate::git::local_path_key(root),
+            branch,
+            paths: lines(
+                root,
+                &[
+                    "-c",
+                    "core.quotePath=true",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                    "--ignore-submodules=none",
+                ],
+            )?,
+            commits,
+            stashes: lines(root, &["stash", "list", "--format=%H %gd %gs"])?,
+            reflog: if head.is_empty() {
+                Vec::new()
+            } else {
+                lines(
+                    root,
+                    &[
+                        "reflog",
+                        "-8",
+                        "--no-show-signature",
+                        "--format=%h %gs",
+                        "HEAD",
+                    ],
+                )?
+            },
+            unmerged: lines(root, &["ls-files", "--unmerged"])?,
+            head,
+            task: None,
+            observed_at: String::new(),
+        })
+    }
+
+    pub(crate) fn changed_paths(&self) -> usize {
+        self.paths.len()
+    }
+}
+
+fn dir(dossier: &Dossier) -> PathBuf {
+    dossier.dir.join("runs").join("checkpoints")
+}
+
+fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
+    let files = match fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut result = Vec::new();
+    for file in files {
+        let file = file?;
+        if file.file_type()?.is_dir()
+            && file.file_name().to_str().is_some_and(|name| {
+                name.len() == 20 && name.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        {
+            result.push(file.path());
+        }
+    }
+    result.sort_unstable();
+    Ok(result)
+}
+
+fn saved(path: &Path) -> Result<State> {
+    let manifest = path.join("state.json");
+    let file = File::open(&manifest).with_context(|| format!("opening {}", manifest.display()))?;
+    serde_json::from_reader(BufReader::new(file))
+        .with_context(|| format!("reading {}", manifest.display()))
+}
+
+fn patch(mut command: Command, file: &File, differences_return_one: bool) -> Result<()> {
+    let out = command.stdout(Stdio::from(file.try_clone()?)).output()?;
+    if out.status.success() || (differences_return_one && out.status.code() == Some(1)) {
+        return Ok(());
+    }
+    bail!(
+        "Git could not capture a patch: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+}
+
+fn tracked_patch(root: &Path, path: &Path, cached: bool) -> Result<()> {
+    let mut cmd = git(root);
+    cmd.args(["diff", "--no-renames"]).args(DIFF);
+    if cached {
+        cmd.arg("--cached");
+    }
+    cmd.arg("--");
+    patch(cmd, &File::create(path)?, false)
+}
+
+#[cfg(unix)]
+fn git_path(bytes: &[u8]) -> Result<&OsStr> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(OsStr::from_bytes(bytes))
+}
+
+#[cfg(not(unix))]
+fn git_path(bytes: &[u8]) -> Result<&OsStr> {
+    Ok(OsStr::new(std::str::from_utf8(bytes)?))
+}
+
+fn new_file_patch(root: &Path, paths: &[u8], dest: &Path, allow_missing: bool) -> Result<()> {
+    let mut output = File::create(dest)?;
+    for entry in paths
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let relative = Path::new(git_path(entry)?);
+        if !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            bail!("Git returned an invalid checkpoint path");
+        }
+        let full = root.join(relative);
+        let mut parent = full.parent();
+        while let Some(path) = parent.filter(|path| *path != root) {
+            let kind = fs::symlink_metadata(path)?.file_type();
+            if !kind.is_dir() || kind.is_symlink() {
+                bail!("a checkpoint path has a non-directory or symbolic link parent");
+            }
+            parent = path.parent();
+        }
+        let kind = match fs::symlink_metadata(&full) {
+            Ok(meta) => meta.file_type(),
+            Err(error) if allow_missing && error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        // Git reports embedded repositories as directories. Their own checkout has its own files.
+        if !kind.is_file() && !kind.is_symlink() {
+            continue;
+        }
+        let mut cmd = git(root);
+        cmd.args(["diff", "--no-index"])
+            .args(DIFF)
+            .args(["--", "/dev/null"]);
+        if relative == Path::new("-") {
+            // A bare "-" means standard input to Git. Normalize the resulting patch headers.
+            let diff = cmd.arg("./-").output()?;
+            if !matches!(diff.status.code(), Some(0 | 1)) {
+                bail!("Git could not capture the file named '-'");
+            }
+            for line in diff.stdout.split_inclusive(|byte| *byte == b'\n') {
+                output.write_all(match line {
+                    b"diff --git a/./- b/./-\n" => b"diff --git a/- b/-\n",
+                    b"+++ b/./-\n" => b"+++ b/-\n",
+                    _ => line,
+                })?;
+            }
+        } else {
+            cmd.arg(relative);
+            patch(cmd, &output, true)?;
+        }
+    }
+    Ok(())
+}
+
+fn equal(left: &Path, right: &Path) -> Result<bool> {
+    let left = File::open(left)?;
+    let right = File::open(right)?;
+    let size = left.metadata()?.len();
+    if size != right.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (BufReader::new(left), BufReader::new(right));
+    let (mut a, mut b) = ([0; 8192], [0; 8192]);
+    let mut remaining = size;
+    while remaining > 0 {
+        let count = remaining.min(a.len() as u64) as usize;
+        left.read_exact(&mut a[..count])?;
+        right.read_exact(&mut b[..count])?;
+        if a[..count] != b[..count] {
+            return Ok(false);
+        }
+        remaining -= count as u64;
+    }
+    Ok(true)
+}
+
+fn record_patches(root: &Path, pending: &Path) -> Result<()> {
+    tracked_patch(root, &pending.join(PATCHES[0]), true)?;
+    tracked_patch(root, &pending.join(PATCHES[1]), false)?;
+    new_file_patch(
+        root,
+        &bytes(root, &["ls-files", "--others", "--exclude-standard", "-z"])?,
+        &pending.join(PATCHES[2]),
+        false,
+    )?;
+    new_file_patch(
+        root,
+        &bytes(root, &["diff", "--name-only", "--diff-filter=U", "-z"])?,
+        &pending.join(PATCHES[3]),
+        true,
+    )
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error.kind() == ErrorKind::AlreadyExists
+                && fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir()) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn record_stashes(root: &Path, history: &Path, stashes: &[String]) -> Result<()> {
+    for stash in stashes {
+        let id = stash
+            .split_whitespace()
+            .next()
+            .context("missing stash id")?;
+        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("Git returned an invalid stash id");
+        }
+        let stash_dir = history.join("stashes");
+        private_dir(&stash_dir)?;
+        let destination = stash_dir.join(format!("{id}.patch"));
+        if destination.is_file() {
+            continue;
+        }
+        let temp = stash_dir.join(format!(".{}.tmp", unique_token()));
+        let mut cmd = git(root);
+        cmd.args(["stash", "show", "--include-untracked", "--patch"])
+            .args(DIFF)
+            .arg(id);
+        let result = patch(cmd, &File::create(&temp)?, false)
+            .and_then(|()| fs::rename(&temp, destination).map_err(Into::into));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result?;
+    }
+    Ok(())
+}
+
+/// Atomically publishes a distinct checkout observation and returns its live Git state.
+pub(crate) fn record(dossier: &Dossier, root: &Path) -> Result<State> {
+    record_for_task(dossier, root, None)
+}
+
+pub(crate) fn record_for_task(
+    dossier: &Dossier,
+    root: &Path,
+    task: Option<(u32, Status)>,
+) -> Result<State> {
+    let history = dir(dossier);
+    if Path::new(&crate::git::local_path_key(&dossier.dir))
+        .starts_with(crate::git::local_path_key(root))
+    {
+        bail!("the private dossier is inside the checkout");
+    }
+    private_dir(&dossier.dir.join("runs"))?;
+    private_dir(&history)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(history.join(".lock"))?;
+    lock.lock()?;
+    let mut state = State::collect(root)?;
+    let history_entries = entries(&history)?;
+    let mut previous = None;
+    for saved_path in history_entries.iter().rev() {
+        let Ok(mut old) = saved(saved_path) else {
+            continue;
+        };
+        if old.checkout == state.checkout {
+            let old_task = old.task.take();
+            old.observed_at.clear();
+            if old == state
+                && PATCHES.iter().all(|patch| saved_path.join(patch).is_file())
+                && task.is_none_or(|(id, status)| {
+                    old_task.as_ref().is_some_and(|(old_id, old_status)| {
+                        *old_id == id && old_status == status.as_str()
+                    })
+                })
+            {
+                previous = Some(saved_path);
+            }
+            break;
+        }
+    }
+    if previous.is_some() && state.paths.is_empty() {
+        return Ok(state);
+    }
+    let number = history_entries
+        .last()
+        .and_then(|path| path.file_name()?.to_str()?.parse::<u64>().ok())
+        .unwrap_or(0)
+        .checked_add(1)
+        .context("checkpoint sequence exhausted")?;
+    let pending = history.join(format!(".pending-{}", unique_token()));
+    private_dir(&pending)?;
+    let result = (|| {
+        record_patches(root, &pending)?;
+        if state != State::collect(root)? {
+            bail!("the checkout changed during capture; retry to record a consistent checkpoint");
+        }
+        if let Some(previous) = previous {
+            let mut same = true;
+            for patch in PATCHES {
+                same &= equal(&previous.join(patch), &pending.join(patch))?;
+            }
+            if same {
+                return Ok(());
+            }
+        }
+        record_stashes(root, &history, &state.stashes)?;
+        state.task = task.map(|(id, status)| (id, status.as_str().to_string()));
+        state.observed_at = crate::date::stamp();
+        write_atomic(
+            &pending.join("state.json"),
+            &serde_json::to_string_pretty(&state)?,
+        )?;
+        fs::rename(&pending, history.join(format!("{number:020}")))?;
+        Ok(())
+    })();
+    if pending.exists() {
+        for file in PATCHES.iter().copied().chain(["state.json"]) {
+            let _ = fs::remove_file(pending.join(file));
+        }
+        let _ = fs::remove_dir(&pending);
+    }
+    result?;
+    Ok(state)
+}
+
+pub(crate) fn location<'a>(cwd: &'a Path, spec: Option<&'a str>) -> &'a Path {
+    spec.map(str::trim)
+        .map(Path::new)
+        .filter(|path| path.is_dir())
+        .unwrap_or(cwd)
+}
+
+fn roots(dossier: &Dossier, cwd: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for candidate in std::iter::once(cwd).chain(dossier.meta.paths.iter().map(Path::new)) {
+        let Some(root) = crate::git::repo_root(candidate) else {
+            continue;
+        };
+        if !seen.insert(crate::git::local_path_key(&root))
+            || !dossier.matches_checkout(&crate::git::identity(&root), &root)
+        {
+            continue;
+        }
+        roots.push(root);
+    }
+    let mut siblings = Vec::new();
+    for root in &roots {
+        let Ok(list) = bytes(root, &["worktree", "list", "--porcelain", "-z"]) else {
+            continue;
+        };
+        for item in list.split(|byte| *byte == 0) {
+            let Some(path) = item
+                .strip_prefix(b"worktree ")
+                .and_then(|path| git_path(path).ok())
+            else {
+                continue;
+            };
+            let path = PathBuf::from(path);
+            if !path.is_absolute() || !path.is_dir() {
+                continue;
+            }
+            if seen.insert(crate::git::local_path_key(&path))
+                && crate::git::repo_root(&path).is_some_and(|actual| {
+                    crate::git::local_path_key(&actual) == crate::git::local_path_key(&path)
+                        && dossier.matches_checkout(&crate::git::identity(&actual), &actual)
+                })
+            {
+                siblings.push(path);
+            }
+        }
+    }
+    roots.extend(siblings);
+    roots
+}
+
+/// A task mutation is already durable when this runs. Report capture errors separately.
+pub(crate) fn after_task(dossier: &Dossier, cwd: &Path, task: &Task, output: &mut String) {
+    for root in roots(dossier, cwd) {
+        if let Err(error) = record_for_task(dossier, &root, Some((task.id, task.status))) {
+            let _ = writeln!(
+                output,
+                "Checkpoint unavailable for {} ({error:#})",
+                root.display()
+            );
+        }
+    }
+}
+
+pub(crate) fn overview(dossier: &Dossier, cwd: &Path, compact: bool) -> String {
+    let mut out = String::new();
+    for root in roots(dossier, cwd) {
+        match record(dossier, &root) {
+            Ok(state) => {
+                let head = if state.head.is_empty() {
+                    "unborn"
+                } else {
+                    &state.head[..state.head.len().min(12)]
+                };
+                let _ = writeln!(
+                    out,
+                    "- {} ({head}), {} changed path(s), {} stash(es)",
+                    state.branch,
+                    state.paths.len(),
+                    state.stashes.len()
+                );
+                if !compact {
+                    let _ = writeln!(out, "  Checkout {}", root.display());
+                }
+                for line in state.paths.iter().take(if compact { 4 } else { 20 }) {
+                    let _ = writeln!(out, "      {line}");
+                }
+                for line in state.commits.iter().take(if compact { 2 } else { 8 }) {
+                    let _ = writeln!(out, "      commit {line}");
+                }
+                for line in state.stashes.iter().take(if compact { 2 } else { 8 }) {
+                    let _ = writeln!(out, "      stash {line}");
+                }
+                if !compact {
+                    for line in state.reflog.iter().take(4) {
+                        let _ = writeln!(out, "      reflog {line}");
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    out,
+                    "- Checkpoint unavailable for {} ({error:#})",
+                    root.display()
+                );
+            }
+        }
+    }
+    match entries(&dir(dossier)) {
+        Ok(entries) if !entries.is_empty() => {
+            let _ = writeln!(
+                out,
+                "\n{} local checkpoint(s) in {}",
+                entries.len(),
+                dir(dossier).display()
+            );
+            for entry in entries.iter().rev().take(if compact { 2 } else { 5 }) {
+                match saved(entry) {
+                    Ok(state) => {
+                        let number = entry.file_name().unwrap_or_default().to_string_lossy();
+                        let task = state
+                            .task
+                            .map(|(id, status)| format!(", task #{id} [{status}]"))
+                            .unwrap_or_default();
+                        let _ = writeln!(
+                            out,
+                            "- {number}, {}, {}, {} changed path(s){task}",
+                            state.observed_at,
+                            state.branch,
+                            state.paths.len()
+                        );
+                    }
+                    Err(error) => {
+                        let _ = writeln!(out, "- Unreadable checkpoint ({error:#})");
+                    }
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            let _ = writeln!(out, "- Could not list local checkpoints ({error:#})");
+        }
+    }
+    out
+}

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-const DEFAULT_PROTOCOL: &str = "2025-06-18";
+const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Longest message accepted on standard input.
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -50,10 +50,14 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
     let params = &msg["params"];
     let result = match method {
         "initialize" => {
+            let protocol = params["protocolVersion"]
+                .as_str()
+                .filter(|requested| PROTOCOLS.contains(requested))
+                .unwrap_or(PROTOCOLS[0]);
             let body = crate::block::body(&home.rules());
             let version = crate::block::directive_version(&body).unwrap_or("unknown");
             json!({
-            "protocolVersion": params["protocolVersion"].as_str().unwrap_or(DEFAULT_PROTOCOL),
+            "protocolVersion": protocol,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "secondbrain", "version": env!("CARGO_PKG_VERSION")},
             "instructions": format!("SecondBrain managed directive version: {version}. Private project context, decisions and tasks. Call get_context at the start of work on a linked repository; pass `repo` (from list_repos) when the server does not run inside that repository. If the user wants to set up a repository with missing or empty context, read get_guide(topic: onboarding). To work through tasks in chat, read get_guide(topic: chat).")
@@ -83,6 +87,28 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+#[cfg(test)]
+#[test]
+fn negotiates_only_implemented_revisions() {
+    let home = Home {
+        root: PathBuf::from("nonexistent-mcp-fixture"),
+    };
+    for (requested, expected) in [
+        ("2024-11-05", "2024-11-05"),
+        ("2025-03-26", "2025-03-26"),
+        ("2025-06-18", "2025-06-18"),
+        ("2025-11-25", "2025-11-25"),
+        ("2026-07-28", "2025-11-25"),
+    ] {
+        let reply = handle(
+                &home,
+                Path::new("."),
+                &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":requested}}),
+            ).unwrap();
+        assert_eq!(reply["result"]["protocolVersion"], expected);
+    }
+}
+
 fn repo_prop() -> Value {
     json!({"type": "string", "description": "Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository."})
 }
@@ -108,13 +134,13 @@ fn tools() -> Vec<Value> {
             "Link a local Git checkout and create its private dossier if needed. Use when the user wants to onboard a repository. Existing dossier data is preserved. The onboarding guide explains how to inspect the checkout and save an initial context.",
             json!({
                 "path": {"type": "string", "description": "Absolute path to the Git checkout on the machine running sb mcp."},
-                "link_agent_files": {"type": "boolean", "description": "Write the managed AGENTS.md block and the Claude pointer if requested; defaults to false."}
+                "link_agent_files": {"type": "boolean", "description": "Write the managed AGENTS.md block and Claude and Gemini pointers if requested; defaults to false."}
             }),
             &["path"],
         ),
         tool(
             "get_context",
-            "Current state, recent decisions and open tasks of a repository. Call it before working on the repository. Pass budget (tokens) to keep the answer small.",
+            "Repository notes, recent decisions, tasks and Git recovery. Records a private local checkpoint of the observed checkout. Call it before working on the repository. Pass budget (tokens) to keep the answer small.",
             json!({
                 "repo": repo_prop(),
                 "budget": {"type": "integer", "minimum": 1, "description": "Approximate token limit; rules are complete; a large state loses whole sections, tasks and decisions are trimmed to fit."}
@@ -189,13 +215,13 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "prepare_queue",
-            "List the open tasks that wait for a person and can be prepared now (not claimed, not done). Interview the owner about each, then call prepare_task.",
+            "List tasks waiting for an interview or owner input. Use the client's structured question tool and wait for every required answer before saving as ready.",
             json!({"repo": repo_prop()}),
             &[],
         ),
         tool(
             "prepare_task",
-            "Save the interview answers of one task as its unattended handoff and decide: ready clears needs_user, hold keeps it. The acceptance command cannot be set here.",
+            "Save a task handoff. Ready requires explicit answers for every category, owner confirmation, and the interview revision from get_task. Use hold for unresolved questions. The acceptance command cannot be set here.",
             json!({
                 "repo": repo_prop(),
                 "id": {"type": "integer"},
@@ -206,6 +232,9 @@ fn tools() -> Vec<Value> {
                 "inputs": {"type": "string", "description": "Inputs or access needed; note what is missing."},
                 "decisions": {"type": "string", "description": "Decisions or constraints; note open ones."},
                 "authorizations": {"type": "string", "description": "Approvals given before the run (push, installs, network, deletions, accounts); note missing ones."},
+                "confirmed": {"type": "boolean", "description": "Required for ready. True only after the owner has confirmed the scope, all answers and required authorizations."},
+                "allow_commit": {"type": "boolean", "description": "Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch."},
+                "revision": {"type": "string", "description": "Interview revision from get_task before asking the owner. Required for ready."},
                 "decision": {"type": "string", "enum": ["ready", "hold"], "description": "ready if the agent has everything, hold if a person must still act."}
             }),
             &["id", "scope", "acceptance", "decision"],
@@ -485,18 +514,20 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             }
             let files = match args.get("link_agent_files") {
                 None | Some(Value::Bool(false)) => Vec::new(),
-                Some(Value::Bool(true)) => vec!["agents".into(), "claude".into()],
+                Some(Value::Bool(true)) => vec!["agents".into(), "claude".into(), "gemini".into()],
                 Some(_) => bail!("link_agent_files must be a boolean"),
             };
             ops::link_checkout(home, &path, &files, true)
         }
-        "get_context" => ops::context_with_budget(
+        "get_context" => ops::context_at(
             home,
             &home.resolve_repo(repo, cwd)?,
             args["budget"]
                 .as_u64()
                 .map(|b| b as usize)
                 .filter(|b| *b > 0),
+            false,
+            crate::checkpoint::location(cwd, repo),
         ),
         "list_tasks" => {
             let d = home.resolve_repo(repo, cwd)?;
@@ -527,23 +558,41 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         }
         "prepare_task" => {
             let d = home.resolve_repo(repo, cwd)?;
-            let text = |name: &str| args[name].as_str().unwrap_or_default().to_string();
             let ready = match args["decision"].as_str() {
                 Some("ready") => true,
                 Some("hold") => false,
                 _ => bail!("decision must be ready or hold"),
             };
+            let revision = opt_str("revision")?;
+            let commit = args["allow_commit"].as_bool();
+            if ready
+                && (args["confirmed"].as_bool() != Some(true)
+                    || revision
+                        .as_deref()
+                        .is_none_or(|value| value.trim().is_empty()))
+            {
+                bail!(
+                    "ready requires explicit owner confirmation and the interview revision from get_task"
+                );
+            }
+            if ready && commit.is_none() {
+                bail!("ready requires an explicit allow_commit decision from the owner");
+            }
+            let text = |name: &str| -> Result<String> {
+                Ok(opt_str(name)?.unwrap_or_default().to_string())
+            };
             let answers = crate::prepare::Answers {
-                scope: text("scope"),
-                acceptance: text("acceptance"),
-                checks: text("checks"),
-                commands: text("commands"),
-                inputs: text("inputs"),
-                decisions: text("decisions"),
-                authorizations: text("authorizations"),
+                scope: text("scope")?,
+                acceptance: text("acceptance")?,
+                checks: text("checks")?,
+                commands: text("commands")?,
+                inputs: text("inputs")?,
+                decisions: text("decisions")?,
+                authorizations: text("authorizations")?,
+                allow_commit: commit.unwrap_or(false),
                 accept: String::new(),
             };
-            crate::prepare::save(&d, id_arg()?, &answers, ready, None)
+            crate::prepare::save(&d, id_arg()?, &answers, ready, revision.as_deref())
         }
         "get_task" => Ok(ops::task_text(
             &home.resolve_repo(repo, cwd)?.task(id_arg()?)?,
@@ -620,7 +669,16 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             }
                 Ok(())
             })?;
-            Ok(format!("Updated {}\n", t.summary()))
+            let mut out = format!("Updated {}\n", t.summary());
+            if !args["status"].is_null() {
+                crate::checkpoint::after_task(
+                    &d,
+                    crate::checkpoint::location(cwd, repo),
+                    &t,
+                    &mut out,
+                );
+            }
+            Ok(out)
         }
         "ready_tasks" => Ok(ops::task_list_text(
             &home.resolve_repo(repo, cwd)?.ready_tasks()?,
@@ -629,14 +687,17 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             let d = home.resolve_repo(repo, cwd)?;
             let minutes = args["minutes"].as_u64().unwrap_or(30);
             let t = d.claim_task(id_arg()?, &str_arg("by")?, minutes)?;
-            Ok(format!("Claimed {} for {minutes} min\n", t.summary()))
+            let mut out = format!("Claimed {} for {minutes} min\n", t.summary());
+            crate::checkpoint::after_task(&d, crate::checkpoint::location(cwd, repo), &t, &mut out);
+            Ok(out)
         }
-        "release_task" => Ok(format!(
-            "Released {}\n",
-            home.resolve_repo(repo, cwd)?
-                .release_task_by(id_arg()?, holder_arg()?)?
-                .summary()
-        )),
+        "release_task" => {
+            let d = home.resolve_repo(repo, cwd)?;
+            let t = d.release_task_by(id_arg()?, holder_arg()?)?;
+            let mut out = format!("Released {}\n", t.summary());
+            crate::checkpoint::after_task(&d, crate::checkpoint::location(cwd, repo), &t, &mut out);
+            Ok(out)
+        }
         "add_decision" => Ok(format!(
             "Recorded {}\n",
             home.resolve_repo(repo, cwd)?

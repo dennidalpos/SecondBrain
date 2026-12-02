@@ -20,6 +20,8 @@ pub const IGNORE_LINES: &[&str] = &[
     "index.db-wal",
     "index.db-shm",
     ".lock",
+    "/skills/*/SKILL.md.bak",
+    "/skills/*/SKILL.md.bak.*",
     "runs/",
     "paths.json",
     "kb.db",

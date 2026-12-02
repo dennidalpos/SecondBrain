@@ -1,5 +1,7 @@
 //! `sb run` with a fake agent script: branch, commits, task outcomes, refusals.
 
+mod support;
+
 use secondbrain::run::{self, RunOptions};
 use secondbrain::store::Home;
 use secondbrain::task::Status;
@@ -42,7 +44,7 @@ fn fake_agent(dir: &Path) -> PathBuf {
         let p = dir.join("fake.cmd");
         fs::write(
             &p,
-            "@echo off\r\nmore >nul\r\nif \"%1\"==\"write\" echo changed by fake>> work.txt\r\necho SB-RESULT: %2 %3 %4 %5\r\n",
+            "@echo off\r\nmore >nul\r\nif \"%1\"==\"write\" echo changed by fake>> work.txt\r\nif \"%1\"==\"write-stderr\" echo changed by fake>> work.txt\r\nif \"%1\"==\"write-stderr\" echo SB-REVIEW: pass 1>&2\r\necho SB-RESULT: %2 %3 %4 %5\r\n",
         )
         .unwrap();
         p
@@ -50,7 +52,7 @@ fn fake_agent(dir: &Path) -> PathBuf {
         let p = dir.join("fake.sh");
         fs::write(
             &p,
-            "#!/bin/sh\ncat >/dev/null\nmode=$1\nshift\n[ \"$mode\" = write ] && echo 'changed by fake' >> work.txt\necho \"SB-RESULT: $*\"\n",
+            "#!/bin/sh\ncat >/dev/null\nmode=$1\nshift\ncase \"$mode\" in write*) echo 'changed by fake' >> work.txt;; esac\n[ \"$mode\" = write-stderr ] && echo 'SB-REVIEW: pass' >&2\necho \"SB-RESULT: $*\"\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -60,6 +62,85 @@ fn fake_agent(dir: &Path) -> PathBuf {
         }
         p
     }
+}
+
+fn cycle_agent(dir: &Path) -> PathBuf {
+    let (name, script) = if cfg!(windows) {
+        (
+            "cycle.cmd",
+            r##"@echo off
+more > .git\review-fixture-prompt
+findstr /B /C:"# Candidate patch" .git\review-fixture-prompt >nul
+if not errorlevel 1 goto review
+if "%1"=="pass" echo reviewed work> work.txt
+findstr /C:"acceptance check failed" .git\review-fixture-prompt >nul
+if not errorlevel 1 echo implementation> work.txt
+findstr /C:"review requested changes: add the follow-up file" .git\review-fixture-prompt >nul
+if not errorlevel 1 echo follow-up> follow-up.txt
+echo SB-RESULT: done
+exit /b 0
+:review
+if "%1"=="pass" (
+    echo SB-REVIEW: pass
+    exit /b 0
+)
+if "%1"=="owner" (
+    echo SB-REVIEW: needs-user decide whether to accept the security finding
+    exit /b 0
+)
+if exist follow-up.txt (
+    echo SB-REVIEW: pass
+) else (
+    echo SB-REVIEW: revise add the follow-up file
+)
+"##,
+        )
+    } else {
+        (
+            "cycle.sh",
+            r#"#!/bin/sh
+input=$(cat)
+case "$input" in
+    *'# Candidate patch'*)
+        if [ "$1" = pass ]; then
+            echo 'SB-REVIEW: pass'
+        elif [ "$1" = owner ]; then
+            echo 'SB-REVIEW: needs-user decide whether to accept the security finding'
+        elif [ -f follow-up.txt ]; then
+            echo 'SB-REVIEW: pass'
+        else
+            echo 'SB-REVIEW: revise add the follow-up file'
+        fi
+        ;;
+    *'acceptance check failed'*)
+        echo implementation > work.txt
+        echo 'SB-RESULT: done'
+        ;;
+    *'review requested changes: add the follow-up file'*)
+        echo follow-up > follow-up.txt
+        echo 'SB-RESULT: done'
+        ;;
+    *)
+        [ "$1" = pass ] && echo 'reviewed work' > work.txt
+        echo 'SB-RESULT: done'
+        ;;
+esac
+"#,
+        )
+    };
+    let path = dir.join(name);
+    let script = if cfg!(windows) {
+        script.replace('\n', "\r\n")
+    } else {
+        script.to_string()
+    };
+    fs::write(&path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
 }
 
 fn opts(agent_cmd: Option<String>) -> RunOptions {
@@ -72,6 +153,7 @@ fn opts(agent_cmd: Option<String>) -> RunOptions {
         model: None,
         effort: None,
         timeout_minutes: 1,
+        rounds: None,
         allow_cmd: Vec::new(),
         dry_run: false,
     }
@@ -102,6 +184,7 @@ fn run_blocks_the_task_and_clears_its_claim_when_the_agent_cannot_start() {
     let created = dossier
         .add_task("Launch an agent", "", None, false)
         .unwrap();
+    support::confirm(&home, &dossier, created.id);
     let invalid = temp("startup-agent").join("fake.exe");
     fs::write(&invalid, "Not an executable file").unwrap();
 
@@ -147,6 +230,8 @@ fn run_commits_done_work_on_its_own_branch() {
         .unwrap();
     d.add_task("Needs input", "", Some(1), true).unwrap();
     d.add_task("Do B", "", Some(2), false).unwrap();
+    support::confirm(&home, &d, 1);
+    support::confirm(&home, &d, 3);
 
     let agent = fake_agent(&temp("agent"));
     let cmd = |args: &str| Some(format!("\"{}\" {args}", agent.display()));
@@ -234,6 +319,7 @@ fn run_commits_done_work_on_its_own_branch() {
 
     // Failed with changes: committed as not done.
     d.add_task("Do C", "", None, false).unwrap();
+    support::confirm(&home, &d, 4);
     let out = run::run(&home, &repo, opts(cmd("write")), &mut |_| {}).unwrap();
     assert!(
         out.contains("#4 failed: the agent gave no SB-RESULT line; commit"),
@@ -298,6 +384,7 @@ fn a_run_requires_the_worktree_lock_and_cannot_finalize_a_replaced_claim() {
             Ok(())
         })
         .unwrap();
+    support::confirm(&home, &d, t.id);
     let lock_path = repo.join(git(
         &repo,
         &["rev-parse", "--git-path", "secondbrain-run.lock"],
@@ -338,6 +425,9 @@ fn run_follows_dependencies_and_checks_acceptance() {
     // The acceptance command fails: the task must end blocked, not done.
     t3.accept = Some("exit 3".into());
     d.save_task(&t3).unwrap();
+    for id in 1..=3 {
+        support::confirm(&home, &d, id);
+    }
 
     let agent = fake_agent(&temp("agent"));
     let cmd = Some(format!("\"{}\" write done", agent.display()));
@@ -362,4 +452,412 @@ fn run_follows_dependencies_and_checks_acceptance() {
         order[0].contains("First") && order[1].contains("Second"),
         "{order:?}"
     );
+}
+
+#[test]
+fn correction_rounds_feed_back_checks_and_review_until_pass_or_limit() {
+    for (rounds, expected) in [(3, Status::Done), (2, Status::Blocked)] {
+        let (repo, home_dir) = repo_with_home("https://example.invalid/owner/cycles.git");
+        let home = Home::resolve(Some(&home_dir)).unwrap();
+        home.init().unwrap();
+        let d = home.create("example.invalid/owner/cycles").unwrap();
+        let t = d
+            .add_task_with("Verify and review", |t| {
+                t.accept = Some(
+                    if cfg!(windows) {
+                        "cmd /c type work.txt"
+                    } else {
+                        "test -f work.txt"
+                    }
+                    .into(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        support::confirm(&home, &d, t.id);
+        let before = git(&repo, &["rev-parse", "HEAD"]);
+        let agent = cycle_agent(&temp("cycle-agent"));
+        let options = RunOptions {
+            rounds: Some(rounds),
+            ..opts(Some(format!("\"{}\"", agent.display())))
+        };
+        let out = run::run(&home, &repo, options, &mut |_| {}).unwrap();
+        let task = d.task(t.id).unwrap();
+        assert_eq!(task.status, expected, "{out}");
+        assert!(task.claimed_by.is_none());
+        assert_eq!(
+            git(&repo, &["rev-list", "--count", &format!("{before}..HEAD")]),
+            if expected == Status::Done { "1" } else { "0" }
+        );
+        assert!(repo.join("work.txt").is_file());
+        assert_eq!(
+            repo.join("follow-up.txt").is_file(),
+            expected == Status::Done
+        );
+        let log = fs::read_dir(d.dir.join("runs"))
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
+            .unwrap()
+            .path();
+        let log = fs::read_to_string(log).unwrap();
+        assert_eq!(log.matches("## Acceptance check failed").count(), 1);
+        assert_eq!(
+            log.matches("## Acceptance check passed").count(),
+            usize::from(rounds - 1)
+        );
+        assert!(log.contains("# Round 2: review"));
+        assert!(log.contains("configured acceptance command and observed exit code 0"));
+        assert_eq!(log.contains("# Round 3: review"), expected == Status::Done);
+        if expected == Status::Blocked {
+            assert!(out.contains("review requested changes: add the follow-up file after 2 implementation round(s)"), "{out}");
+            assert!(
+                out.contains("changes left uncommitted pending review"),
+                "{out}"
+            );
+            assert!(task.needs_user);
+        }
+    }
+}
+
+#[test]
+fn missing_review_keeps_changes_uncommitted_and_stops_the_queue() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/review.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let d = home.create("example.invalid/owner/review").unwrap();
+    let t = d
+        .add_task("Require a review verdict", "", None, false)
+        .unwrap();
+    let next = d
+        .add_task("Leave the next task ready", "", None, false)
+        .unwrap();
+    support::confirm(&home, &d, t.id);
+    support::confirm(&home, &d, next.id);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let agent = fake_agent(&temp("review-agent"));
+    let out = run::run(
+        &home,
+        &repo,
+        RunOptions {
+            rounds: Some(2),
+            ..opts(Some(format!("\"{}\" write-stderr done", agent.display())))
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    let task = d.task(t.id).unwrap();
+    assert_eq!(task.status, Status::Blocked, "{out}");
+    assert!(out.contains("the agent gave no SB-REVIEW line"), "{out}");
+    assert!(out.contains("review the retained changes"), "{out}");
+    assert!(task.claimed_by.is_none() && task.needs_user);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "?? work.txt");
+    let next = d.task(next.id).unwrap();
+    assert_eq!(next.status, Status::Todo);
+    assert!(next.claimed_by.is_none() && !next.body.contains("## sb run"));
+}
+
+#[test]
+fn repeated_acceptance_failure_hands_off_without_exhausting_rounds() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/repeat.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let d = home.create("example.invalid/owner/repeat").unwrap();
+    let task = d
+        .add_task_with("Find the failing check", |task| {
+            task.accept = Some("exit 3".into());
+            Ok(())
+        })
+        .unwrap();
+    let agent = fake_agent(&temp("repeat-agent"));
+    support::confirm(&home, &d, task.id);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let mut progress = Vec::new();
+    let out = run::run(
+        &home,
+        &repo,
+        RunOptions {
+            rounds: Some(5),
+            ..opts(Some(format!("\"{}\" write done", agent.display())))
+        },
+        &mut |line| progress.push(line.to_string()),
+    )
+    .unwrap();
+    assert!(
+        out.contains("same feedback remained after correction"),
+        "{out}"
+    );
+    assert_eq!(
+        progress
+            .iter()
+            .filter(|line| line.contains("implementation round"))
+            .count(),
+        2
+    );
+    assert!(!progress.iter().any(|line| line.contains("reviewing round")));
+    assert!(d.task(task.id).unwrap().needs_user);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert!(repo.join("work.txt").is_file());
+}
+
+#[test]
+fn reviewer_can_handoff_to_owner_without_starting_a_correction() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/decision.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let d = home.create("example.invalid/owner/decision").unwrap();
+    let task = d
+        .add_task("Request a review decision", "", None, false)
+        .unwrap();
+    let agent = cycle_agent(&temp("decision-agent"));
+    support::confirm(&home, &d, task.id);
+    let mut progress = Vec::new();
+    let out = run::run(
+        &home,
+        &repo,
+        RunOptions {
+            rounds: Some(5),
+            ..opts(Some(format!("\"{}\" owner", agent.display())))
+        },
+        &mut |line| progress.push(line.to_string()),
+    )
+    .unwrap();
+    assert!(
+        out.contains("needs you: decide whether to accept the security finding"),
+        "{out}"
+    );
+    assert_eq!(
+        progress
+            .iter()
+            .filter(|line| line.contains("implementation round"))
+            .count(),
+        1
+    );
+    assert!(
+        !progress
+            .iter()
+            .any(|line| line.contains("scheduling correction"))
+    );
+    let task = d.task(task.id).unwrap();
+    assert!(task.needs_user && task.claimed_by.is_none());
+}
+
+#[test]
+fn confirmed_interview_without_commit_permission_leaves_edits_for_the_owner() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/no-commit.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home.create("example.invalid/owner/no-commit").unwrap();
+    let task = dossier
+        .add_task("Edit without permission to commit", "", None, false)
+        .unwrap();
+    support::confirm_with_commit(&home, &dossier, task.id, false);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let agent = fake_agent(&temp("no-commit-agent"));
+    let out = run::run(
+        &home,
+        &repo,
+        opts(Some(format!("\"{}\" write done", agent.display()))),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(out.contains("local commits were not authorized"), "{out}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "?? work.txt");
+    let task = dossier.task(task.id).unwrap();
+    assert_eq!(task.status, Status::Todo);
+    assert!(task.needs_user && task.claimed_by.is_none());
+}
+
+#[test]
+fn all_builtin_launchers_complete_the_same_review_flow_with_local_fixtures() {
+    for (provider, modes) in [
+        ("codex", ["workspace-write", "read-only"]),
+        ("claude", ["acceptEdits", "plan"]),
+        ("gemini", ["auto_edit", "plan"]),
+    ] {
+        let remote = format!("https://example.invalid/owner/native-{provider}.git");
+        let (repo, home_dir) = repo_with_home(&remote);
+        let home = Home::resolve(Some(&home_dir)).unwrap();
+        home.init().unwrap();
+        let dossier = home
+            .create(&format!("example.invalid/owner/native-{provider}"))
+            .unwrap();
+        let task = dossier
+            .add_task("Verify built-in launcher", "", None, false)
+            .unwrap();
+        support::confirm_with_commit(&home, &dossier, task.id, false);
+
+        let bin = temp("builtin-fixture");
+        let program = bin.join(if cfg!(windows) {
+            format!("{provider}.cmd")
+        } else {
+            provider.to_owned()
+        });
+        let script = if cfg!(windows) {
+            format!(
+                "@echo off\r\nmore >nul\r\nfor %%a in (%*) do (\r\n  if \"%%~a\"==\"{}\" goto write\r\n  if \"%%~a\"==\"{}\" goto review\r\n)\r\nexit /b 4\r\n:write\r\necho SB-RESULT: done\r\nexit /b 0\r\n:review\r\necho SB-REVIEW: pass\r\n",
+                modes[0], modes[1]
+            )
+        } else {
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nfor flag do\n case \"$flag\" in\n  {}) echo 'SB-RESULT: done'; exit 0;;\n  {}) echo 'SB-REVIEW: pass'; exit 0;;\n esac\ndone\nexit 4\n",
+                modes[0], modes[1]
+            )
+        };
+        fs::write(&program, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        let result = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&repo)
+            .env("PATH", path)
+            .arg("--home")
+            .arg(&home_dir)
+            .args([
+                "run", "--agent", provider, "--model", "default", "--limit", "1",
+            ])
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success(),
+            "{provider}: {out}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            out.contains("reviewing round 1") && out.contains("#1 done"),
+            "{provider}: {out}"
+        );
+        assert_eq!(dossier.task(task.id).unwrap().status, Status::Done);
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    }
+}
+
+#[test]
+fn changes_outside_the_reviewed_tree_cannot_enter_the_commit() {
+    for during_hook in [false, true] {
+        let (repo, home_dir) = repo_with_home("https://example.invalid/owner/reviewed-tree.git");
+        let home = Home::resolve(Some(&home_dir)).unwrap();
+        home.init().unwrap();
+        let dossier = home.create("example.invalid/owner/reviewed-tree").unwrap();
+        let task = dossier
+            .add_task("Review an exact tree", "", None, false)
+            .unwrap();
+        support::confirm(&home, &dossier, task.id);
+        if during_hook {
+            let hook = repo.join(".git/hooks/pre-commit");
+            fs::write(
+                &hook,
+                "#!/bin/sh\necho 'unreviewed edit' > late.txt\ngit add late.txt\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let before = git(&repo, &["rev-parse", "HEAD"]);
+        let agent = cycle_agent(&temp("reviewed-tree-agent"));
+        let out = run::run(
+            &home,
+            &repo,
+            RunOptions {
+                rounds: Some(1),
+                ..opts(Some(format!("\"{}\" pass", agent.display())))
+            },
+            &mut |line| {
+                if !during_hook && line.contains("verifying the reviewed tree") {
+                    fs::write(repo.join("late.txt"), "unreviewed edit\n").unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(
+            out.contains("changed after review; no commit was made"),
+            "{out}"
+        );
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before);
+        assert!(repo.join("work.txt").is_file() && repo.join("late.txt").is_file());
+        assert!(dossier.task(task.id).unwrap().needs_user);
+        if !during_hook {
+            assert!(git(&repo, &["diff", "--cached", "--name-only"]).is_empty());
+        }
+    }
+}
+
+#[test]
+fn incomplete_candidate_evidence_stops_the_runner_before_review() {
+    let large_patch = "large change\n".repeat(4_000);
+    for (name, contents, during_acceptance, reason) in [
+        (
+            "large.txt",
+            large_patch.as_bytes(),
+            false,
+            "complete text review evidence is unavailable",
+        ),
+        (
+            "binary.dat",
+            b"binary\0data".as_slice(),
+            false,
+            "complete text review evidence is unavailable",
+        ),
+        (
+            "late.txt",
+            b"changed during acceptance\n".as_slice(),
+            true,
+            "the candidate tree changed during acceptance",
+        ),
+    ] {
+        let (repo, home_dir) = repo_with_home("https://example.invalid/owner/review-evidence.git");
+        let home = Home::resolve(Some(&home_dir)).unwrap();
+        home.init().unwrap();
+        let dossier = home
+            .create("example.invalid/owner/review-evidence")
+            .unwrap();
+        let task = dossier
+            .add_task_with("Require complete review evidence", |task| {
+                if during_acceptance {
+                    task.accept = Some("git status --porcelain".into());
+                }
+                Ok(())
+            })
+            .unwrap();
+        support::confirm(&home, &dossier, task.id);
+        let before = git(&repo, &["rev-parse", "HEAD"]);
+        let agent = cycle_agent(&temp("review-evidence-agent"));
+        let out = run::run(
+            &home,
+            &repo,
+            RunOptions {
+                rounds: Some(1),
+                ..opts(Some(format!("\"{}\" pass", agent.display())))
+            },
+            &mut |line| {
+                let phase = if during_acceptance {
+                    "checking acceptance"
+                } else {
+                    "reviewing round"
+                };
+                if line.contains(phase) {
+                    fs::write(repo.join(name), contents).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(out.contains(reason), "{name}: {out}");
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before);
+        assert!(dossier.task(task.id).unwrap().needs_user);
+        assert!(repo.join(name).is_file());
+        assert!(git(&repo, &["diff", "--cached", "--name-only"]).is_empty());
+    }
 }

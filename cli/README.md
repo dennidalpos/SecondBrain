@@ -92,7 +92,9 @@ Use `sb start help` to browse command areas and `sb start work task add` for tas
 - **Interviews and approvals** are part of the managed block: with several possible scenarios, or before leaving the stated intent, agents ask with the client's structured question tool and propose options; approvals (push, installs, network, deletions, accounts) are collected before a task starts, so an unattended run is not interrupted. `sb task prepare` records them as **Authorizations**.
 - **Directive version** identifies the exact normalized managed text, including shared rules. It is stamped in the block and displayed by `sb start --details`. Use `sb rules sync --agent-file ./agent-profile/AGENTS.md` to refresh managed text in a global agent instructions file. Repeat `--agent-file` to select more files. Add `--check` to compare the entire managed block without writing. Existing personal instructions outside the markers are preserved and the original file is backed up on the first change.
 - **Repository rules** are kept in the private dossier. `sb rules set --repo <name>` replaces them from standard input and `sb rules show` prints both levels. Agents read them from the dossier through `sb context` and receive them in the `sb run` prompt.
-- **Skills** are `SKILL.md` files (front matter `name` and `description`, then the instructions) stored once in `<data folder>/skills/<name>/`. `sb skill add <name> --file SKILL.md` stores one; agents see the list in `sb context` and read one with `sb skill show <name>` (or the MCP tools `list_skills` and `get_skill`) when the work calls for it. `sb skill update` installs and refreshes the skills shipped with `sb` (the folders under `.claude/skills`: repository workflow, language checks, audits and reviews, plus pointers to the third-party projects ECC and billion-context; `sb skill list` shows them); `sb start --details` reports them as outdated after an upgrade.
+- **Skills** are `SKILL.md` files stored in `<data folder>/skills/<name>/`. An initialized `sb start` dashboard compares the installed skills with the bundled copies on every invocation and refreshes missing or changed entries. `sb start --details` lists the updated skills and any errors. If startup detects a newer executable, it checks against the running build and pauses updates until you run the newer executable.
+- The refresh uses the files embedded in `sb`. Other skill names, including third-party skills you added, are outside this refresh. Modified bundled copies are saved as `SKILL.md.bak`, with additional backups kept as `SKILL.md.bak.<id>`. Sync ignores newly created backups. Use `sb skill update` to refresh on demand or `sb skill update --check` to check without writing.
+- Add your own file with `sb skill add <name> --file SKILL.md`. Agents can list skills in `sb context`, then read them with `sb skill show <name>` or the MCP tools `list_skills` and `get_skill`.
 
 ```mermaid
 flowchart LR
@@ -107,7 +109,7 @@ flowchart LR
 
 ## Tasks
 
-Use `sb task list` to see open work and `sb task ready` to see what can start. A task becomes ready once its prerequisites are complete and nobody holds an active claim. `sb task claim` sets it to `doing` for a limited time. After the lease expires, it can become ready again. Use `sb task release` to return a claimed task to `todo` before that.
+Use `sb task list` to see open work and `sb task ready` to see what can start. A task needs a confirmed owner interview, completed prerequisites and a free claim. This also applies to existing tasks. `sb task claim` sets a limited lease. Use `sb task release` to return a claimed task to `todo`.
 
 ```mermaid
 stateDiagram-v2
@@ -131,7 +133,11 @@ Run `sb task prepare <ID>` and answer one line per question. Provide the scope a
 
 Finish with `ready` when the agent has what it needs. Use `hold` to save the handoff while marking the task as needing a person. `cancel` leaves the task as it was. A later interview replaces the saved handoff while preserving the original description. Check task readiness and preview the run before starting it.
 
-To prepare every task that waits for input, run `sb prepare` or ask the chat agent "Prepare all tasks that need input". The agent loads `get_guide` with `topic: "prepare"`, lists the queue with `prepare_queue`, interviews you with its structured question tool and saves each answer set with `prepare_task` (`ready` or `hold`).
+After your initial request, the agent uses its structured question tool for outstanding choices and authorizations. It waits for every answer before doing the work. Run `sb prepare` or use MCP `prepare_queue` to find incomplete interviews. `sb task prepare <id>` runs the interview in a terminal.
+
+The handoff records scope, acceptance, checks, commands, inputs, decisions and scoped authorizations. Use `none` for inapplicable fields. The MCP client submits `confirmed: true`, the current interview revision from `get_task`, and the owner's `allow_commit` decision with `prepare_task` before making a task ready. Use `hold` while anything is unresolved. Changing the title, body or acceptance command requires a fresh confirmation.
+
+An authorized local runner commit applies to the task and its runner branch. If the owner declines it, the runner can verify the edits and leaves them uncommitted for the owner.
 
 ## Sources
 
@@ -143,19 +149,45 @@ An original file can be copied once with `--original FILE` (MCP `original_path`)
 
 `sb kb compact` shrinks the sources without a model: it drops superseded revisions, exact duplicate chunks (hash) and near-duplicate chunks (64-bit simhash over three-word shingles, Hamming distance 3 or less), strips lines repeated in at least three chunks of one source and base64 blobs, then runs `VACUUM` and an FTS5 optimize. The first copy is kept and a source never loses its last chunk. Use `--dry-run` to see the counts first. Originals are not touched.
 
+## Agent workflow and evidence
+
+Give each task a clear outcome and a way to check it. Use the existing task queue, Git state and local checkpoints to resume. A separate reviewer is useful when it can check acceptance or spot regressions independently. Keep the work and any delegation within the permissions recorded in the handoff.
+
+Verify changing provider features and protocol behavior against the installed version and current primary sources. Record the source URL and date checked. When required evidence is unavailable, record the gap and ask for the decision that would let work continue.
+
+The workflow guidance was checked on 2026-12-02.
+
+- Use independent evaluation where the criteria are clear and delegate when it helps the task. [Anthropic's workflow patterns](https://www.anthropic.com/research/building-effective-agents)
+- Check the state left behind by a run and turn known failure paths into regression tests. [Anthropic's agent evaluations](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) · [OpenAI's workflow evaluations](https://developers.openai.com/api/docs/guides/agent-evals)
+- Resume from durable progress and repository artifacts. [Anthropic's long-running agent harness](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)
+- Use automated checks for verification and involve the owner when a decision requires their authority. [OpenAI's guardrails and human review](https://developers.openai.com/api/docs/guides/agents/guardrails-approvals) · [MCP tool interaction guidance](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#user-interaction-model)
+
+## Resume after a session change
+
+Run `sb context` at the start of the next session. MCP clients use `get_context`. The output shows open tasks and claims, recent completions, and the branch, changed paths, commits and stashes for the available checkouts. It includes a history of local checkpoints even when the checkout has moved to another branch or is unavailable. Use `sb task list --all` for current task records and `sb search` for archived tasks.
+
+`sb start`, context reads, task status and claim changes, and `sb run` capture checkpoints automatically. Each checkpoint records the checkout and base commit. It also keeps separate patches for staged, unstaged and untracked changes, with a copy of readable conflict files when present. Observed stashes have their own patches. The checkpoints live under `runs/checkpoints` in the local dossier. Sync and portable exports omit this directory. The context output shows metadata and the local directory, while the patches remain on disk.
+
+To recover edits, inspect the checkpoint's `state.json` and use a separate checkout on the recorded base. Check each patch with `git apply --check` before applying it. Apply `staged.patch` with `git apply --index`, followed by `unstaged.patch` and `untracked.patch` with `git apply`. Skip empty patches. For conflicts, inspect `conflicts.patch` and the unmerged index entries in `state.json`.
+
+Checkpoints capture what SecondBrain sees at those entry points. Git supplies commit history and its local reflog. Changes made and discarded entirely between observations leave no checkpoint. Use `sb context --set` when you want to save written notes such as decisions or remaining questions.
+
 ## Unattended runs
 
 ```sh
 sb run --dry-run
-sb run --agent claude --model sonnet --effort high --limit 3 --timeout 30
+sb run --agent claude --model sonnet --effort high --limit 3 --timeout 30 --rounds 2
 sb run --agent-cmd "my-agent --flag" --task 12
 ```
 
 - The working tree must be clean. One `sb run` at a time owns each Git worktree. The run creates an `sb/run-<UTC time>` branch from the current one, or reuses it if you are already on one.
-- Each task gets a fresh agent process. The prompt (the task, the project context and the rules) goes to its standard input, and the agent must end with one of three lines: `SB-RESULT: done`, `SB-RESULT: blocked <reason>` or `SB-RESULT: needs-user <what is needed>`.
-- The built-in launchers use `acceptEdits` for Claude Code, `auto_edit` for Gemini CLI and `workspace-write` for Codex. `sb run` also pre-approves the programs a task names: those in its acceptance command, in the **Commands** answer of `sb task prepare` and in `--allow-cmd`. Claude Code gets `--allowedTools Bash(program:*)`, Gemini CLI 0.68 and later gets `--policy` with a per-run policy file under the data folder (older builds keep `--allowed-tools run_shell_command(program)`), and Codex runs commands inside its `workspace-write` sandbox. Every other shell command stays denied; a custom `--agent-cmd` gets none. A task whose programs are not on the PATH is skipped before it starts. An acceptance command runs separately in the checkout after an agent reports success. If it fails, the task becomes blocked.
-- `sb` commits each task's changes locally: `Complete sb task #id` when it is done, `Not done: sb task #id` otherwise (never the task title, which is private text, so `sb check` accepts the branch). It never pushes. Tasks become `done`, `blocked`, or `todo` with "needs you"; each gets a dated note and the path of its log, which stays in the dossier, not in the repository.
-- The run stops when an agent switches branch or its output looks like a usage limit. In a terminal, SecondBrain can ask for the built-in agent and run settings. See [Run options](../COMMANDS.md#context-and-work) for noninteractive invocation.
+- An implementation round starts a fresh process with the task, project context and rules on standard input. The agent reports `SB-RESULT: done`, `SB-RESULT: blocked <reason>` or `SB-RESULT: needs-user <what is needed>`.
+- When the agent reports success, `sb` runs the task's acceptance command if configured. A passing check leads to a separate review process with the same provider and model settings. The reviewer reports `SB-REVIEW: pass`, `SB-REVIEW: revise <actionable findings>` or `SB-REVIEW: needs-user <what prevents a review>`.
+- A failed check or a request for changes starts a fresh implementation round with the findings and the edits already in the checkout. Identical feedback after a correction marks the task as needing the owner. The reviewer can also request owner input immediately for a security decision or missing evidence. The task becomes blocked if it still needs changes at the round limit. Each invocation and acceptance check has its own `--timeout`.
+- Built-in agents get up to two implementation rounds by default. Use `--rounds 1` for one implementation with review, up to `--rounds 10` for more retries, or `--rounds 0` for one implementation and its acceptance check. Custom commands default to `0`. To opt in, pass `--rounds` explicitly and use a command that handles both prompts and keeps the checkout read-only during review.
+- For implementation, the built-in launchers use `acceptEdits` for Claude Code, `auto_edit` for Gemini CLI and `workspace-write` for Codex. The runner pre-approves the programs named in the acceptance command, the task's **Commands** handoff and `--allow-cmd` in Claude Code and Gemini CLI. Gemini CLI 0.68 and later gets a per-run policy file. Older versions get `--allowed-tools`. Tasks with missing programs are skipped. For review, the launchers use plan mode for Claude Code and Gemini CLI and a read-only sandbox for Codex.
+- With review enabled, `sb` sends the full text patch for an immutable Git tree and commits only that approved tree. The runner preserves edits and pauses the queue if it cannot provide complete text evidence, including binary patches and patches over 48,000 bytes. It also pauses if the candidate changes during acceptance or before the commit, or if changes lack a passing review or local commit authorization. With `--rounds 0`, the single-pass mode can record completed and partial changes locally with your authorization. Commit messages use task IDs and logs stay in the local dossier.
+- The run stops if the branch or HEAD changes during a task, or if an agent fails with what looks like a usage limit. In a terminal, SecondBrain can ask for the built-in agent and run settings. See [Run options](../COMMANDS.md#context-and-work) for noninteractive invocation.
 - If a task claim expires or changes owners while the agent runs, the runner leaves its edits in the worktree for review.
 - Review the commits against the branch you started from before merging.
 
@@ -218,6 +250,7 @@ A checkout normally resolves to its dossier through its `origin` remote. Local r
 ```sh
 sb mcp clients
 sb mcp install --client codex
+sb mcp align --client codex --check
 sb mcp config --client vscode
 ```
 
@@ -232,6 +265,12 @@ sb mcp config --client vscode
 | `devin` | Devin CLI and Devin Local global `devin/mcp_config.json` under `DEVIN_CONFIG_HOME` when set, or the OS configuration directory. [Devin CLI MCP configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration) |
 | `windsurf` | `~/.codeium/windsurf/mcp_config.json` for the Windsurf editor. Devin Desktop uses Devin CLI discovery. [Devin Desktop customization](https://docs.devin.ai/desktop/devin-local/customizations) |
 | `gemini` | `~/.gemini/settings.json`, or `$GEMINI_CLI_HOME/.gemini/settings.json`. Gemini can disable MCP in an untrusted workspace. [Gemini CLI trusted folders](https://geminicli.com/docs/cli/trusted-folders/) |
+
+Use the same SecondBrain executable and dossier across Codex, Claude Desktop, Claude Code and Gemini CLI. The Gemini CLI companion connects its CLI session to the editor. Each client sees the same MCP context, tasks, interview, sources and skills. Run local CLI operations such as `sb run`, `sb check` and `sb sync` from an authorized shell. [Gemini IDE integration](https://geminicli.com/docs/ide-integration/)
+
+`sb mcp align --client <id>` changes only the executable of an existing first-party stdio registration. Run it from the executable you want the client to use. It preserves arguments, environment and other settings, saves a separate backup for each change and accepts `--check` to preview. Restart the client to load the registration.
+
+`sb add` links the shared `AGENTS.md` rules for Codex and creates the `CLAUDE.md` and `GEMINI.md` imports when missing. MCP `link_repo` does the same when `link_agent_files` is enabled. [Claude Code memory](https://code.claude.com/docs/en/memory) · [Gemini CLI project context](https://geminicli.com/docs/cli/gemini-md/)
 
 - **Which binary:** the entry uses the absolute path of the `sb` that ran the command, because desktop apps do not see your shell's PATH. When `--home` or `SB_HOME` is set, the entry also sets `SB_HOME`.
 - **Existing configuration:** other servers and settings are kept in their order. The editor-managed VS Code file supports comments and trailing commas. For files edited directly, SecondBrain backs up the original to `<file>.sb-backup` before the first change. Claude Code registration is delegated to its CLI.

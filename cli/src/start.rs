@@ -88,7 +88,7 @@ const GROUPS: &[Group] = &[
             ),
             (
                 "run",
-                "Work through the open tasks unattended, one agent per task",
+                "Work through open tasks with automatic review and correction rounds",
             ),
         ],
     },
@@ -346,6 +346,7 @@ struct Repo {
     needs_user: usize,
     prepare: Option<u32>,
     context: ContextStatus,
+    checkpoint: Result<usize, String>,
     queue_error: Option<String>,
     /// Open tasks: ready first, then waiting on a person, in progress and blocked.
     lines: Vec<TaskLine>,
@@ -380,8 +381,34 @@ struct Facts {
     executable: executable::Status,
     /// COMMANDS.md in a known source checkout of SecondBrain, when one exists.
     commands_doc: Option<String>,
-    /// Bundled skills missing from the data folder or older than this build.
-    skills_outdated: usize,
+    skills: Option<SkillsStatus>,
+}
+
+enum SkillsStatus {
+    Paused(usize),
+    Checked(crate::skills::Refresh),
+    Unavailable(String),
+}
+
+impl SkillsStatus {
+    fn text(&self) -> String {
+        match self {
+            Self::Paused(stale) => format!(
+                "checked against this build ({stale} differ). Updates paused for the newer build."
+            ),
+            Self::Checked(result) if !result.failed.is_empty() => format!(
+                "{} updated, {} failed. See sb start --details.",
+                result.updated.len(),
+                result.failed.len()
+            ),
+            Self::Checked(result) if !result.updated.is_empty() => format!(
+                "{} bundled skill(s) installed or refreshed.",
+                result.updated.len()
+            ),
+            Self::Checked(_) => "bundled skills are up to date.".into(),
+            Self::Unavailable(error) => format!("check unavailable ({error})"),
+        }
+    }
 }
 
 impl Facts {
@@ -390,12 +417,19 @@ impl Facts {
     }
 
     fn problems(&self) -> usize {
-        self.health.as_ref().map_or(0, |h| {
-            h.findings
-                .iter()
-                .filter(|f| f.state != doctor::State::Fixed)
-                .count()
-        }) + usize::from(self.dossier_error.is_some())
+        let skill_errors = match &self.skills {
+            Some(SkillsStatus::Checked(result)) => result.failed.len(),
+            Some(SkillsStatus::Unavailable(_)) => 1,
+            _ => 0,
+        };
+        skill_errors
+            + self.health.as_ref().map_or(0, |h| {
+                h.findings
+                    .iter()
+                    .filter(|f| f.state != doctor::State::Fixed)
+                    .count()
+            })
+            + usize::from(self.dossier_error.is_some())
     }
 }
 
@@ -413,10 +447,14 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
     let now = crate::date::now_secs();
     let ready = |task| queue_error.is_none() && crate::store::is_ready(task, &tasks, now);
     let ready_count = tasks.iter().filter(|task| ready(task)).count();
-    let needs_user = tasks.iter().filter(|t| t.is_open() && t.needs_user).count();
+    let needs_input = |t: &crate::task::Task| t.needs_user || !t.interview_ready();
+    let needs_user = tasks
+        .iter()
+        .filter(|t| t.is_open() && needs_input(t))
+        .count();
     let prepare = tasks
         .iter()
-        .filter(|t| t.needs_user && crate::prepare::can_prepare(t, now))
+        .filter(|t| needs_input(t) && crate::prepare::can_prepare(t, now))
         .min_by_key(|t| (t.priority.unwrap_or(9), t.id))
         .map(|t| t.id);
     let context = match d.context() {
@@ -444,10 +482,10 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
             let kind = if ready(t) {
                 Kind::Ready
             } else if t.status == crate::task::Status::Doing
-                && (t.claimed_until.is_none() || t.is_claimed(now))
+                && (t.is_claimed(now) || (t.claimed_until.is_none() && t.interview_ready()))
             {
                 Kind::Doing
-            } else if t.needs_user {
+            } else if needs_input(t) {
                 Kind::NeedsInput
             } else {
                 Kind::Blocked
@@ -464,6 +502,9 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
     lines.sort_by_key(|l| (l.kind as u8, l.priority.unwrap_or(9), l.id));
     Repo {
         recorded: doctor::recorded_checkout(d, root),
+        checkpoint: crate::checkpoint::record(d, Path::new(root))
+            .map(|state| state.changed_paths())
+            .map_err(|error| format!("{error:#}")),
         open,
         ready: ready_count,
         needs_user,
@@ -516,6 +557,16 @@ fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
         .find(|path| path.is_file())
         .map(|path| path.display().to_string());
     let executable = executable::Status::inspect(&launch.command, &sources);
+    let skills = initialized.then(|| {
+        if executable.newer_path().is_some() {
+            SkillsStatus::Paused(crate::skills::outdated(home).len())
+        } else {
+            match crate::skills::refresh(home) {
+                Ok(result) => SkillsStatus::Checked(result),
+                Err(error) => SkillsStatus::Unavailable(format!("{error:#}")),
+            }
+        }
+    });
     let dossier = if initialized {
         location
             .as_ref()
@@ -553,11 +604,7 @@ fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
         dossier_error,
         executable,
         commands_doc,
-        skills_outdated: if initialized {
-            crate::skills::outdated(home).len()
-        } else {
-            0
-        },
+        skills,
     }
 }
 
@@ -773,7 +820,10 @@ fn next_action(f: &Facts) -> String {
     if f.health.as_ref().is_some_and(|h| h.instruction_issues != 0) {
         return "sb doctor".into();
     }
-    if matches!(repo.context, ContextStatus::Empty) {
+    if matches!(repo.context, ContextStatus::Empty) && repo.prepare.is_none() {
+        if repo.open > 0 {
+            return "sb context".into();
+        }
         return "sb guide onboarding".into();
     }
     if repo.ready > 0 {
@@ -794,6 +844,9 @@ fn compact_health(s: &mut String, f: &Facts) {
     }
     if let Some(warning) = f.executable.path_warning() {
         s.push_str(&format!("PATH: {warning}\n"));
+    }
+    if let Some(skills) = &f.skills {
+        s.push_str(&format!("Skills: {}\n", skills.text()));
     }
     let Some(h) = &f.health else { return };
     let current = &h.findings[h.current_instructions.clone()];
@@ -854,6 +907,13 @@ fn render_compact(f: &Facts) -> String {
     }
     if let Some(repo) = f.repo() {
         s.push_str(&format!("Context: {}\n", repo.context.text()));
+        match &repo.checkpoint {
+            Ok(count) if *count > 0 => s.push_str(&format!(
+                "Checkpoint: {count} changed path(s) saved locally. See sb context.\n"
+            )),
+            Ok(_) => {}
+            Err(error) => s.push_str(&format!("Checkpoint: unavailable ({error})\n")),
+        }
     }
     compact_health(&mut s, f);
     if let Some(repo) = f.repo() {
@@ -877,13 +937,16 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
     row(&mut s, "Home", home);
     s.push_str(&f.executable.text());
     row(&mut s, "Directive", directive_version);
-    if f.initialized {
-        let skills = if f.skills_outdated == 0 {
-            "up to date".to_string()
-        } else {
-            format!("{} outdated", f.skills_outdated)
-        };
-        row(&mut s, "Skills", skills);
+    if let Some(skills) = &f.skills {
+        row(&mut s, "Skills", skills.text());
+        if let SkillsStatus::Checked(result) = skills {
+            if !result.updated.is_empty() {
+                row(&mut s, "Updated", result.updated.join(", "));
+            }
+            for (name, error) in &result.failed {
+                row(&mut s, "Skill error", format!("{name}: {error}"));
+            }
+        }
     }
     if let Some(c) = &f.checkout {
         row(&mut s, "Path", &c.root);
@@ -900,6 +963,11 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
         row(&mut s, "Repository", format!("{} ({state})", c.identity));
         if let Some(repo) = &c.dossier {
             row(&mut s, "Context", repo.context.text());
+            let checkpoint = match &repo.checkpoint {
+                Ok(count) => format!("{count} changed path(s) saved locally. See sb context."),
+                Err(error) => format!("unavailable ({error})"),
+            };
+            row(&mut s, "Checkpoint", checkpoint);
         }
         alignment(&mut s, f);
     } else {

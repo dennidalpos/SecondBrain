@@ -8,6 +8,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb migrate`, the import of the open tasks exported from SecondBrain 4. Tasks already imported keep their `legacy_id`; nothing stored changes.
 
 ### Added
+- `sb mcp align` updates the executable in existing Codex, Claude Desktop/Code and Gemini CLI registrations while retaining launch settings and saving a backup.
+- Repository linking creates Claude and Gemini instruction imports alongside `AGENTS.md`. The MCP server negotiates supported protocol versions.
+- Task claims and unattended runs require a complete owner-confirmed interview. Local commits by the runner require a task-specific authorization.
+- `sb start` checks the bundled skills on every dashboard run and refreshes missing or changed copies, preserving local edits as backups.
+- `sb run` gives reviewers the observed acceptance result and asks the owner to intervene when correction produces identical feedback.
+- Review-enabled `sb run` leaves edits uncommitted and pauses the queue when it has no passing review.
+- `sb start`, `sb context`, task status changes and `sb run` capture private local Git checkpoints. The CLI and MCP can resume from saved tasks, live Git state and previously observed edits without a written handoff.
+- `sb run` now starts a separate reviewer and retries failed acceptance checks or review findings within a configurable number of implementation rounds. Built-in agents default to two rounds. Custom commands can opt in with `--rounds`.
 - `sb run --model default` (also offered in the terminal question) leaves the model to the provider: no model flag is added for claude, codex or gemini, so Gemini without a configured model uses its own automatic selection. Listed models are still validated and an unknown one is still refused.
 - `sb skill update` now ships 20 skills: the four repository skills, the pointers to ECC and billion-context, and 14 general ones (code audit, database work, security review, GitHub hardening, language checks for .NET, Go, Node, PHP, Python and PowerShell, web audits, site management and human writing). Third-party skills (Anthropic frontend-design, Vercel web-interface-guidelines, the impeccable summary) are not bundled and stay private.
 - `sb forget REPO [--dry-run]` deletes a dossier that no checkout uses any more. It refuses while a recorded folder still exists (run `sb unlink` there first) and copies the dossier to `<home>/backups/<dossier>-<time>/` before deleting it.

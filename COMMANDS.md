@@ -6,7 +6,7 @@ Each row shows a command or parameter, a short description and an example. Inden
 
 | Command or parameter | Description | Example |
 |---|---|---|
-| `sb start` | Show the start screen: status and the next step | `sb start` |
+| `sb start` | Check and refresh bundled skills, then show status and the next step | `sb start` |
 | ↳ `--details` | Show full local diagnostics and executable information | `sb start --details` |
 | ↳ `<AREA>` | Command area to browse | `sb start work` |
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |
@@ -54,7 +54,7 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 
 | Command or parameter | Description | Example |
 |---|---|---|
-| `sb context` | Print the repository context (--set replaces it) | `sb context` |
+| `sb context` | Show notes, tasks and Git recovery. Saves an automatic local checkpoint. | `sb context` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb context --repo sample-project` |
 | ↳ `--set` | Replace the context with the text read from standard input | `echo "The API starts in src/main.rs" \| sb context --set` |
 | ↳ `--if-empty` | Save initial context only if the dossier still has none (requires --set) | `echo "The API starts in src/main.rs" \| sb context --set --if-empty` |
@@ -66,7 +66,7 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | `sb search` | Search context, decisions, tasks and sources | `sb search "login redirect"` |
 | ↳ `<QUERY>` | Words to search for in the dossiers (required) | `sb search "login redirect"` |
 | ↳ `--repo <REPO>` | Limit the search to one repository (default: all) | `sb search "login redirect" --repo sample-project` |
-| `sb run` | Work through the open tasks unattended, one agent per task | `sb run --dry-run` |
+| `sb run` | Work through open tasks with automatic review and correction rounds | `sb run --dry-run` |
 | ↳ `--agent <AGENT>` | claude, codex or gemini (asked when omitted) | `sb run --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--agent-cmd <AGENT_CMD>` | Any other agent: a command that reads the prompt on standard input | `sb run --agent-cmd ./my-agent --limit 1` |
 | ↳ `--task <TASK>` | Run only this task | `sb run --task 7 --agent codex --model gpt-6.2-sol` |
@@ -74,7 +74,8 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--all` | Run every ready task | `sb run --all --agent codex --model gpt-6.2-sol` |
 | ↳ `--model <MODEL>` | Model for a known agent, or "default" for the provider's own (asked for in a terminal, required otherwise) | `sb run --model gpt-6.2-sol --agent codex --limit 1` |
 | ↳ `--effort <EFFORT>` | Effort level for Claude or Codex: low, medium, high, xhigh or max | `sb run --effort high --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--timeout <TIMEOUT>` | Minutes before an agent is stopped (default: 30) | `sb run --timeout 45 --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--timeout <TIMEOUT>` | Timeout in minutes for each agent invocation or acceptance check (default 30) | `sb run --timeout 45 --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--rounds <ROUNDS>` | Maximum implementation rounds from 1 to 10 (default 2 for built-in agents). Use 0 for a single pass without review (default for custom commands). | `sb run --rounds 3 --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable; the programs in each task's acceptance command and Commands handoff are always allowed) | `sb run --allow-cmd cargo --agent claude --model sonnet --limit 1` |
 | ↳ `--dry-run` | List the tasks that would run, then stop | `sb run --dry-run` |
 
@@ -144,7 +145,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--all` | Include completed tasks | `sb task list --all` |
 | ↳ `--json` | Print tasks as machine-readable JSON | `sb task list --json` |
 | ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task list --repo sample-project` |
-| `sb task ready` | List the tasks that can start now: todo, unblocked, free, not waiting on a person | `sb task ready` |
+| `sb task ready` | List tasks with confirmed interviews that are unblocked and free to start | `sb task ready` |
 | ↳ `--json` | Print ready tasks as machine-readable JSON | `sb task ready --json` |
 | ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task ready --repo sample-project` |
 | `sb task claim` | Take a ready task for a while (the lease runs out after --minutes) | `sb task claim 7 --by docs-agent` |
@@ -182,7 +183,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--accept <COMMAND>` | The acceptance command (empty clears) | `sb task set 7 --accept "cargo test"` |
 | ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task set 7 --repo sample-project --status blocked` |
 
-Use `sb prepare` to list the tasks waiting for input; an agent then interviews you with its structured question tool (`sb guide prepare`) and saves each answer set with the MCP tool `prepare_task`. Use `sb task prepare 7` in a terminal to record scope, acceptance, checks, inputs and decisions. Finish the interview with `ready` to clear the human-input flag, `hold` to keep it, or `cancel` to discard the interview. The interview does not start an agent. On `task set`, pass an empty value to clear dependencies or the acceptance command. To work through eligible tasks in chat, ask the agent to load the `chat` guide.
+Use `sb prepare` to list tasks with incomplete interviews or open questions. An agent uses its structured question tool and saves the owner's answers with MCP `prepare_task`. Use `sb task prepare 7` to interview in a terminal. Confirm `ready` when every answer and authorization is settled, `hold` when anything is outstanding, or `cancel` to discard the interview. Use the `chat` guide to work through confirmed tasks.
 
 ## Rules and skills
 
@@ -243,6 +244,7 @@ The publication scan includes unpublished commit messages and changed Git blobs.
 |---|---|---|
 | `sb mcp` | Run the MCP server or register it with a client | `sb mcp` |
 | `sb mcp install` | Add `sb mcp` to a client's configuration (asked when --client is omitted) | `sb mcp install --client codex` |
+| `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client gemini --check` |
 | ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client vscode` |
 | `sb mcp uninstall` | Remove `sb mcp` from a client's configuration | `sb mcp uninstall --client codex` |
 | ↳ `--client <CLIENT>` | Client ID (see sb mcp clients) | `sb mcp uninstall --client codex` |
@@ -300,7 +302,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `blocked_by` | Task IDs that must finish first. An empty list clears dependencies | `{"id": 7, "repo": "sample-project", "status": "done", "blocked_by": [3, 5]}` |
 | `prepare_queue` | List the open tasks that wait for a person and can be prepared now | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"repo": "sample-project"}` |
-| `prepare_task` | Save the interview answers of one task as its unattended handoff; `ready` clears needs_user, `hold` keeps it. The acceptance command is CLI only | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready"}` |
+| `prepare_task` | Save the owner interview. Ready requires every category, owner confirmation, the revision from `get_task` and an explicit `allow_commit` decision | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready"}` |
 | ↳ `scope` | Files or areas in scope (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready"}` |
 | ↳ `acceptance` | Result and acceptance criteria (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready"}` |

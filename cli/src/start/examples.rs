@@ -87,6 +87,7 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "model") => "gpt-6.2-sol",
         (_, "effort") => "high",
         (_, "timeout") => "45",
+        ("sb run", "rounds") => "3",
         (_, "remote") => "https://example.invalid/my-private-dossier.git",
         ("sb kb export", "format") => "md",
         ("sb kb export", "out") => "../sample-sources",

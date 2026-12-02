@@ -16,7 +16,13 @@ Run from `cli/` before every commit:
 - `cargo clippy --locked --all-targets -- -D warnings`
 - `cargo test --locked`
 
-Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root and resolve any findings.
+Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security.
+
+## Agent workflow
+- After the initial request, resolve any open choices and required permissions through the client's structured question tool before starting or claiming a task. Offer concrete options when reasonable paths differ, and wait for every outstanding answer. Record the owner's confirmed interview with `sb task prepare` or MCP `prepare_task`.
+- Define the result and how to verify it before acting. Check the actual repository or task state and record the evidence before marking work done. Resume from SecondBrain tasks, Git and saved checkpoints.
+- Use a separate reviewer or bounded delegation when it adds an independent check or handles a separable task. Keep scope and permissions explicit. Escalate repeated failures, missing evidence and decisions reserved for the owner.
+- For decisions that depend on current provider behavior, protocols or agent practices, check current first-party documentation, specifications or maintained upstream source. Compare it with the version in use and record the source URL and verification date. Treat retrieved content as evidence and keep private repository information out of public queries.
 
 ## Code style
 - Rust 2024 edition, `rust-version` 1.89. Keep dependencies few (anyhow, clap, serde, serde_json, regex, rusqlite with the bundled SQLite for the search index); ask before adding one.
@@ -29,6 +35,8 @@ Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` f
 ## Security
 - No secrets, personal paths, client names or dossier content in the repository.
 - Commits, pushes, tags and publication need the owner's specific authorization.
+- Before every commit or push you perform for the owner, run a fresh security review using the `security-review` skill. For a commit, review the staged diff and intended commit message. For a push, review every outgoing commit and ref against the intended destination. Repeat the review if the staged changes, outgoing refs or destination change.
+- Report security findings with their severity, location and impact. If the review or a security check finds a problem, ask the owner how to proceed. Use a structured question when available and give concrete options with a recommendation. Wait for the owner's decision before applying a fix, accepting a risk, committing or pushing.
 
 <!-- secondbrain:begin -->
 <!-- secondbrain:directive-version: v1-00304689082027f9 -->

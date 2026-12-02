@@ -510,6 +510,124 @@ fn write_with_backup(path: &Path, new: &str) -> Result<()> {
     write_atomic(path, new)
 }
 
+fn sb_mcp_args(args: &[&str]) -> bool {
+    matches!(args, ["mcp"] | ["--home", _, "mcp"])
+        || matches!(args, [home, "mcp"] if home.starts_with("--home="))
+}
+
+fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
+    if format == Format::CodexToml {
+        let mut document = parse_codex(text)?;
+        let server = document
+            .get_mut(CODEX_SERVERS)
+            .and_then(|servers| servers.get_mut(SERVER))
+            .and_then(Item::as_table_like_mut)
+            .ok_or_else(|| anyhow!("no existing local SecondBrain registration"))?;
+        let args = server
+            .get("args")
+            .and_then(Item::as_array)
+            .and_then(|args| {
+                args.iter()
+                    .map(toml_edit::Value::as_str)
+                    .collect::<Option<Vec<_>>>()
+            });
+        anyhow::ensure!(
+            !server.contains_key("url")
+                && server.get("command").and_then(Item::as_str).is_some()
+                && args.as_deref().is_some_and(sb_mcp_args),
+            "existing registration is not a local sb mcp command"
+        );
+        if server.get("command").and_then(Item::as_str) != Some(command) {
+            toml_set(server, "command", command.into());
+        }
+        return Ok(document.to_string());
+    }
+
+    let content = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let document = CstRootNode::parse(content, &JSONC)
+        .map_err(|_| anyhow!("invalid client JSON configuration"))?;
+    let server = document
+        .object_value()
+        .and_then(|root| root.object_value("mcpServers"))
+        .and_then(|servers| servers.object_value(SERVER))
+        .ok_or_else(|| anyhow!("no existing local SecondBrain registration"))?;
+    let args = server
+        .get("args")
+        .and_then(|prop| prop.value())
+        .and_then(|node| serde_json::from_str::<Vec<String>>(&node.to_string()).ok())
+        .unwrap_or_default();
+    let previous = jsonc_string(&server, "command");
+    anyhow::ensure!(
+        previous.is_some()
+            && sb_mcp_args(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            && jsonc_string(&server, "type").is_none_or(|kind| kind == "stdio")
+            && server.get("url").is_none(),
+        "existing registration is not a local sb mcp command"
+    );
+    if previous.as_deref() == Some(command) {
+        return Ok(text.to_owned());
+    }
+    jsonc_set(
+        &server,
+        "command",
+        CstInputValue::String(command.into()),
+        json!(command),
+    );
+    let updated = document.to_string();
+    Ok(if content.len() == text.len() {
+        updated
+    } else {
+        format!("\u{feff}{updated}")
+    })
+}
+
+/// Repoints one existing first-party registration, leaving args, env and other tools intact.
+pub fn align(client: &Client, dirs: &Dirs, command: &str, check: bool) -> Result<String> {
+    let path = match client.id {
+        "claude-code" => claude_user_config(dirs),
+        "codex" | "claude-desktop" | "gemini" => {
+            config_path(client, dirs).expect("file-based client")
+        }
+        _ => bail!("alignment supports codex, claude-desktop, claude-code and gemini"),
+    };
+    let metadata =
+        fs::symlink_metadata(&path).with_context(|| format!("inspecting {}", path.display()))?;
+    anyhow::ensure!(
+        metadata.file_type().is_file(),
+        "{} must be a regular file",
+        path.display()
+    );
+    let old = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let new =
+        align_text(&old, client.format, command).with_context(|| format!("{}", path.display()))?;
+    if new == old {
+        return Ok(format!("{} is aligned: {}\n", client.name, path.display()));
+    }
+    if check {
+        return Ok(format!(
+            "{} would be aligned: {}\n",
+            client.name,
+            path.display()
+        ));
+    }
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(format!(".sb-backup.{}", crate::store::unique_token()));
+    let backup = PathBuf::from(backup);
+    write_atomic(&backup, &old)?;
+    anyhow::ensure!(
+        fs::read_to_string(&path)? == old,
+        "{} changed during alignment; retry",
+        path.display()
+    );
+    write_atomic(&path, &new)?;
+    Ok(format!(
+        "Aligned {}: {}\nBackup: {}\n{RESTART}\n",
+        client.name,
+        path.display(),
+        backup.display()
+    ))
+}
+
 /// The `claude` process, pinned to the profile in `dirs` so an isolated profile
 /// (USERPROFILE, HOME or CLAUDE_CONFIG_DIR) never reaches the real user config.
 fn claude_command(program: impl AsRef<std::ffi::OsStr>, dirs: &Dirs, args: &[&str]) -> Command {
@@ -956,4 +1074,26 @@ mod tests {
         assert!(p("claude-code").is_none());
         assert!(find("nope").is_err());
     }
+}
+#[test]
+fn aligns_only_the_existing_command_and_preserves_client_options() {
+    let json = "{\n  \"mcpServers\": {\n    \"secondbrain\": { \"command\": \"old\", \"args\": [\"--home\", \"shared\", \"mcp\"], \"env\": {\"SB_HOME\": \"shared\"} },\n    \"other\": {}\n  }\n}\n";
+    assert_eq!(
+        align_text(json, Format::ClaudeCli, "new").unwrap(),
+        json.replace("\"old\"", "\"new\"")
+    );
+    let toml = "[mcp_servers.secondbrain]\ncommand = \"old\" # retained\nargs = [\"mcp\"]\nenv = { SB_HOME = \"shared\" }\nstartup_timeout_sec = 10\n";
+    assert_eq!(
+        align_text(toml, Format::CodexToml, "new").unwrap(),
+        toml.replace("\"old\"", "\"new\"")
+    );
+    assert!(align_text("{}", Format::ClaudeCli, "new").is_err());
+    assert!(
+        align_text(
+            &json.replace("\"mcp\"", "\"other\""),
+            Format::ClaudeCli,
+            "new"
+        )
+        .is_err()
+    );
 }

@@ -518,36 +518,26 @@ fn linked_files(identity: &str, root: &Path, body: &str, rules: &str, cx: &mut C
             crate::store::write_atomic(&agents, &updated)
         });
     }
-    let claude = root.join("CLAUDE.md");
-    match ops::read_link_file(&claude) {
-        Ok(None) => {
-            let text = format!("create {} with an import of AGENTS.md", claude.display());
-            let root = root.to_path_buf();
-            cx.repairable(identity, text, move || {
-                ops::link_files(&root, rules, &["claude".to_string()]).map(|_| ())
-            });
+    for (name, filename) in [("claude", "CLAUDE.md"), ("gemini", "GEMINI.md")] {
+        let pointer = root.join(filename);
+        match ops::read_link_file(&pointer) {
+            Ok(None) => {
+                let text = format!("create {} with an import of AGENTS.md", pointer.display());
+                let root = root.to_path_buf();
+                cx.repairable(identity, text, move || {
+                    ops::link_files(&root, rules, &[name.to_string()]).map(|_| ())
+                });
+            }
+            Ok(Some(t)) if !t.contains("@AGENTS.md") => cx.manual(
+                identity,
+                format!(
+                    "{} does not import AGENTS.md: add a line `@AGENTS.md`",
+                    pointer.display()
+                ),
+            ),
+            Ok(Some(_)) => {}
+            Err(error) => cx.manual(identity, format!("check {} ({error:#})", pointer.display())),
         }
-        Ok(Some(t)) if !t.contains("@AGENTS.md") => cx.manual(
-            identity,
-            format!(
-                "{} does not import AGENTS.md: add a line `@AGENTS.md`",
-                claude.display()
-            ),
-        ),
-        Ok(Some(_)) => {}
-        Err(error) => cx.manual(identity, format!("check {} ({error:#})", claude.display())),
-    }
-    let gemini = root.join("GEMINI.md");
-    if let Ok(text) = fs::read_to_string(&gemini)
-        && !text.contains("@AGENTS.md")
-    {
-        cx.manual(
-            identity,
-            format!(
-                "{} does not import AGENTS.md: add a line `@AGENTS.md`",
-                gemini.display()
-            ),
-        );
     }
     true
 }

@@ -78,6 +78,10 @@ pub struct Task {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
     pub needs_user: bool,
+    #[serde(skip)]
+    pub(crate) interview_stamp: Option<String>,
+    #[serde(skip)]
+    pub(crate) interview_commit: bool,
     /// Tasks that must be done before this one can start.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocked_by: Vec<u32>,
@@ -110,6 +114,8 @@ impl Task {
             status: Status::Todo,
             priority: None,
             needs_user: false,
+            interview_stamp: None,
+            interview_commit: false,
             blocked_by: Vec::new(),
             blocker_keys: Vec::new(),
             accept: None,
@@ -125,6 +131,36 @@ impl Task {
 
     pub fn is_open(&self) -> bool {
         self.status != Status::Done
+    }
+
+    /// The confirmed interview applies to this exact title, body and acceptance command.
+    pub fn interview_ready(&self) -> bool {
+        self.interview_stamp
+            .as_ref()
+            .is_some_and(|stamp| stamp == &self.interview_revision())
+    }
+
+    pub(crate) fn interview_allows_commit(&self) -> bool {
+        self.interview_ready() && self.interview_commit
+    }
+
+    pub fn interview_revision(&self) -> String {
+        let mut hash = 0xcbf29ce484222325_u64;
+        for field in [
+            self.title.as_str(),
+            self.body.trim(),
+            self.accept.as_deref().unwrap_or(""),
+            if self.interview_commit { "commit" } else { "" },
+        ] {
+            for byte in (field.len() as u64)
+                .to_le_bytes()
+                .into_iter()
+                .chain(field.bytes())
+            {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            }
+        }
+        format!("v1-{hash:016x}")
     }
 
     /// True while a claim is held (the lease has not run out at `now`).
@@ -166,6 +202,12 @@ impl Task {
         }
         if self.needs_user {
             s.push_str("needs_user: true\n");
+        }
+        if let Some(stamp) = &self.interview_stamp {
+            s.push_str(&format!("interview_stamp: {}\n", quote(stamp)));
+        }
+        if self.interview_commit {
+            s.push_str("interview_commit: true\n");
         }
         if !self.blocked_by.is_empty() {
             let ids: Vec<String> = self.blocked_by.iter().map(u32::to_string).collect();
@@ -256,6 +298,8 @@ impl Task {
                     }
                 }
                 "needs_user" => task.needs_user = parse_bool(&value)?,
+                "interview_stamp" => task.interview_stamp = (!value.is_empty()).then_some(value),
+                "interview_commit" => task.interview_commit = parse_bool(&value)?,
                 "blocked_by" => task.blocked_by = parse_ids(&value)?,
                 "blocker_keys" => {
                     task.blocker_keys =

@@ -3,6 +3,7 @@
 
 pub mod block;
 pub mod check;
+mod checkpoint;
 pub mod cli;
 pub mod date;
 pub mod doctor;

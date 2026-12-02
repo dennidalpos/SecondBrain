@@ -57,7 +57,7 @@ pub enum Cmd {
         /// Repository folder (default: the current folder)
         path: Option<PathBuf>,
         /// Files to link: agents, claude, gemini
-        #[arg(long, value_delimiter = ',', default_value = "agents,claude")]
+        #[arg(long, value_delimiter = ',', default_value = "agents,claude,gemini")]
         files: Vec<String>,
         /// Do not write any file in the repository
         #[arg(long)]
@@ -85,7 +85,7 @@ pub enum Cmd {
     },
     /// List the repositories
     Repos,
-    /// Print the context of the current repository, or replace it with --set (reads stdin)
+    /// Show repository notes, tasks and Git recovery, or replace notes with --set (reads stdin)
     Context {
         /// Repository identity, name or folder (default: current checkout)
         #[arg(long)]
@@ -181,7 +181,7 @@ pub enum Cmd {
         #[arg(long, hide = true)]
         hook: bool,
     },
-    /// Work through the open tasks unattended, one agent process per task, on an sb/run-* branch
+    /// Work through the open tasks unattended on an sb/run-* branch
     Run {
         /// claude, codex or gemini (asked when omitted)
         #[arg(long)]
@@ -204,9 +204,12 @@ pub enum Cmd {
         /// Effort level for Claude or Codex: low, medium, high, xhigh or max
         #[arg(long)]
         effort: Option<String>,
-        /// Minutes before an agent is stopped
+        /// Timeout in minutes for each agent invocation or acceptance check
         #[arg(long, default_value_t = 30)]
         timeout: u64,
+        /// Maximum implementation rounds per task (2 for built-in agents, 0 to disable review and retries)
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
+        rounds: Option<u8>,
         /// Program Claude Code or Gemini CLI may run without asking, such as cargo (repeatable; the programs in each task's acceptance command and Commands handoff are always allowed)
         #[arg(long = "allow-cmd")]
         allow_cmd: Vec<String>,
@@ -392,6 +395,15 @@ pub enum McpCmd {
         /// claude-desktop, claude-code, codex, cursor, vscode, copilot, windsurf, devin or gemini
         #[arg(long)]
         client: Option<String>,
+    },
+    /// Point an existing first-party MCP registration at this executable
+    Align {
+        /// codex, claude-desktop, claude-code or gemini
+        #[arg(long)]
+        client: String,
+        /// Check the existing registration without writing
+        #[arg(long)]
+        check: bool,
     },
     /// Remove `sb mcp` from a client's configuration
     Uninstall {
@@ -721,11 +733,12 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 d.set_context(&text)?;
                 return Ok(format!("Context of {} replaced.\n", d.meta.identity));
             }
-            ops::context_with_options(
+            ops::context_at(
                 &home,
                 &d,
                 budget.filter(|b| *b > 0),
                 compact && budget != Some(0),
+                crate::checkpoint::location(cwd, repo.as_deref()),
             )
         }
         Cmd::Decide { text, repo } => {
@@ -773,10 +786,25 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 }
                 TaskCmd::Claim { id, by, minutes } => {
                     let t = d.claim_task(id, &by, minutes)?;
-                    Ok(format!("Claimed {} for {minutes} min\n", t.summary()))
+                    let mut out = format!("Claimed {} for {minutes} min\n", t.summary());
+                    crate::checkpoint::after_task(
+                        &d,
+                        crate::checkpoint::location(cwd, repo.as_deref()),
+                        &t,
+                        &mut out,
+                    );
+                    Ok(out)
                 }
                 TaskCmd::Release { id } => {
-                    Ok(format!("Released {}\n", d.release_task(id)?.summary()))
+                    let t = d.release_task(id)?;
+                    let mut out = format!("Released {}\n", t.summary());
+                    crate::checkpoint::after_task(
+                        &d,
+                        crate::checkpoint::location(cwd, repo.as_deref()),
+                        &t,
+                        &mut out,
+                    );
+                    Ok(out)
                 }
                 TaskCmd::List { all, json } => {
                     let mut tasks = d.tasks()?;
@@ -812,10 +840,17 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     &mut std::io::stdin().lock(),
                     &mut std::io::stderr().lock(),
                 ),
-                TaskCmd::Done { id } => Ok(format!(
-                    "Done: {}\n",
-                    d.set_status(id, Status::Done)?.summary()
-                )),
+                TaskCmd::Done { id } => {
+                    let t = d.set_status(id, Status::Done)?;
+                    let mut out = format!("Done: {}\n", t.summary());
+                    crate::checkpoint::after_task(
+                        &d,
+                        crate::checkpoint::location(cwd, repo.as_deref()),
+                        &t,
+                        &mut out,
+                    );
+                    Ok(out)
+                }
                 TaskCmd::Set {
                     id,
                     status,
@@ -838,6 +873,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                             "nothing to change: pass --status, --title, --priority, --needs-user, --body, --blocked-by or --accept"
                         );
                     }
+                    let status_changed = status.is_some();
                     let t = d.update_task(id, |t| {
                         if let Some(ids) = blocked_by {
                             t.blocked_by = parse_ids(&ids)?;
@@ -866,7 +902,16 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                         }
                         Ok(())
                     })?;
-                    Ok(format!("Updated {}\n", t.summary()))
+                    let mut out = format!("Updated {}\n", t.summary());
+                    if status_changed {
+                        crate::checkpoint::after_task(
+                            &d,
+                            crate::checkpoint::location(cwd, repo.as_deref()),
+                            &t,
+                            &mut out,
+                        );
+                    }
+                    Ok(out)
                 }
             }
         }
@@ -1088,6 +1133,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             model,
             effort,
             timeout,
+            rounds,
             allow_cmd,
             dry_run,
         } => {
@@ -1100,6 +1146,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 model,
                 effort,
                 timeout_minutes: timeout,
+                rounds,
                 allow_cmd,
                 dry_run,
             };
@@ -1224,6 +1271,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             match cmd {
                 McpCmd::Install { client } => {
                     mcp_install::install(&mcp_install::choose(client.as_deref())?, &dirs, &launch)
+                }
+                McpCmd::Align { client, check } => {
+                    mcp_install::align(&mcp_install::find(&client)?, &dirs, &launch.command, check)
                 }
                 McpCmd::Uninstall { client } => {
                     mcp_install::uninstall(&mcp_install::choose(client.as_deref())?, &dirs)
