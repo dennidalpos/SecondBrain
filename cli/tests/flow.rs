@@ -784,6 +784,74 @@ fn mcp_can_onboard_a_checkout_and_preserve_initial_context_on_retries() {
 }
 
 #[test]
+fn cli_and_mcp_reject_blank_context_replacements() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let home = Home {
+        root: temp("context-replacement"),
+    };
+    let repo = git_repo("https://example.invalid/fixtures/context-replacement.git");
+    home.init().unwrap();
+    sb(&home.root, &repo, &["add"]);
+    let dossier = home.resolve_repo(None, &repo).unwrap();
+    let path = dossier.dir.join("context.md");
+    let cli_set = |text: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&repo)
+            .arg("--home")
+            .arg(&home.root)
+            .args(["context", "--set"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let mcp_set = |text: &str| {
+        mcp::handle(
+            &home,
+            &repo,
+            &json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":"set_context", "arguments":{"text":text}},
+            }),
+        )
+        .unwrap()["result"]
+            .clone()
+    };
+
+    assert!(cli_set("Existing project notes").status.success());
+    let original = fs::read(&path).unwrap();
+    for text in ["", " \t\r\n\u{00a0}"] {
+        let cli = cli_set(text);
+        assert!(!cli.status.success());
+        let error = String::from_utf8_lossy(&cli.stderr);
+        assert!(error.contains("non-whitespace text"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let mcp = mcp_set(text);
+        assert_eq!(mcp["isError"], true, "{mcp}");
+        assert!(
+            mcp["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("non-whitespace text")
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    assert_eq!(mcp_set("Updated project notes")["isError"], false);
+    assert_eq!(fs::read(&path).unwrap(), b"Updated project notes\n");
+}
+
+#[test]
 fn init_writes_gitattributes_once() {
     let root = temp("attrs").join("home");
     let home = Home { root };

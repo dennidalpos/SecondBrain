@@ -96,7 +96,7 @@ pub enum Cmd {
         /// Repository identity, name or folder (default: current checkout)
         #[arg(long)]
         repo: Option<String>,
-        /// Replace the context with the text read from standard input
+        /// Replace the context with non-blank text read from standard input
         #[arg(long)]
         set: bool,
         /// Save initial context only if the dossier still has none (requires --set)

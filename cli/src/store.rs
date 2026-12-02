@@ -631,6 +631,9 @@ impl Dossier {
     }
 
     pub fn set_context(&self, text: &str) -> Result<()> {
+        if text.trim().is_empty() {
+            bail!("replacement context must contain non-whitespace text");
+        }
         self.with_lock(|| self.write_context(text))
     }
 

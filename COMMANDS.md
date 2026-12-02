@@ -58,7 +58,7 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 |---|---|---|
 | `sb context` | Show notes, tasks and Git recovery. Saves an automatic local checkpoint. | `sb context` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb context --repo sample-project` |
-| ↳ `--set` | Replace the context with the text read from standard input | `echo "The API starts in src/main.rs" \| sb context --set` |
+| ↳ `--set` | Replace the context with non-blank text read from standard input | `echo "The API starts in src/main.rs" \| sb context --set` |
 | ↳ `--if-empty` | Save initial context only if the dossier still has none (requires --set) | `echo "The API starts in src/main.rs" \| sb context --set --if-empty` |
 | ↳ `--budget <TOKENS>` | Keep the output within about this many tokens (a large state loses whole sections) | `sb context --budget 500` |
 | ↳ `--compact` | Shorthand for a small budget (1500 tokens unless --budget is given) | `sb context --compact` |
@@ -313,7 +313,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | `add_decision` | Record a durable decision as one dated line | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | ↳ `text` | Decision and reason on one line (required) | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
-| `set_context` | Replace the repository's current-state notes (keep them short) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
+| `set_context` | Replace the repository's current-state notes with non-blank Markdown | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | ↳ `text` | New Markdown notes for the current state (required) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | ↳ `if_empty` | Save only when there is no existing context | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |

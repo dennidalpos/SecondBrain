@@ -67,6 +67,7 @@ First stable release of the Rust executable. The 1.0.0 entry from 2026-11-01 ref
 - The default data folder is now the user data folder `sb` (`%LOCALAPPDATA%\sb` on Windows, `~/Library/Application Support/sb` on macOS, `$XDG_DATA_HOME/sb` or `~/.local/share/sb` on Linux). An existing `~/.secondbrain` is moved there on first use, leaving `MOVED.txt`. `SB_HOME` and `--home` still win.
 
 ### Fixed
+- `sb context --set` and the MCP `set_context` tool reject empty or whitespace-only replacements and preserve the existing context.
 - MCP registration preserves comments and other settings in Codex TOML and in the editor-managed VS Code JSONC file.
 - `sb relink` validates the destination before detaching its existing dossier. `sb run` records an agent startup failure and clears the task's claim.
 - Respect `DEVIN_CONFIG_HOME` when finding or installing the Devin MCP registration.

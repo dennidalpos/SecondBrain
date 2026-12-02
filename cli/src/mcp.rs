@@ -248,7 +248,7 @@ fn tools() -> Vec<Value> {
         tool(
             "set_context",
             "Replace the repository's current-state notes (keep them short).",
-            json!({"repo": repo_prop(), "text": {"type": "string", "description": "Current-state notes in Markdown."}, "if_empty": {"type": "boolean", "description": "Save initial context only if the dossier still has no context."}}),
+            json!({"repo": repo_prop(), "text": {"type": "string", "description": "Non-blank current-state notes in Markdown."}, "if_empty": {"type": "boolean", "description": "Save initial context only if the dossier still has no context."}}),
             &["text"],
         ),
         tool(
