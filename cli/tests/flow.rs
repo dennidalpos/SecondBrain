@@ -1417,6 +1417,168 @@ fn start_finds_a_newer_build_behind_an_unmarked_path_entry_without_running_it() 
 }
 
 #[test]
+fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
+    let bin = temp("update-bin");
+    let root = temp("trusted-checkout");
+    let target = root.join("cli/target/debug");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(root.join("cli/Cargo.toml"), "").unwrap();
+    let home = root.join("test home");
+    let profile = root.join("test profile");
+    fs::create_dir(&profile).unwrap();
+    let name = format!("sb{}", std::env::consts::EXE_SUFFIX);
+    let installed = bin.join(&name);
+    let original = env!("CARGO_BIN_EXE_sb");
+    fs::copy(original, &installed).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        [bin.clone()]
+            .into_iter()
+            .chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    let start = |args: &[&str]| {
+        let output = Command::new(&installed)
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("HOME", &profile)
+            .arg("--home")
+            .arg(&home)
+            .arg("start")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let source = root.join("candidate.rs");
+    let fixture = r#"
+        fn main() {
+            std::hint::black_box("SB_BUILD_V1|77.0.0|99999999999999999999|feedfeedfeedfeed|END_SB_BUILD");
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            if args == ["--version"] {
+                println!("sb 77.0.0");
+            } else {
+                if std::path::Path::new("fail-start").exists() {
+                    std::process::exit(9);
+                }
+                println!("dashboard from {}", std::env::current_exe().unwrap().display());
+                println!("arguments: {:?}", args);
+            }
+        }
+    "#;
+    let candidate = target.join(&name);
+    fs::write(&source, fixture).unwrap();
+    let compile = |exe: &Path| {
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let output = Command::new(rustc)
+            .arg(&source)
+            .arg("-o")
+            .arg(exe)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+    };
+    compile(&candidate);
+    let good = fs::read(&candidate).unwrap();
+    fs::write(
+        bin.join(format!("{name}.sb-update-source")),
+        serde_json::to_string(&root.canonicalize().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let untrusted = start(&[]);
+    assert!(!untrusted.contains("Updated SecondBrain") && !untrusted.contains("dashboard from"));
+    assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
+    fs::remove_file(&candidate).unwrap();
+    assert!(start(&["--update-from", "."]).contains("Trusted local builds"));
+    assert!(start(&["--forget-update-source"]).contains("Disabled automatic updates"));
+    assert!(start(&["--update-from", "."]).contains("Trusted local builds"));
+    // Keep the build marker while making the executable impossible to launch.
+    let mut broken = good.clone();
+    broken[..32].fill(0);
+    fs::write(&candidate, &broken).unwrap();
+    assert!(start(&[]).contains("SecondBrain update failed"));
+    assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
+
+    fs::write(&candidate, good).unwrap();
+    let fail_start = root.join("fail-start");
+    fs::write(&fail_start, "").unwrap();
+    let screen = start(&[]);
+    assert!(screen.contains("updated build exited"), "{screen}");
+    assert!(
+        fs::read(&installed).unwrap() == fs::read(original).unwrap(),
+        "{screen}"
+    );
+    fs::remove_file(fail_start).unwrap();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Share reads so sb can start, but block ReplaceFileW from deleting the target.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&installed)
+            .unwrap();
+        let screen = start(&[]);
+        assert!(
+            screen.contains("replacing the installed executable"),
+            "{screen}"
+        );
+        assert!(
+            fs::read(&installed).unwrap() == fs::read(original).unwrap(),
+            "{screen}"
+        );
+        drop(held);
+    }
+
+    let release = root.join("cli/target/release");
+    fs::create_dir(&release).unwrap();
+    let release_exe = release.join(&name);
+    fs::write(&release_exe, broken).unwrap();
+    fs::set_permissions(
+        &release_exe,
+        fs::metadata(&candidate).unwrap().permissions(),
+    )
+    .unwrap();
+
+    let screen = start(&["--details"]);
+    assert!(screen.contains("Updated SecondBrain"), "{screen}");
+    let launched = screen
+        .lines()
+        .find_map(|line| line.strip_prefix("dashboard from "))
+        .unwrap();
+    assert_eq!(
+        Path::new(launched).canonicalize().unwrap(),
+        installed.canonicalize().unwrap()
+    );
+    assert!(
+        screen.contains("test home") && screen.contains("--details"),
+        "{screen}"
+    );
+    let backup = fs::read_dir(&bin)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains(".backup-")
+        })
+        .unwrap();
+    assert!(fs::read(backup).unwrap() == fs::read(original).unwrap());
+    assert!(fs::read(&installed).unwrap() == fs::read(&candidate).unwrap());
+    let next = start(&[]);
+    assert!(
+        next.contains("dashboard from") && !next.contains("Updated SecondBrain"),
+        "{next}"
+    );
+    fs::copy(original, &installed).unwrap();
+    assert!(start(&["--forget-update-source"]).contains("Disabled automatic updates"));
+    assert!(!start(&[]).contains("dashboard from"));
+}
+
+#[test]
 fn commands_lists_every_command() {
     use clap::CommandFactory;
     let home = temp("commands-home");

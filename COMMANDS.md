@@ -6,8 +6,10 @@ Each row shows a command or parameter, a short description and an example. Inden
 
 | Command or parameter | Description | Example |
 |---|---|---|
-| `sb start` | Check and refresh bundled skills, then show status and the next step | `sb start` |
+| `sb start` | Apply an available trusted local update, refresh managed files and show status | `sb start` |
 | ↳ `--details` | Show full local diagnostics and executable information | `sb start --details` |
+| ↳ `--update-from <CHECKOUT>` | Trust a local checkout for automatic updates to this PATH installation | `sb start --update-from .` |
+| ↳ `--forget-update-source` | Revoke this user's automatic update consent for the PATH installation | `sb start --forget-update-source` |
 | ↳ `<AREA>` | Command area to browse | `sb start work` |
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |
 | `sb commands` | List every command with its parameters | `sb commands` |

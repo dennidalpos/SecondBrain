@@ -1,0 +1,359 @@
+//! Update only the running PATH installation, from an explicitly trusted local checkout.
+
+use super::consent;
+use super::{Build, MARKER, executable_bytes, file_build, is_executable};
+use crate::store::unique_token;
+use anyhow::{Context, Result, bail, ensure};
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn sibling(exe: &Path, suffix: &str) -> PathBuf {
+    let mut name = exe.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
+}
+
+fn installation(running: &Path) -> Option<PathBuf> {
+    let name = format!("sb{}", env::consts::EXE_SUFFIX);
+    let path = env::var_os("PATH")?;
+    let first = env::split_paths(&path)
+        .map(|dir| dir.join(&name))
+        .find(|path| is_executable(path))?;
+    if !first.is_absolute() || !first.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let first = first.canonicalize().ok()?;
+    (first == running.canonicalize().ok()?).then_some(first)
+}
+
+fn candidates(root: &Path, installed: &Build) -> Vec<(Build, Vec<u8>)> {
+    // A Git remote URL or a build marker alone does not grant trust.
+    // Keep symlinks and junctions outside the designated build paths out of the update.
+    let mut builds: Vec<_> = ["release", "debug"]
+        .into_iter()
+        .filter_map(|profile| {
+            let path = root
+                .join("cli/target")
+                .join(profile)
+                .join(format!("sb{}", env::consts::EXE_SUFFIX));
+            if path.canonicalize().ok()? != path || !is_executable(&path) {
+                return None;
+            }
+            let bytes = executable_bytes(&path)?;
+            let build = Build::in_bytes(&bytes)?;
+            build.newer_than(installed).then_some((build, bytes))
+        })
+        .collect();
+    builds.sort_by(|(left, _), (right, _)| right.compare(left));
+    builds
+}
+
+struct Staged {
+    path: PathBuf,
+    #[cfg(windows)]
+    _directory: super::windows_stage::Directory,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn stage(exe: &Path, path: PathBuf, bytes: &[u8]) -> Result<Staged> {
+    #[cfg(windows)]
+    let directory = super::windows_stage::create(path.with_extension("dir"))?;
+    #[cfg(windows)]
+    let path = directory.path.join("payload.exe");
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.write(true).create_new(true).open(&path)?;
+    let staged = Staged {
+        path,
+        #[cfg(windows)]
+        _directory: directory,
+    };
+    let result = (|| {
+        file.write_all(bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = exe.metadata()?.permissions().mode();
+            file.set_permissions(fs::Permissions::from_mode(mode & 0o755))?;
+        }
+        #[cfg(not(unix))]
+        let _ = exe;
+        file.sync_all()
+    })();
+    drop(file);
+    result?;
+    Ok(staged)
+}
+
+fn check_version(staged: &Path, build: &Build) -> Result<()> {
+    let mut child = Command::new(staged)
+        .arg("--version")
+        .current_dir(staged.parent().unwrap())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("checking that the new build can run")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("the new build did not finish its version check within 10 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output()?;
+    let expected = format!("sb {}", build.version);
+    let reported = String::from_utf8_lossy(&output.stdout);
+    let version = reported.trim();
+    ensure!(
+        output.status.success()
+            && (version == expected
+                || version
+                    .strip_prefix(&expected)
+                    .is_some_and(|suffix| suffix.starts_with('+'))),
+        "the new executable did not report the expected version ({expected})"
+    );
+    Ok(())
+}
+
+fn prepare(exe: &Path, root: &Path, installed: &Build) -> Result<Option<(Staged, Build, PathBuf)>> {
+    let mut failure = None;
+    for (build, bytes) in candidates(root, installed) {
+        let token = unique_token();
+        let suffix = env::consts::EXE_SUFFIX;
+        let staged = stage(
+            exe,
+            sibling(exe, &format!(".stage-{token}{suffix}")),
+            &bytes,
+        )
+        .context("staging the newer executable")?;
+        if let Err(error) = check_version(&staged.path, &build) {
+            failure.get_or_insert(error);
+            continue;
+        }
+        let backup = sibling(exe, &format!(".backup-{token}{suffix}"));
+        return Ok(Some((staged, build, backup)));
+    }
+    failure.map_or(Ok(None), Err)
+}
+
+#[cfg(not(windows))]
+fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
+    fs::hard_link(exe, backup).context("backing up the installed executable")?;
+    fs::rename(staged, exe).context("replacing the installed executable")
+}
+
+fn restore(exe: &Path, backup: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        // The current process may still be mapped to the backup. ReplaceFileW
+        // opens the replacement exclusively, so restore through a fresh copy.
+        let token = unique_token();
+        let bytes = executable_bytes(backup).context("reading the previous executable")?;
+        let staged = stage(exe, sibling(exe, &format!(".restore-{token}.exe")), &bytes)?;
+        let rejected = staged._directory.path.join("rejected.exe");
+        let result = replace(exe, &staged.path, &rejected);
+        let _ = fs::remove_file(rejected);
+        result
+    }
+    #[cfg(not(windows))]
+    fs::rename(backup, exe).context("restoring the previous executable")
+}
+
+#[cfg(windows)]
+fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(
+            replaced: *const u16,
+            replacement: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *mut c_void,
+            reserved: *mut c_void,
+        ) -> i32;
+    }
+
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let (target, replacement, prior) = (wide(exe), wide(staged), wide(backup));
+    // All buffers are NUL-terminated and live for the call. The reserved arguments must be null.
+    if unsafe {
+        ReplaceFileW(
+            target.as_ptr(),
+            replacement.as_ptr(),
+            prior.as_ptr(),
+            0,
+            null_mut(),
+            null_mut(),
+        )
+    } != 0
+    {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 can leave the original under its backup name.
+    if error.raw_os_error() == Some(1177) {
+        fs::rename(backup, exe).with_context(|| {
+            format!(
+                "replacement failed ({error}); restore from {}",
+                backup.display()
+            )
+        })?;
+    }
+    Err(error).context("replacing the installed executable")
+}
+
+pub(crate) fn start(
+    running: &Path,
+    cwd: &Path,
+    home: Option<&Path>,
+    details: bool,
+    requested: Option<&Path>,
+    forget: bool,
+) -> Result<Option<String>> {
+    let Some(exe) = installation(running) else {
+        ensure!(
+            requested.is_none() && !forget,
+            "configure updates using the first native sb on PATH"
+        );
+        return Ok(None);
+    };
+    if requested.is_none() && !forget && consent::get(&exe)?.is_none() {
+        return Ok(None);
+    }
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(sibling(&exe, ".sb-update-lock"))
+        .context("opening the installation lock")?;
+    lock.lock().context("locking the installation")?;
+    if forget {
+        consent::forget(&exe)?;
+        return Ok(Some(format!(
+            "Disabled automatic updates for {}.\n",
+            running.display()
+        )));
+    }
+    let root = if let Some(requested) = requested {
+        let root = cwd
+            .join(requested)
+            .canonicalize()
+            .context("resolving the update checkout")?;
+        ensure!(
+            root.join("cli/Cargo.toml").is_file(),
+            "no cli/Cargo.toml under {}",
+            root.display()
+        );
+        consent::set(&exe, &root)?;
+        root
+    } else if let Some(root) = consent::get(&exe)? {
+        root
+    } else {
+        return Ok(None);
+    };
+    let embedded = Build::in_bytes(MARKER.as_bytes()).expect("valid embedded build marker");
+    let installed =
+        file_build(&exe).context("the installed executable has no valid build marker")?;
+    let mut message = String::new();
+    let mut rollback = None;
+    if let Some((staged, build, backup)) = prepare(&exe, &root, &installed)? {
+        replace(&exe, &staged.path, &backup)?;
+        message = format!(
+            "Updated SecondBrain at {} to {}.\nPrevious build: {}\n\n",
+            running.display(),
+            build.label(),
+            backup.display()
+        );
+        rollback = Some((build, backup));
+    } else if installed == embedded {
+        return Ok(requested.map(|_| {
+            format!(
+                "Trusted local builds from {} for {}. Run sb start to check for updates.\n",
+                root.display(),
+                running.display()
+            )
+        }));
+    }
+
+    let mut args = Vec::<OsString>::new();
+    if let Some(home) = home {
+        args.extend(["--home".into(), home.as_os_str().to_owned()]);
+    }
+    args.push("start".into());
+    if details {
+        args.push("--details".into());
+    }
+    let child = Command::new(&exe)
+        .args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .spawn();
+    let child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            if let Some((_, backup)) = rollback {
+                restore(&exe, &backup).with_context(|| {
+                    format!("launch failed ({error}); restore from {}", backup.display())
+                })?;
+            }
+            return Err(error).context("starting the updated executable");
+        }
+    };
+    lock.unlock()?;
+    let outcome = child
+        .wait_with_output()
+        .context("waiting for the updated executable")
+        .and_then(|output| {
+            let out = String::from_utf8_lossy(&output.stdout);
+            ensure!(
+                output.status.success(),
+                "updated build exited with {}: {}",
+                output.status,
+                out.trim()
+            );
+            message.push_str(&out);
+            Ok(Some(message))
+        });
+    if let (Err(error), Some((build, backup))) = (&outcome, rollback) {
+        lock.lock()
+            .context("locking the installation for rollback")?;
+        if file_build(&exe).as_ref() == Some(&build) {
+            restore(&exe, &backup).with_context(|| {
+                format!(
+                    "startup failed ({error:#}); restore from {}",
+                    backup.display()
+                )
+            })?;
+        }
+    }
+    outcome
+}

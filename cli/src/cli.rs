@@ -41,6 +41,12 @@ pub enum Cmd {
         /// Show full local diagnostics and executable information
         #[arg(long, conflicts_with = "area")]
         details: bool,
+        /// Trust this local source checkout for automatic updates of this PATH installation
+        #[arg(long, value_name = "CHECKOUT", conflicts_with = "area")]
+        update_from: Option<PathBuf>,
+        /// Remove the trusted update checkout for this PATH installation
+        #[arg(long, conflicts_with_all = ["area", "update_from"])]
+        forget_update_source: bool,
         /// Command area to browse
         #[arg(value_enum)]
         area: Option<start::Area>,
@@ -660,13 +666,33 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
         }) => return start::menu(area, &path),
         dashboard @ (None | Some(Cmd::Start { area: None, .. })) => {
             let home = Home::for_start(cli.home.as_deref())?;
-            let details = matches!(dashboard, Some(Cmd::Start { details: true, .. }));
-            return Ok(start::text(
-                &home,
+            let (details, source, forget) = match dashboard {
+                Some(Cmd::Start {
+                    details,
+                    update_from,
+                    forget_update_source,
+                    ..
+                }) => (details, update_from, forget_update_source),
+                _ => (false, None, false),
+            };
+            let launch = launch_for(&home, custom_home)?;
+            let update = crate::executable::update::start(
+                Path::new(&launch.command),
                 cwd,
-                &launch_for(&home, custom_home)?,
+                cli.home.as_deref(),
                 details,
-            ));
+                source.as_deref(),
+                forget,
+            );
+            return match update {
+                Ok(Some(out)) => Ok(out),
+                Ok(None) => Ok(start::text(&home, cwd, &launch, details)),
+                Err(error) if source.is_none() && !forget => Ok(format!(
+                    "SecondBrain update failed: {error:#}\n\n{}",
+                    start::text(&home, cwd, &launch, details)
+                )),
+                Err(error) => Err(error),
+            };
         }
         Some(cmd) => cmd,
     };

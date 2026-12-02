@@ -165,8 +165,9 @@ sb skill remove <name>
 
 A skill is a Markdown file with front matter (name, description), then the instructions.
 `sb start` checks bundled skill contents on every dashboard run and installs or refreshes
-missing or changed copies. Updates use the running build's bundle. When a newer executable
-is detected, startup reports differences and defers the update to that executable.
+missing or changed copies. Updates use the running build's bundle. Configure a trusted local
+checkout with `sb start --update-from .` to install its newer builds at the existing PATH
+location before startup proceeds. Builds discovered elsewhere are reported for manual review.
 `sb context` lists the available skills; MCP clients use list_skills and get_skill.
 ";
 

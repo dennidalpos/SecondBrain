@@ -6,7 +6,7 @@ The start screen visits all locally recorded checkouts, including when started o
 
 A repository without a GitHub remote is identified as `local/<name>@<hash>`, which follows its folder. If you move or rename the folder, run `sb relink <identity-or-name>` inside it (`sb repos` lists the identities, and `sb doctor` suggests the command): the context, decisions and tasks follow, and the old path is forgotten. The same command rescues a dossier whose GitHub remote no longer exists: after the remote is removed, run `sb relink github.com/owner/name` inside the checkout and the dossier takes its local identity.
 
-Run `sb start --details` to see the running executable and the first native `sb` on `PATH`. It looks for newer build markers on `PATH`, in Cargo's bin directory and in the default build folders of the current or recorded SecondBrain source checkouts. Build markers carry the package version, a source fingerprint and a build time, so copying a file or building the same source in another profile does not make it newer. A higher version takes precedence. Within the same version, a later build from different source takes precedence. A marked newer build pauses repairs. The dashboard also flags MCP configurations that point to an older marked build. Executables without a build marker can still be shown as the first `sb` on `PATH`, with their age unknown. Shell aliases and wrappers can be checked with the shell's own command lookup.
+Run `sb start --details` to see the running executable and the first native `sb` on `PATH`. The dashboard looks for newer build markers on `PATH`, in Cargo's bin directory and in the default build folders of the current or recorded SecondBrain source checkouts. Build markers carry the package version, a source fingerprint and a build time. A higher version takes precedence. Within the same version, a later build from different source takes precedence. A marked newer build that has not been installed pauses managed file repairs. The dashboard also flags MCP configurations that point to an older marked build. Shell aliases and wrappers can be checked with the shell's own command lookup.
 
 ## Install
 
@@ -73,6 +73,8 @@ Add the `export PATH` line to the startup file for your shell, such as `~/.zshrc
 The binaries are unsigned. macOS may require approval in **System Settings → Privacy & Security**. Windows SmartScreen may warn on first run.
 
 ### Update an existing installation
+
+For an installation built from source, run `sb start --update-from .` once from a SecondBrain checkout you control. Consent is stored for the current account and bound to the first native `sb` on `PATH`. After each build, the next `sb start` checks that checkout's `cli/target/release` and `cli/target/debug` folders. If a newer build can run, startup installs it at the same path, keeps the previous executable in a sibling backup and continues with the new build. Only grant this trust to a checkout and build directories you control. Run `sb start --forget-update-source` to revoke consent.
 
 Replace the binary with the new release archive, or run `cargo install --locked --force --path ./cli` from the updated source folder. If Windows reports that `sb.exe` is in use, close the clients running `sb mcp` before replacing it and reopen them afterward.
 

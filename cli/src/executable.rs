@@ -1,5 +1,10 @@
 //! Inspect alternate SecondBrain builds without executing commands found on PATH.
 
+mod consent;
+pub(crate) mod update;
+#[cfg(windows)]
+mod windows_stage;
+
 use regex::bytes::Regex;
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -90,6 +95,10 @@ fn compare_versions(left: &str, right: &str) -> Ordering {
 }
 
 fn file_build(path: &Path) -> Option<Build> {
+    Build::in_bytes(&executable_bytes(path)?)
+}
+
+fn executable_bytes(path: &Path) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > LIMIT {
@@ -100,7 +109,7 @@ fn file_build(path: &Path) -> Option<Build> {
     if bytes.len() as u64 > LIMIT {
         return None;
     }
-    Build::in_bytes(&bytes)
+    Some(bytes)
 }
 
 fn is_executable(path: &Path) -> bool {

@@ -1,0 +1,240 @@
+//! Per-account consent, keyed by the canonical installation path.
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+const LIMIT: usize = 128 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Consent {
+    executable: PathBuf,
+    checkout: PathBuf,
+}
+
+fn key(exe: &Path) -> String {
+    // This is a stable storage key, not an authenticity check. The record
+    // itself must contain the same canonical executable path.
+    let hash = exe
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+    format!("{hash:016x}")
+}
+
+pub(super) fn get(exe: &Path) -> Result<Option<PathBuf>> {
+    let Some(bytes) = platform::get(&key(exe))? else {
+        return Ok(None);
+    };
+    let consent: Consent =
+        serde_json::from_slice(&bytes).context("reading local update consent")?;
+    ensure!(
+        consent.executable == exe && consent.checkout.is_absolute(),
+        "update consent does not match the installation"
+    );
+    Ok(Some(consent.checkout))
+}
+
+pub(super) fn set(exe: &Path, checkout: &Path) -> Result<()> {
+    let bytes = serde_json::to_vec(&Consent {
+        executable: exe.into(),
+        checkout: checkout.into(),
+    })?;
+    ensure!(
+        bytes.len() <= LIMIT,
+        "update consent exceeds its size limit"
+    );
+    platform::set(&key(exe), &bytes)
+}
+
+pub(super) fn forget(exe: &Path) -> Result<()> {
+    platform::forget(&key(exe))
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    use std::fs::{self, DirBuilder, File, Metadata};
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    fn owner(metadata: &Metadata) -> bool {
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        // geteuid takes no arguments and returns the effective user ID.
+        metadata.uid() == unsafe { geteuid() }
+    }
+
+    fn location(key: &str, create: bool) -> Result<Option<PathBuf>> {
+        let home =
+            std::env::home_dir().context("cannot find the user profile for update consent")?;
+        ensure!(
+            home.is_absolute(),
+            "the update consent profile must be absolute"
+        );
+        let home = home.canonicalize()?;
+        let profile = home.metadata()?;
+        ensure!(
+            profile.is_dir() && owner(&profile) && profile.mode() & 0o022 == 0,
+            "update consent requires an owner-controlled user profile"
+        );
+        let dir = home.join(".secondbrain-updates");
+        if create {
+            match DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        match dir.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_dir() && owner(&meta) && meta.mode() & 0o077 == 0,
+                "update consent requires a private profile directory"
+            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(Some(dir.join(format!("{key}.json"))))
+    }
+
+    pub(super) fn get(key: &str) -> Result<Option<Vec<u8>>> {
+        let Some(path) = location(key, false)? else {
+            return Ok(None);
+        };
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && owner(&meta) && meta.mode() & 0o022 == 0,
+            "update consent is not controlled by the current user"
+        );
+        let mut bytes = Vec::new();
+        file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= LIMIT,
+            "update consent exceeds its size limit"
+        );
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn set(key: &str, bytes: &[u8]) -> Result<()> {
+        let path = location(key, true)?.context("missing update consent directory")?;
+        crate::store::write_atomic_bytes(&path, bytes)
+    }
+
+    pub(super) fn forget(key: &str) -> Result<()> {
+        if let Some(path) = location(key, false)? {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+
+    const CURRENT_USER: isize = -2_147_483_647; // HKEY_CURRENT_USER
+    const BINARY: u32 = 3; // REG_BINARY
+    const BINARY_ONLY: u32 = 8; // RRF_RT_REG_BINARY
+    const NOT_FOUND: i32 = 2; // ERROR_FILE_NOT_FOUND
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            key: isize,
+            subkey: *const u16,
+            name: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            size: *mut u32,
+        ) -> i32;
+        fn RegSetKeyValueW(
+            key: isize,
+            subkey: *const u16,
+            name: *const u16,
+            kind: u32,
+            data: *const c_void,
+            size: u32,
+        ) -> i32;
+        fn RegDeleteKeyValueW(key: isize, subkey: *const u16, name: *const u16) -> i32;
+    }
+
+    fn names(key: &str) -> (Vec<u16>, Vec<u16>) {
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect();
+        (wide(r"Software\SecondBrain\LocalUpdates"), wide(key))
+    }
+
+    pub(super) fn get(key: &str) -> Result<Option<Vec<u8>>> {
+        let (subkey, name) = names(key);
+        let mut data = vec![0_u8; LIMIT];
+        let mut size = data.len() as u32;
+        // The UTF-16 names and output buffer live for the call, with the
+        // buffer capacity passed in bytes. The unneeded type output is null.
+        let result = unsafe {
+            RegGetValueW(
+                CURRENT_USER,
+                subkey.as_ptr(),
+                name.as_ptr(),
+                BINARY_ONLY,
+                null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        match result {
+            0 => {
+                data.truncate(size as usize);
+                Ok(Some(data))
+            }
+            NOT_FOUND => Ok(None),
+            code => Err(std::io::Error::from_raw_os_error(code))
+                .context("reading current-user update consent"),
+        }
+    }
+
+    pub(super) fn set(key: &str, data: &[u8]) -> Result<()> {
+        let (subkey, name) = names(key);
+        // The UTF-16 names and byte slice are valid for the duration of the call.
+        let result = unsafe {
+            RegSetKeyValueW(
+                CURRENT_USER,
+                subkey.as_ptr(),
+                name.as_ptr(),
+                BINARY,
+                data.as_ptr().cast(),
+                data.len() as u32,
+            )
+        };
+        match result {
+            0 => Ok(()),
+            code => Err(std::io::Error::from_raw_os_error(code))
+                .context("saving current-user update consent"),
+        }
+    }
+
+    pub(super) fn forget(key: &str) -> Result<()> {
+        let (subkey, name) = names(key);
+        // Both UTF-16 names are NUL-terminated and live for the call.
+        let result = unsafe { RegDeleteKeyValueW(CURRENT_USER, subkey.as_ptr(), name.as_ptr()) };
+        match result {
+            0 | NOT_FOUND => Ok(()),
+            code => Err(std::io::Error::from_raw_os_error(code))
+                .context("removing current-user update consent"),
+        }
+    }
+}
