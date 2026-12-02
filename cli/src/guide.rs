@@ -63,8 +63,10 @@ material), archive (inactive; still searchable, ranked lower).
    the tags, the task it belongs to. Offer two or three options and a recommendation.
 4. Store it: `sb kb add \"Title\" --original FILE --para resource --tag a,b --summary \"...\"` (text on
    standard input or --text-file), or the MCP tool add_source with title, text, kind, origin,
-   original_path, para, tags, summary and task_id. The original is copied once to a folder only
-   the user reads; after that sb never opens it.
+   original_path, para, tags, summary and task_id. sb copies the original once to
+   `originals/<dossier folder>/` in the SecondBrain data directory. To use a different base
+   directory, set `SB_ORIGINALS` to a folder outside any Git repository. sb keeps the same
+   per-repository layout there. After copying the file, sb never opens it again.
 5. If the text looks like secrets or personal data, add_source refuses and lists the kinds. Ask the
    user; only then repeat with allow_sensitive.
 6. The same origin stored again becomes a new revision; the same text twice is refused.
