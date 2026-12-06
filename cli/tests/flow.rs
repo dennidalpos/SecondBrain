@@ -1570,7 +1570,15 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     let mut broken = good.clone();
     broken[..32].fill(0);
     fs::write(&candidate, &broken).unwrap();
-    assert!(start(&[]).contains("SecondBrain update failed"));
+    // The candidate was removed above, so the new file must be made executable again: sb only
+    // considers an executable build.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let screen = start(&[]);
+    assert!(screen.contains("SecondBrain update failed"), "{screen}");
     assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
 
     fs::write(&candidate, good).unwrap();
