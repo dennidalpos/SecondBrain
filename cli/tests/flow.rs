@@ -1524,25 +1524,31 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         assert!(output.status.success(), "{:?}", output);
         String::from_utf8(output.stdout).unwrap()
     };
-    let source = root.join("candidate.rs");
-    let fixture = r#"
+    // A fake build: its marker, and the file in the working folder that makes its dashboard fail.
+    let fixture = |stamp: &str, source_id: &str, fail: &str| {
+        r#"
         fn main() {
-            std::hint::black_box("SB_BUILD_V1|77.0.0|99999999999999999999|feedfeedfeedfeed|END_SB_BUILD");
+            std::hint::black_box("SB_BUILD_V1|77.0.0|STAMP|SOURCE|END_SB_BUILD");
             let args: Vec<_> = std::env::args_os().skip(1).collect();
             if args == ["--version"] {
                 println!("sb 77.0.0");
             } else {
-                if std::path::Path::new("fail-start").exists() {
+                if std::path::Path::new("FAIL").exists() {
                     std::process::exit(9);
                 }
                 println!("dashboard from {}", std::env::current_exe().unwrap().display());
                 println!("arguments: {:?}", args);
             }
         }
-    "#;
+    "#
+        .replace("STAMP", stamp)
+        .replace("SOURCE", source_id)
+        .replace("FAIL", fail)
+    };
     let candidate = target.join(&name);
-    fs::write(&source, fixture).unwrap();
-    let compile = |exe: &Path| {
+    let compile = |exe: &Path, code: &str| {
+        let source = root.join("candidate.rs");
+        fs::write(&source, code).unwrap();
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let output = Command::new(rustc)
             .arg(&source)
@@ -1552,7 +1558,10 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
             .unwrap();
         assert!(output.status.success(), "{:?}", output);
     };
-    compile(&candidate);
+    compile(
+        &candidate,
+        &fixture("99999999999999999999", "feedfeedfeedfeed", "fail-start"),
+    );
     let good = fs::read(&candidate).unwrap();
     fs::write(
         bin.join(format!("{name}.sb-update-source")),
@@ -1587,10 +1596,28 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     let screen = start(&[]);
     assert!(screen.contains("updated build exited"), "{screen}");
     assert!(
+        screen.contains("was rolled back and will not be tried again"),
+        "{screen}"
+    );
+    assert!(
         fs::read(&installed).unwrap() == fs::read(original).unwrap(),
         "{screen}"
     );
     fs::remove_file(fail_start).unwrap();
+    // The build that failed to start is not launched again, even once it could start.
+    let screen = start(&[]);
+    assert!(
+        !screen.contains("Updated SecondBrain") && !screen.contains("dashboard from"),
+        "{screen}"
+    );
+    assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
+    // Trusting the checkout again gives rejected builds another chance.
+    let screen = start(&["--update-from", "."]);
+    assert!(
+        screen.contains("Updated SecondBrain") && screen.contains("dashboard from"),
+        "{screen}"
+    );
+    fs::copy(original, &installed).unwrap();
 
     #[cfg(windows)]
     {
@@ -1654,6 +1681,35 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         next.contains("dashboard from") && !next.contains("Updated SecondBrain"),
         "{next}"
     );
+
+    // Two newer builds: the newest passes its version check but its dashboard fails. It is
+    // rolled back and the other build is installed in the same start.
+    fs::copy(original, &installed).unwrap();
+    compile(
+        &release_exe,
+        &fixture("100000000000000000000", "beefbeefbeefbeef", "fail-release"),
+    );
+    let fail_release = root.join("fail-release");
+    fs::write(&fail_release, "").unwrap();
+    let screen = start(&[]);
+    assert!(
+        screen.contains("Skipped SecondBrain 77.0.0 (source beefbeefbeefbeef)"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Updated SecondBrain") && screen.contains("(source feedfeedfeedfeed)"),
+        "{screen}"
+    );
+    assert!(screen.contains("dashboard from"), "{screen}");
+    assert!(fs::read(&installed).unwrap() == fs::read(&candidate).unwrap());
+    // The failed build stays skipped although it is newer than the installed one.
+    fs::remove_file(fail_release).unwrap();
+    let next = start(&[]);
+    assert!(
+        next.contains("dashboard from") && !next.contains("Updated SecondBrain"),
+        "{next}"
+    );
+    assert!(fs::read(&installed).unwrap() == fs::read(&candidate).unwrap());
     fs::copy(original, &installed).unwrap();
     assert!(start(&["--forget-update-source"]).contains("Disabled automatic updates"));
     assert!(!start(&[]).contains("dashboard from"));

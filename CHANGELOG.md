@@ -24,6 +24,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - Update consent on Unix is written with mode 0600, so it works under umask 002.
 - `sb mcp` answers malformed or oversized lines with a JSON-RPC error and keeps serving.
 - The build identity covers the bundled skills, so a skills-only rebuild is picked up by the updater.
+- A build whose dashboard fails after an update is rolled back and remembered, so later starts do not launch it again; the next eligible build is tried in the same start. `sb start --update-from` clears the list.
+- The updater reads executables up to 256 MiB, so a Linux debug build with its debug information is still recognized.
 
 ### Changed
 - `sb start` and `sb doctor --fix` report a missing CLAUDE.md or GEMINI.md instead of recreating it, and keep a checkout whose drive or share is not available.

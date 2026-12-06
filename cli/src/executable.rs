@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const MARKER: &str = env!("SB_BUILD_MARKER");
-const LIMIT: u64 = 64 * 1024 * 1024;
+/// Largest executable read to find its build marker. A Linux debug build keeps its debug
+/// information inside the file and passed 64 MiB, so leave room for it.
+const LIMIT: u64 = 256 * 1024 * 1024;
 static SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"SB_BUILD_V1\|([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?\|([0-9]{1,39})\|([a-f0-9]{16})\|END_SB_BUILD")
         .expect("valid build marker pattern")
@@ -50,6 +52,11 @@ impl Build {
     fn newer_than(&self, other: &Self) -> bool {
         (self.version != other.version || self.source != other.source)
             && self.compare(other).is_gt()
+    }
+
+    /// Version, build time and source together name one artifact.
+    fn id(&self) -> String {
+        format!("{}|{}|{}", self.version, self.stamp, self.source)
     }
 
     fn label(&self) -> String {
