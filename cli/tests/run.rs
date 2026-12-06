@@ -156,6 +156,8 @@ fn opts(agent_cmd: Option<String>) -> RunOptions {
         rounds: None,
         allow_cmd: Vec::new(),
         isolated_accept: false,
+        sandbox: false,
+        sandbox_allow_domain: Vec::new(),
         dry_run: false,
     }
 }

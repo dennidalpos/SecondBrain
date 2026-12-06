@@ -222,6 +222,12 @@ pub enum Cmd {
         /// Run each acceptance check in a temporary Git worktree that holds exactly the candidate tree, so edits made in the checkout while it runs cannot affect the result. Ignored files (dependencies, build output, .env) are not there, so the check starts from a clean tree
         #[arg(long)]
         isolated_accept: bool,
+        /// Run the agent inside its own OS sandbox (Claude Code: Seatbelt on macOS, bubblewrap on Linux and WSL2, never on native Windows; Codex: its workspace-write sandbox with network access off; Gemini CLI: sandbox-exec, Docker or Podman). The run stops if the agent has no sandbox here. The acceptance command and sb's own Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network transports
+        #[arg(long)]
+        sandbox: bool,
+        /// Domain the Claude Code sandbox may reach, such as crates.io (repeatable; requires --sandbox). Without it the sandbox has no network
+        #[arg(long = "sandbox-allow-domain", requires = "sandbox")]
+        sandbox_allow_domain: Vec<String>,
         /// List the tasks that would run and the programs each may run, then stop
         #[arg(long)]
         dry_run: bool,
@@ -1168,6 +1174,8 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             rounds,
             allow_cmd,
             isolated_accept,
+            sandbox,
+            sandbox_allow_domain,
             dry_run,
         } => {
             let opts = run::RunOptions {
@@ -1182,6 +1190,8 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 rounds,
                 allow_cmd,
                 isolated_accept,
+                sandbox,
+                sandbox_allow_domain,
                 dry_run,
             };
             run::run(&home, cwd, opts, &mut |line| println!("{line}"))

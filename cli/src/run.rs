@@ -15,6 +15,10 @@
 //! Git runs what `.git/config` configures. The list does not apply to the acceptance command,
 //! which `sb` itself runs through the system shell, nor to Git hooks or anything else the
 //! repository configures.
+//!
+//! `--sandbox` adds real isolation where the agent offers it: the agent and everything it starts
+//! run in its OS sandbox, and the steps sb runs itself (acceptance, Git) get no credentials and
+//! no network Git transports.
 
 mod cycle;
 mod process;
@@ -58,6 +62,10 @@ pub struct RunOptions {
     pub allow_cmd: Vec<String>,
     /// Run acceptance checks in a temporary worktree holding exactly the candidate tree.
     pub isolated_accept: bool,
+    /// Run the agent in its OS sandbox and sb's own steps without credentials (`--sandbox`).
+    pub sandbox: bool,
+    /// Domains the Claude Code sandbox may reach (`--sandbox-allow-domain`).
+    pub sandbox_allow_domain: Vec<String>,
     pub dry_run: bool,
 }
 
@@ -318,6 +326,152 @@ pub fn known_agent(name: &str) -> Result<Agent> {
     })
 }
 
+/// Starts a known agent inside its own OS sandbox. Refuses an agent that has none on this
+/// platform (Claude Code on native Windows) and a custom command, whose isolation sb cannot
+/// tell. Sources checked 2026-12-06: https://code.claude.com/docs/en/sandboxing,
+/// https://learn.chatgpt.com/codex/sandboxing, https://geminicli.com/docs/cli/sandbox/
+pub fn with_sandbox(mut agent: Agent, domains: &[String], custom: bool) -> Result<Agent> {
+    if custom {
+        bail!(
+            "--sandbox works with --agent claude, codex or gemini; a custom --agent-cmd provides its own isolation"
+        );
+    }
+    match agent.name.as_str() {
+        "claude" => {
+            if cfg!(windows) {
+                bail!(
+                    "Claude Code has no sandbox on native Windows; run sb inside WSL2, use --agent codex or gemini, or leave out --sandbox"
+                );
+            }
+            let settings = serde_json::json!({
+                "sandbox": {
+                    "enabled": true,
+                    "failIfUnavailable": true,
+                    "allowUnsandboxedCommands": false,
+                    "network": { "allowedDomains": domains },
+                }
+            });
+            agent.args.push("--settings".into());
+            agent.args.push(settings.to_string());
+        }
+        "codex" => {
+            let at = agent
+                .args
+                .iter()
+                .position(|a| a == "exec")
+                .map_or(0, |i| i + 1);
+            agent.args.insert(at, "-c".into());
+            agent.args.insert(
+                at + 1,
+                "sandbox_workspace_write.network_access=false".into(),
+            );
+        }
+        // Gemini CLI picks sandbox-exec on macOS, otherwise Docker or Podman, and stops when
+        // none is available.
+        "gemini" => {
+            if let Some(why) = gemini_sandbox_overridden(|name| std::env::var(name).ok()) {
+                bail!(
+                    "--sandbox: {why}, so Gemini CLI would run without its sandbox; unset it or leave out --sandbox"
+                );
+            }
+            agent.args.insert(0, "--sandbox".into());
+        }
+        other => bail!("--sandbox does not know how to isolate {other}"),
+    }
+    Ok(agent)
+}
+
+thread_local! {
+    static SANDBOXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive (`--sandbox`), agents on this thread are checked before each start, and the
+/// acceptance command and sb's own Git steps run without credentials.
+struct SandboxScope;
+
+impl SandboxScope {
+    fn enter(on: bool) -> Self {
+        SANDBOXED.set(on);
+        SandboxScope
+    }
+}
+
+impl Drop for SandboxScope {
+    fn drop(&mut self) {
+        SANDBOXED.set(false);
+    }
+}
+
+/// Why Gemini CLI would ignore `--sandbox`: its environment wins over the flag, so a false
+/// `GEMINI_SANDBOX` or a set `SANDBOX` (which claims it already runs inside one) turns it off.
+fn gemini_sandbox_overridden(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if var("SANDBOX").is_some_and(|v| !v.is_empty()) {
+        return Some("SANDBOX is set".into());
+    }
+    match var("GEMINI_SANDBOX").map(|v| v.trim().to_lowercase()) {
+        Some(v) if matches!(v.as_str(), "0" | "false") => Some(format!("GEMINI_SANDBOX={v}")),
+        _ => None,
+    }
+}
+
+/// Why the Claude Code sandbox would not cover every command: project settings in the checkout
+/// (which an agent can edit) may list `sandbox.excludedCommands`, which run outside it. A file
+/// that cannot be read as JSON is refused as well.
+fn claude_sandbox_exclusions(root: &Path) -> Option<String> {
+    for name in ["settings.json", "settings.local.json"] {
+        let path = root.join(".claude").join(name);
+        let text = match crate::store::read_optional(&path) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(error) => return Some(format!("{error:#}")),
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Some(format!("{} is not valid JSON", path.display()));
+        };
+        if value["sandbox"]["excludedCommands"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+        {
+            return Some(format!("{} lists sandbox.excludedCommands", path.display()));
+        }
+    }
+    None
+}
+
+/// Variables that hand out credentials or reach an agent holding them.
+const CREDENTIAL_VARS: &[&str] = &[
+    "SSH_AUTH_SOCK",
+    "SSH_ASKPASS",
+    "GIT_ASKPASS",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
+
+/// Under `--sandbox`: removes credential variables, empties the credential helper list, stops
+/// prompts and limits Git to local (`file`) transports, so neither a hook nor the acceptance
+/// command can push or fetch with the owner's identity.
+fn without_credentials(command: &mut Command) {
+    if !SANDBOXED.get() {
+        return;
+    }
+    for name in CREDENTIAL_VARS {
+        command.env_remove(name);
+    }
+    let count = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|n| n.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_CONFIG_COUNT", (count + 1).to_string())
+        .env(format!("GIT_CONFIG_KEY_{count}"), "credential.helper")
+        .env(format!("GIT_CONFIG_VALUE_{count}"), "");
+}
+
 /// A custom agent: `program arg ...`, double quotes group words.
 pub fn custom_agent(command: &str) -> Result<Agent> {
     let words = split_command(command);
@@ -429,6 +583,7 @@ pub fn runnable(d: &Dossier, only: Option<u32>, limit: Option<usize>) -> Result<
 fn check_accept(root: &Path, command: &str, timeout: Duration) -> Result<(bool, String, String)> {
     let mut cmd = shell_command(command);
     cmd.current_dir(root);
+    without_credentials(&mut cmd);
     let capture = process::capture(cmd, None, timeout)
         .with_context(|| format!("running the acceptance command `{command}`"))?;
     let text = format!(
@@ -504,6 +659,7 @@ fn git_timed_capture_env(
     for (name, value) in env {
         command.env(name, value);
     }
+    without_credentials(&mut command);
     let capture = process::capture(command, None, timeout)
         .with_context(|| format!("running git {}", args.join(" ")))?;
     match capture.status {
@@ -1115,6 +1271,15 @@ struct Execution {
 }
 
 fn execute(agent: &Agent, root: &Path, input: &str, timeout: Duration) -> Result<Execution> {
+    // Checked before every start: an earlier round may have changed the project settings.
+    if SANDBOXED.get()
+        && agent.name == "claude"
+        && let Some(why) = claude_sandbox_exclusions(root)
+    {
+        bail!(
+            "--sandbox: {why}, so some commands would run outside the Claude Code sandbox; remove them or run without --sandbox"
+        );
+    }
     let mut command = Command::new(&agent.program);
     command.args(&agent.args).current_dir(root);
     let capture = process::capture(command, Some(input), timeout)
@@ -1219,6 +1384,13 @@ pub fn run(
             }
         ));
     }
+    if opts.sandbox {
+        agent = with_sandbox(agent, &opts.sandbox_allow_domain, custom)?;
+        progress(
+            "Sandbox: the agent runs in its OS sandbox; acceptance and Git steps run without credentials",
+        );
+    }
+    let _credentials = SandboxScope::enter(opts.sandbox);
     let reviewer = (rounds > 0).then(|| cycle::reviewer(agent.clone(), custom));
     let timeout = Duration::from_secs(opts.timeout_minutes.max(1).saturating_mul(60));
     let hook_timeout = timeout.min(HOOK_TIMEOUT);
@@ -1752,6 +1924,8 @@ mod tests {
             rounds: None,
             allow_cmd: Vec::new(),
             isolated_accept: false,
+            sandbox: false,
+            sandbox_allow_domain: Vec::new(),
             dry_run: false,
         }
     }
@@ -2140,5 +2314,142 @@ python
             "definitely-not-a-program-sb status".into(),
         ]);
         assert_eq!(m, ["definitely-not-a-program-sb"]);
+    }
+
+    fn bare(name: &str, args: &[&str]) -> Agent {
+        Agent {
+            name: name.into(),
+            program: PathBuf::from(name),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            model: None,
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn sandbox_flags_follow_each_agent() {
+        let codex = with_sandbox(bare("codex", &["exec", "-m", "x", "-"]), &[], false).unwrap();
+        assert_eq!(
+            codex.args,
+            [
+                "exec",
+                "-c",
+                "sandbox_workspace_write.network_access=false",
+                "-m",
+                "x",
+                "-"
+            ]
+        );
+        let gemini = with_sandbox(bare("gemini", &["-p", "go"]), &[], false).unwrap();
+        assert_eq!(gemini.args, ["--sandbox", "-p", "go"]);
+        assert!(with_sandbox(bare("tool", &[]), &[], true).is_err());
+        let claude = with_sandbox(bare("claude", &["-p"]), &["crates.io".into()], false);
+        if cfg!(windows) {
+            assert!(claude.unwrap_err().to_string().contains("native Windows"));
+        } else {
+            let args = claude.unwrap().args;
+            assert_eq!(args[1], "--settings");
+            let settings: serde_json::Value = serde_json::from_str(&args[2]).unwrap();
+            assert_eq!(settings["sandbox"]["enabled"], true);
+            assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+            assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+            assert_eq!(
+                settings["sandbox"]["network"]["allowedDomains"],
+                serde_json::json!(["crates.io"])
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_overrides_are_refused() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(gemini_sandbox_overridden(env(&[])).is_none());
+        assert!(gemini_sandbox_overridden(env(&[("GEMINI_SANDBOX", "docker")])).is_none());
+        assert!(gemini_sandbox_overridden(env(&[("GEMINI_SANDBOX", " False ")])).is_some());
+        assert!(gemini_sandbox_overridden(env(&[("GEMINI_SANDBOX", "0")])).is_some());
+        assert!(gemini_sandbox_overridden(env(&[("SANDBOX", "x")])).is_some());
+
+        let root =
+            std::env::temp_dir().join(format!("sb-sandbox-{}", crate::store::unique_token()));
+        let settings = root.join(".claude");
+        std::fs::create_dir_all(&settings).unwrap();
+        assert!(claude_sandbox_exclusions(&root).is_none());
+        std::fs::write(
+            settings.join("settings.json"),
+            r#"{"sandbox":{"excludedCommands":[]}}"#,
+        )
+        .unwrap();
+        assert!(claude_sandbox_exclusions(&root).is_none());
+        std::fs::write(
+            settings.join("settings.local.json"),
+            r#"{"sandbox":{"excludedCommands":["cargo"]}}"#,
+        )
+        .unwrap();
+        assert!(
+            claude_sandbox_exclusions(&root)
+                .unwrap()
+                .contains("excludedCommands")
+        );
+        std::fs::write(settings.join("settings.local.json"), "{").unwrap();
+        assert!(
+            claude_sandbox_exclusions(&root)
+                .unwrap()
+                .contains("not valid JSON")
+        );
+        {
+            let _scope = SandboxScope::enter(true);
+            let agent = bare("claude", &[]);
+            let error = execute(&agent, &root, "", Duration::from_secs(5))
+                .err()
+                .unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("outside the Claude Code sandbox"),
+                "{error}"
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sandboxed_steps_run_without_credentials() {
+        let envs = |command: &Command| -> Vec<(String, Option<String>)> {
+            command
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|v| v.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect()
+        };
+        let mut plain = Command::new("git");
+        without_credentials(&mut plain);
+        assert!(envs(&plain).is_empty(), "nothing changes without --sandbox");
+        {
+            let _scope = SandboxScope::enter(true);
+            let mut command = Command::new("git");
+            without_credentials(&mut command);
+            let set = envs(&command);
+            for name in CREDENTIAL_VARS {
+                assert!(set.contains(&(name.to_string(), None)), "{name} removed");
+            }
+            assert!(set.contains(&("GIT_ALLOW_PROTOCOL".into(), Some("file".into()))));
+            assert!(set.contains(&("GIT_TERMINAL_PROMPT".into(), Some("0".into()))));
+            assert!(set.iter().any(|(k, v)| k.starts_with("GIT_CONFIG_KEY_")
+                && v.as_deref() == Some("credential.helper")));
+        }
+        let mut after = Command::new("git");
+        without_credentials(&mut after);
+        assert!(envs(&after).is_empty(), "the scope ends with the run");
     }
 }

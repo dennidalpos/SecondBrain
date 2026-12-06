@@ -9,6 +9,9 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
     if prefix == "sb context" && focused == Some("if_empty") {
         example.push_str(" --set");
     }
+    if prefix == "sb run" && focused == Some("sandbox_allow_domain") {
+        example.push_str(" --sandbox");
+    }
     for arg in cmd.get_arguments() {
         if arg.is_required_set() || focused == Some(arg.get_id().as_str()) {
             example.push(' ');
@@ -115,6 +118,7 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "status") => "blocked",
         (_, "needs_user") => "true",
         (_, "name") => "review-checklist",
+        (_, "sandbox_allow_domain") => "crates.io",
         _ => "example",
     }
 }
