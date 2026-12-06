@@ -487,8 +487,21 @@ fn git_timed_capture(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, process::Capture)> {
+    git_timed_capture_env(root, &[], args, timeout)
+}
+
+/// [`git_timed_capture`] with extra environment variables, such as `GIT_INDEX_FILE`.
+fn git_timed_capture_env(
+    root: &Path,
+    env: &[(&str, &Path)],
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, process::Capture)> {
     let mut command = crate::git::command();
     command.arg("-C").arg(root).args(args);
+    for (name, value) in env {
+        command.env(name, value);
+    }
     let capture = process::capture(command, None, timeout)
         .with_context(|| format!("running git {}", args.join(" ")))?;
     match capture.status {
@@ -504,7 +517,17 @@ fn git_timed_capture(
 /// Runs git with a deadline, for steps that can start hooks, filters or a signing program,
 /// or wait on a lock.
 fn git_timed(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
-    let (status, capture) = git_timed_capture(root, args, timeout)?;
+    git_timed_env(root, &[], args, timeout)
+}
+
+/// [`git_timed`] with extra environment variables, such as `GIT_INDEX_FILE`.
+fn git_timed_env(
+    root: &Path,
+    env: &[(&str, &Path)],
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String> {
+    let (status, capture) = git_timed_capture_env(root, env, args, timeout)?;
     let stdout = String::from_utf8_lossy(&capture.stdout).trim().to_string();
     if status.success() {
         return Ok(stdout);
@@ -1030,8 +1053,12 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn lock_worktree(root: &Path) -> Result<std::fs::File> {
-    let path = git(root, &["rev-parse", "--git-path", "secondbrain-run.lock"])?;
+fn lock_worktree(root: &Path, timeout: Duration) -> Result<std::fs::File> {
+    let path = git_timed(
+        root,
+        &["rev-parse", "--git-path", "secondbrain-run.lock"],
+        timeout,
+    )?;
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1193,7 +1220,7 @@ pub fn run(
     let reviewer = (rounds > 0).then(|| cycle::reviewer(agent.clone(), custom));
     let timeout = Duration::from_secs(opts.timeout_minutes.max(1).saturating_mul(60));
     let hook_timeout = timeout.min(HOOK_TIMEOUT);
-    let _worktree = lock_worktree(&root_path)?;
+    let _worktree = lock_worktree(&root_path, hook_timeout)?;
     // sb run needs a commit to branch from, to compare against and to return to.
     if head_unborn(&root_path, hook_timeout)? {
         bail!("the current branch has no commits yet; make a first commit before `sb run`");
@@ -1214,7 +1241,8 @@ pub fn run(
         (current.clone(), run_branch_base(&root_path, &current))
     } else {
         let name = format!("{BRANCH_PREFIX}{}", date::stamp());
-        git(&root_path, &["switch", "-q", "-c", &name])?;
+        // `switch` runs the post-checkout hook.
+        git_timed(&root_path, &["switch", "-q", "-c", &name], hook_timeout)?;
         progress(&format!("Created branch {name} from {current}"));
         (name, Some(current.clone()))
     };
@@ -1416,9 +1444,17 @@ pub fn run(
                     if let Err(error) = still_allowed() {
                         // `git commit` moves the branch itself; take the commit back and keep
                         // its changes staged in the worktree.
-                        if let Err(reset) = git(&root_path, &["reset", "-q", "--soft", &before]) {
-                            let made = git(&root_path, &["rev-parse", "--short", "HEAD"])
-                                .unwrap_or_else(|_| "the new commit".into());
+                        if let Err(reset) = git_timed(
+                            &root_path,
+                            &["reset", "-q", "--soft", &before],
+                            hook_timeout,
+                        ) {
+                            let made = git_timed(
+                                &root_path,
+                                &["rev-parse", "--short", "HEAD"],
+                                hook_timeout,
+                            )
+                            .unwrap_or_else(|_| "the new commit".into());
                             return Err(error.context(format!(
                                 "commit {made} is still on {branch} and must be removed by hand (git reset --soft {before}): {reset:#}"
                             )));

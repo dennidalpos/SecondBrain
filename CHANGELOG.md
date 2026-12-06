@@ -19,7 +19,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb import` reports the file's own line numbers, and `--dry-run` treats duplicate instruction files like a real import.
 - `sb task archive` moves nothing when one destination collides.
 - `sb run`: a failed commit blocks the task, records the error and releases the claim; commits and hooks run outside the dossier lock with a deadline; a finished agent or acceptance command is no longer reported as timed out because a background process holds its output; Windows acceptance commands keep their inner quotes; the Commands answer accepts none/n/a and separators, and `sb task prepare` shows the parsed list; a resumed run names where its branch started; `gemini --version` has a timeout.
-- `sb run` gives `git status` and its `rev-parse` checks the same deadline as the hooks, so a stuck clean filter or lock no longer hangs the runner, and it stops at once with a clear message on a branch that has no commits yet.
+- `sb run` gives `git status` and its `rev-parse` checks the same deadline as the hooks, so a stuck clean filter or lock no longer hangs the runner, and it stops at once with a clear message on a branch that has no commits yet. Staging, tree and ref steps of the reviewed commit, the branch switch and the commit rollback have the same deadline, and a review index left locked by a stopped Git is removed.
 - `sb unlink` refuses a symlinked AGENTS.md, and `sb rules sync` skips it instead of replacing the link.
 - Update consent on Unix is written with mode 0600, so it works under umask 002.
 - `sb mcp` answers malformed or oversized lines with a JSON-RPC error and keeps serving.

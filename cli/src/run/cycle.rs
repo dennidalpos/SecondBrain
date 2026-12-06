@@ -1,5 +1,5 @@
 use super::{
-    Agent, Outcome, QUOTA_HINTS, REVIEW_MARKER, check_accept, execute, git, git_timed,
+    Agent, Outcome, QUOTA_HINTS, REVIEW_MARKER, check_accept, execute, git_timed, git_timed_env,
     parse_outcome, tail, verdicts,
 };
 use crate::store::write_atomic;
@@ -48,32 +48,22 @@ pub(super) struct Cycle<'a> {
 
 impl Cycle<'_> {
     fn git_path(&self, name: &str) -> Result<PathBuf> {
-        Ok(PathBuf::from(git(
+        Ok(PathBuf::from(git_timed(
             self.root,
             &["rev-parse", "--path-format=absolute", "--git-path", name],
+            self.hook_timeout,
         )?))
     }
 
+    /// The tree the worktree would commit, built in a temporary index. `add -A` can run a
+    /// clean filter on every changed file, so each step has the hook deadline.
     fn candidate_tree(&self) -> Result<String> {
         let index = self.git_path("index")?;
         let temporary =
             index.with_file_name(format!("sb-review-index-{}", crate::store::unique_token()));
         let result = (|| {
-            let run = |args: &[&str]| -> Result<String> {
-                let out = crate::git::command()
-                    .current_dir(self.root)
-                    .env("GIT_INDEX_FILE", &temporary)
-                    .args(args)
-                    .output()?;
-                if !out.status.success() {
-                    bail!(
-                        "git {}: {}",
-                        args.join(" "),
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    );
-                }
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-            };
+            let env = [("GIT_INDEX_FILE", temporary.as_path())];
+            let run = |args: &[&str]| git_timed_env(self.root, &env, args, self.hook_timeout);
             match fs::copy(&index, &temporary) {
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -84,6 +74,18 @@ impl Cycle<'_> {
             run(&["add", "-A"])?;
             run(&["write-tree"])
         })();
+        // A git stopped at its deadline leaves the lock of this private index behind; on
+        // Windows the stopped process can hold it open for a moment.
+        let mut lock = temporary.clone().into_os_string();
+        lock.push(".lock");
+        let lock = PathBuf::from(lock);
+        let started = std::time::Instant::now();
+        while lock.exists()
+            && fs::remove_file(&lock).is_err()
+            && started.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = fs::remove_file(temporary);
         result
     }
@@ -103,8 +105,8 @@ impl Cycle<'_> {
         if self.candidate_tree()? != tree {
             return Ok(None);
         }
-        git(self.root, &["add", "-A"])?;
-        if git(self.root, &["write-tree"])? != tree {
+        git_timed(self.root, &["add", "-A"], self.hook_timeout)?;
+        if git_timed(self.root, &["write-tree"], self.hook_timeout)? != tree {
             return Ok(None);
         }
         let message = self.git_path(&format!(
@@ -139,7 +141,7 @@ impl Cycle<'_> {
                 &["hook", "run", "--ignore-missing", "commit-msg", "--", path],
                 self.hook_timeout,
             )?;
-            if git(self.root, &["write-tree"])? != tree {
+            if git_timed(self.root, &["write-tree"], self.hook_timeout)? != tree {
                 return Ok(None);
             }
             self.ensure_checkout()?;
@@ -160,9 +162,11 @@ impl Cycle<'_> {
             self.ensure_checkout()?;
             still_allowed()?;
             let branch = format!("refs/heads/{}", self.branch);
-            git(
+            // `update-ref` runs the reference-transaction hook.
+            git_timed(
                 self.root,
                 &["update-ref", "-m", subject, &branch, &commit, self.head],
+                self.hook_timeout,
             )?;
             let _ = git_timed(
                 self.root,
@@ -432,7 +436,93 @@ fn outcome(
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, parse_review};
+    use super::{Cycle, Outcome, parse_review};
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    fn fixture_git(root: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn a_review_commit_stuck_in_a_clean_filter_is_stopped_at_its_deadline() {
+        let root = std::env::temp_dir().join(format!("sb-review-{}", crate::store::unique_token()));
+        std::fs::create_dir_all(&root).unwrap();
+        fixture_git(&root, &["init", "-q"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        fixture_git(&root, &["add", "a.txt"]);
+        fixture_git(&root, &["commit", "-qm", "Initial commit"]);
+        let head = fixture_git(&root, &["rev-parse", "HEAD"]);
+        let branch = fixture_git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let tree = fixture_git(&root, &["rev-parse", "HEAD^{tree}"]);
+
+        // Same size, new content: `add -A` has to read the file through the filter, which hangs.
+        fixture_git(&root, &["config", "filter.hang.clean", "sleep 30"]);
+        std::fs::write(root.join(".git/info/attributes"), "a.txt filter=hang\n").unwrap();
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+
+        let log = root.join(".git/sb-review.log");
+        let mut progress = |_: &str| {};
+        let cycle = Cycle {
+            root: &root,
+            branch: &branch,
+            head: &head,
+            timeout: Duration::from_secs(2),
+            log: &log,
+            progress: &mut progress,
+            transcript: String::new(),
+            reviewed_tree: Some(tree.clone()),
+            hook_timeout: Duration::from_secs(2),
+        };
+        let started = Instant::now();
+        let error = format!(
+            "{:#}",
+            cycle
+                .commit_reviewed(&tree, "Subject", "Body", &|| Ok(()))
+                .unwrap_err()
+        );
+        assert!(
+            error.contains("git add -A did not finish within 2 seconds"),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        // The temporary review index is gone and the branch did not move.
+        let leftovers: Vec<_> = std::fs::read_dir(root.join(".git"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("sb-review-index-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert_eq!(fixture_git(&root, &["rev-parse", "HEAD"]), head);
+        drop(cycle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_review_requires_one_unambiguous_verdict() {
