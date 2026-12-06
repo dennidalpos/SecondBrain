@@ -204,6 +204,39 @@ fn run_blocks_the_task_and_clears_its_claim_when_the_agent_cannot_start() {
 }
 
 #[test]
+fn run_refuses_a_branch_without_commits_before_it_claims_or_branches() {
+    let home_dir = temp("unborn-home");
+    let repo = temp("unborn-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let identity = secondbrain::git::identity(&repo);
+    let (dossier, _) = home.find_or_create(&identity).unwrap();
+    let created = dossier.add_task("Write work", "", None, false).unwrap();
+    support::confirm(&home, &dossier, created.id);
+    let agent = fake_agent(&temp("unborn-agent"));
+
+    let error = run::run(
+        &home,
+        &repo,
+        opts(Some(format!("\"{}\" write done", agent.display()))),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the current branch has no commits yet; make a first commit"),
+        "{error:#}"
+    );
+    let task = dossier.task(created.id).unwrap();
+    assert_eq!(task.status, Status::Todo);
+    assert!(task.claimed_by.is_none());
+    assert_eq!(git(&repo, &["branch", "--list"]), "", "no run branch");
+    assert!(!repo.join("work.txt").exists(), "the agent never ran");
+}
+
+#[test]
 fn run_commits_done_work_on_its_own_branch() {
     let home_dir = temp("home");
     let repo = temp("repo");

@@ -193,6 +193,73 @@ fn an_old_sources_table_is_migrated_and_ids_are_never_reused() {
 }
 
 #[test]
+fn the_sources_migration_checks_foreign_keys_and_keeps_older_orphans() {
+    let (home, repo) = setup("migrate-fk");
+    let db = dossier(&home).join("kb.db");
+    {
+        let conn = Connection::open(&db).unwrap();
+        // Older builds did not always enforce foreign keys, so such a database can hold orphans.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('schema_version', '1');
+             CREATE TABLE sources (
+                 id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, origin TEXT,
+                 original_name TEXT, original_rel TEXT, mime TEXT,
+                 bytes INTEGER NOT NULL DEFAULT 0, text_hash TEXT NOT NULL, para TEXT NOT NULL,
+                 tags TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', task_id INTEGER,
+                 rev INTEGER NOT NULL DEFAULT 1, supersedes INTEGER, added_at TEXT NOT NULL,
+                 added_by TEXT
+             );
+             CREATE TABLE chunks (
+                 id INTEGER PRIMARY KEY,
+                 source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                 ord INTEGER NOT NULL, text TEXT NOT NULL, tokens INTEGER NOT NULL
+             );
+             CREATE INDEX chunks_by_source ON chunks(source_id, ord);
+             CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                 text, title, tags, tokenize = 'unicode61 remove_diacritics 2'
+             );
+             INSERT INTO sources (id, kind, title, text_hash, para, added_at)
+                 VALUES (1, 'note', 'Kept', 'hash1', 'resource', '2026-01-01');
+             INSERT INTO chunks VALUES (1, 1, 0, 'kept text', 2);
+             INSERT INTO chunks VALUES (2, 4, 0, 'orphan from an older version', 4);",
+        )
+        .unwrap();
+    }
+
+    // The chunk of a source that no longer exists was there before: it does not block the
+    // upgrade, and the check finds no new broken reference.
+    let listing = sb(&home, &repo, &["kb", "list"]);
+    assert!(listing.contains("#1 "), "{listing}");
+    let conn = Connection::open(&db).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'sources'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+    let orphans: Vec<(String, i64, String)> = conn
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(orphans, vec![("chunks".into(), 2, "sources".into())]);
+    let seq: i64 = conn
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'sources'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(seq, 4, "the orphan's source id is not given out again");
+}
+
+#[test]
 fn an_existing_original_is_never_overwritten() {
     let (home, repo) = setup("originals");
     let files = temp("originals-files");
@@ -330,7 +397,35 @@ fn a_merged_pack_source_becomes_the_next_revision_with_normalized_tags() {
         "Prices for the first half of the year.",
         &["--origin", "https://example.invalid/prices"],
     );
-    sb(&home, &repo, &["import", "--pack", pack.to_str().unwrap()]);
+    // The local source the pack takes over is named, in the dry run and in the real run.
+    let dry = sb(
+        &home,
+        &repo,
+        &["import", "--dry-run", "--pack", pack.to_str().unwrap()],
+    );
+    assert!(
+        dry.contains("local sources that would be replaced by a pack source with the same origin"),
+        "{dry}"
+    );
+    assert!(
+        dry.contains("  - #1 Price list (https://example.invalid/prices)"),
+        "{dry}"
+    );
+    let imported = sb(&home, &repo, &["import", "--pack", pack.to_str().unwrap()]);
+    assert!(
+        imported.contains("local sources replaced by a pack source with the same origin"),
+        "{imported}"
+    );
+    assert!(
+        imported.contains("  - #1 Price list (https://example.invalid/prices)"),
+        "{imported}"
+    );
+    assert!(sb(&home, &repo, &["kb", "show", "1"]).contains("Price list"));
+    let again = sb(&home, &repo, &["import", "--pack", pack.to_str().unwrap()]);
+    assert!(
+        !again.contains("local sources replaced"),
+        "a source already present replaces nothing: {again}"
+    );
     let listing = sb(&home, &repo, &["kb", "list"]);
     assert_eq!(
         listing.matches("Price list").count(),

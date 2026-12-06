@@ -86,10 +86,49 @@ fn sources_reuse_ids(conn: &Connection) -> Result<bool> {
     Ok(sql.is_some_and(|s| !s.to_ascii_uppercase().contains("AUTOINCREMENT")))
 }
 
+/// One row of `PRAGMA foreign_key_check`: child table, child rowid, parent table.
+type ForeignKeyViolation = (String, Option<i64>, String);
+
+fn foreign_key_violations(conn: &Connection) -> Result<BTreeSet<ForeignKeyViolation>> {
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Fails when `conn` breaks a foreign key that `before` did not already list. Rows that were
+/// orphaned before a schema change are left as they are; the change must not add new ones.
+fn check_no_new_foreign_key_violations(
+    conn: &Connection,
+    before: &BTreeSet<ForeignKeyViolation>,
+) -> Result<()> {
+    let added: Vec<String> = foreign_key_violations(conn)?
+        .difference(before)
+        .map(|(table, rowid, parent)| match rowid {
+            Some(rowid) => format!("{table} row {rowid} -> {parent}"),
+            None => format!("{table} -> {parent}"),
+        })
+        .collect();
+    if !added.is_empty() {
+        let shown = added.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        let more = added.len().saturating_sub(5);
+        bail!(
+            "the change would break {} foreign key reference(s) ({shown}{}); nothing was changed",
+            added.len(),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        );
+    }
+    Ok(())
+}
+
 /// Rebuilds a `sources` table of the first schema with `AUTOINCREMENT`, in one transaction.
 /// Foreign keys are off meanwhile so dropping the old table does not cascade to the chunks; the
 /// chunks and their full-text index keep their ids. The sequence starts after the largest
-/// source id the database still mentions.
+/// source id the database still mentions. As SQLite's table rebuild procedure asks, a
+/// `foreign_key_check` runs before the commit: a reference the rebuild broke rolls it back.
 fn migrate_sources(conn: &mut Connection) -> Result<()> {
     if !sources_reuse_ids(conn)? {
         return Ok(());
@@ -100,6 +139,7 @@ fn migrate_sources(conn: &mut Connection) -> Result<()> {
         if !sources_reuse_ids(&tx)? {
             return Ok(());
         }
+        let orphans_before = foreign_key_violations(&tx)?;
         tx.execute_batch(&format!(
             "DROP TABLE IF EXISTS sources_migrating;
              CREATE TABLE sources_migrating ({SOURCES_COLUMNS});
@@ -127,6 +167,7 @@ fn migrate_sources(conn: &mut Connection) -> Result<()> {
                 )?;
             }
         }
+        check_no_new_foreign_key_violations(&tx, &orphans_before)?;
         tx.commit()?;
         Ok(())
     };
@@ -2117,6 +2158,28 @@ fn import_pack_into(
     } else {
         total_picks - picks.len()
     };
+    // A merged source whose origin is already here becomes the current revision and the local
+    // one drops out of lists and searches. That is intended, but a pack could use it to hide a
+    // local source, so each one is named in the report.
+    let mut hidden_locals: Vec<(i64, String, String)> = Vec::new();
+    if !replace && let Some(c) = view {
+        let mut stmt = c.prepare(
+            "SELECT id, title FROM sources WHERE origin = ?1
+             ORDER BY rev DESC, id DESC LIMIT 1",
+        )?;
+        let mut seen = HashSet::new();
+        for origin in picks.iter().filter_map(|s| s.origin.as_deref()) {
+            if !seen.insert(origin) {
+                continue;
+            }
+            let local: Option<(i64, String)> = stmt
+                .query_row(params![origin], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            if let Some((id, title)) = local {
+                hidden_locals.push((id, one_line(&title), one_line(origin)));
+            }
+        }
+    }
 
     let mut out = String::new();
     out.push_str(&format!(
@@ -2209,6 +2272,19 @@ fn import_pack_into(
             String::new()
         }
     ));
+    if !hidden_locals.is_empty() {
+        out.push_str(&format!(
+            "- local sources {} by a pack source with the same origin; an older revision is no longer listed or searched, `sb kb show <id>` still shows it and `sb kb compact` drops it:\n",
+            if dry_run {
+                "that would be replaced"
+            } else {
+                "replaced"
+            }
+        ));
+        for (id, title, origin) in &hidden_locals {
+            out.push_str(&format!("  - #{id} {title} ({origin})\n"));
+        }
+    }
 
     for note in notes {
         out.push_str(&format!("- {note}\n"));
@@ -2292,6 +2368,37 @@ pub fn export_md(d: &Dossier, dir: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_schema_change_that_breaks_a_reference_is_rolled_back() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE sources (id INTEGER PRIMARY KEY);
+             CREATE TABLE chunks (id INTEGER PRIMARY KEY,
+                                  source_id INTEGER NOT NULL REFERENCES sources(id));
+             INSERT INTO sources VALUES (1), (2);
+             INSERT INTO chunks VALUES (10, 1), (20, 2), (30, 9);",
+        )
+        .unwrap();
+        let before = foreign_key_violations(&conn).unwrap();
+        assert_eq!(before.len(), 1, "chunk 30 was already an orphan");
+        check_no_new_foreign_key_violations(&conn, &before).unwrap();
+
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM sources WHERE id = 2", []).unwrap();
+        let error = check_no_new_foreign_key_violations(&tx, &before)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("1 foreign key"), "{error}");
+        assert!(error.contains("chunks row 20 -> sources"), "{error}");
+        assert!(!error.contains("row 30"), "{error}");
+        drop(tx);
+        let sources: i64 = conn
+            .query_row("SELECT count(*) FROM sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sources, 2, "the failed change was rolled back");
+    }
 
     #[test]
     fn pack_file_failure_restores_written_files_and_rolls_back_sqlite() {

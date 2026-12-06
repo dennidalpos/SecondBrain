@@ -228,7 +228,7 @@ Use `sb prepare` to list tasks with incomplete interviews or open questions. An 
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb import ./sample-project` |
 | ↳ `--pack <FILE>` | Import a repository pack (.sbkb) written by `sb export --format sqlite` | `sb import --pack ./team.sbkb` |
 | ↳ `--repo <REPO>` | With `--pack`: the repository to import into (must match the pack's identity) | `sb import --repo sample-project --pack ./team.sbkb` |
-| ↳ `--merge` | With `--pack`: add what is missing and keep the local text (default) | `sb import --merge --pack ./team.sbkb` |
+| ↳ `--merge` | With `--pack`: add what is missing and keep the local text (default); a pack source whose origin is already here becomes its newest revision, and the report lists each local source it replaces | `sb import --merge --pack ./team.sbkb` |
 | ↳ `--replace` | With `--pack`: make the dossier equal to the pack, after a backup in `<home>/backups` | `sb import --replace --pack ./team.sbkb` |
 | ↳ `--dry-run` | Show what would be imported | `sb import --dry-run` |
 | `sb export` | Write a dossier as Markdown or JSON, or one repository as a pack | `sb export` |
