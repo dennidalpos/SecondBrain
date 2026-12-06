@@ -1503,6 +1503,12 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     let installed = bin.join(&name);
     let original = env!("CARGO_BIN_EXE_sb");
     fs::copy(original, &installed).unwrap();
+    // macOS kills a binary rewritten in place after it ran (the kernel keeps its old code
+    // signature), so the original goes back as a new file.
+    let reinstall = || {
+        fs::remove_file(&installed).unwrap();
+        fs::copy(original, &installed).unwrap();
+    };
     let path = std::env::var_os("PATH").unwrap();
     let path = std::env::join_paths(
         [bin.clone()]
@@ -1521,7 +1527,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
             .args(args)
             .output()
             .unwrap();
-        assert!(output.status.success(), "{:?}", output);
+        assert!(output.status.success(), "sb start {args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
     };
     // A fake build: its marker, and the file in the working folder that makes its dashboard fail.
@@ -1617,7 +1623,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         screen.contains("Updated SecondBrain") && screen.contains("dashboard from"),
         "{screen}"
     );
-    fs::copy(original, &installed).unwrap();
+    reinstall();
 
     #[cfg(windows)]
     {
@@ -1684,7 +1690,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
 
     // Two newer builds: the newest passes its version check but its dashboard fails. It is
     // rolled back and the other build is installed in the same start.
-    fs::copy(original, &installed).unwrap();
+    reinstall();
     compile(
         &release_exe,
         &fixture("100000000000000000000", "beefbeefbeefbeef", "fail-release"),
@@ -1710,7 +1716,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         "{next}"
     );
     assert!(fs::read(&installed).unwrap() == fs::read(&candidate).unwrap());
-    fs::copy(original, &installed).unwrap();
+    reinstall();
     assert!(start(&["--forget-update-source"]).contains("Disabled automatic updates"));
     assert!(!start(&[]).contains("dashboard from"));
 }
