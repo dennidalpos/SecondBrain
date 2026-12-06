@@ -666,7 +666,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             ..
         }) => return start::menu(area, &path),
         dashboard @ (None | Some(Cmd::Start { area: None, .. })) => {
-            let home = Home::for_start(cli.home.as_deref())?;
+            let home = Home::resolve(cli.home.as_deref())?;
             let (details, source, forget) = match dashboard {
                 Some(Cmd::Start {
                     details,

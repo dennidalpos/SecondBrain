@@ -87,7 +87,7 @@ pub fn run(home: &Home, opts: &Options) -> Result<Vec<Finding>> {
         fix: opts.fix,
         out: Vec::new(),
     };
-    if !check_home(home, opts.dirs, &mut cx) {
+    if !check_home(home, &mut cx) {
         return Ok(cx.out);
     }
     dossiers(home, &mut cx)?;
@@ -138,7 +138,7 @@ pub(crate) fn startup_health(
         has_block: false,
         agents: Vec::new(),
     };
-    if check_home(home, dirs, &mut cx) {
+    if check_home(home, &mut cx) {
         startup_checkouts(
             home,
             checkout,
@@ -303,7 +303,7 @@ pub(crate) fn recorded_checkout(dossier: &Dossier, root: &str) -> bool {
         .any(|path| checkout_key(path) == root)
 }
 
-fn check_home(home: &Home, dirs: &Dirs, cx: &mut Ctx) -> bool {
+fn check_home(home: &Home, cx: &mut Ctx) -> bool {
     let scope = "home";
     if !home.is_initialized() || !home.rules_path().exists() {
         let text = if home.is_initialized() {
@@ -313,28 +313,7 @@ fn check_home(home: &Home, dirs: &Dirs, cx: &mut Ctx) -> bool {
         };
         cx.repairable(scope, text, || home.init().map(|_| ()));
     }
-    if !home.is_initialized() {
-        return false;
-    }
-    legacy_folder(home, dirs, cx);
-    true
-}
-
-/// The pre-move folder next to the new one: two copies of the data.
-fn legacy_folder(home: &Home, dirs: &Dirs, cx: &mut Ctx) {
-    let old = dirs.home.join(".secondbrain");
-    if norm(&old.display().to_string()) != norm(&home.root.display().to_string())
-        && old.join("repos").is_dir()
-    {
-        cx.manual(
-            "home",
-            format!(
-                "an older data folder still exists at {}: compare it with {} and merge what is missing by hand",
-                old.display(),
-                home.root.display()
-            ),
-        );
-    }
+    home.is_initialized()
 }
 
 fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {

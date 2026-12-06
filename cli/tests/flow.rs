@@ -2239,7 +2239,8 @@ fn sync_keeps_same_number_same_title_tasks_and_their_original_dependencies() {
 }
 
 #[test]
-fn local_repositories_with_the_same_name_keep_distinct_dossiers_and_legacy_access() {
+fn local_repositories_with_the_same_name_keep_distinct_dossiers() {
+    // A dossier named without the folder fingerprint is still found through its recorded path.
     let home = Home {
         root: temp("local-identities-home"),
     };
@@ -2250,13 +2251,15 @@ fn local_repositories_with_the_same_name_keep_distinct_dossiers_and_legacy_acces
         fs::create_dir(path).unwrap();
         git_in(path, &["init", "-q"]);
     }
-    let mut legacy = home.create("local/same-name").unwrap();
-    legacy.add_path(a.to_str().unwrap());
-    legacy.save_meta().unwrap();
-    legacy.add_task("Legacy task", "", None, false).unwrap();
+    let mut unfingerprinted = home.create("local/same-name").unwrap();
+    unfingerprinted.add_path(a.to_str().unwrap());
+    unfingerprinted.save_meta().unwrap();
+    unfingerprinted
+        .add_task("Legacy task", "", None, false)
+        .unwrap();
     sb(&home.root, &b, &["add", "--no-files"]);
     let b_dossier = home.resolve_repo(None, &b).unwrap();
-    assert_ne!(legacy.dir, b_dossier.dir);
+    assert_ne!(unfingerprinted.dir, b_dossier.dir);
     assert!(b_dossier.tasks().unwrap().is_empty());
     assert_eq!(
         home.resolve_repo(None, &a).unwrap().task(1).unwrap().title,

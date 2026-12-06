@@ -101,14 +101,6 @@ pub(crate) fn local_path_key(path: &Path) -> String {
     }
 }
 
-pub(crate) fn legacy_local_identity(identity: &str) -> Option<&str> {
-    let (legacy, fingerprint) = identity.rsplit_once('@')?;
-    (legacy.starts_with("local/")
-        && fingerprint.len() == 16
-        && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()))
-    .then_some(legacy)
-}
-
 /// Normalizes a remote URL; returns None for local paths and unparseable values.
 pub fn normalize_remote(url: &str) -> Option<String> {
     let url = url.trim();

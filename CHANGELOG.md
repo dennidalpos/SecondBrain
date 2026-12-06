@@ -33,6 +33,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Removed
 - `sb migrate`, the import of the open tasks exported from SecondBrain 4. Tasks already imported keep their `legacy_id`; nothing stored changes.
+- The move of a SecondBrain 5 alpha folder `~/.secondbrain` to the data folder, and the `sb doctor` note about it. Move such a folder by hand or point `SB_HOME` at it.
+- The lookup of a local dossier by its name without the folder fingerprint; such a dossier is still found through its recorded checkout path.
 
 ### Added
 - `sb mcp align` updates the executable in existing Codex, Claude Desktop/Code and Gemini CLI registrations while retaining launch settings and saving a backup.

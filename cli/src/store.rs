@@ -204,29 +204,6 @@ fn data_dir(user: &Path) -> PathBuf {
     }
 }
 
-/// Moves a SecondBrain 5 alpha folder (`~/.secondbrain`) to the data folder and leaves a note behind.
-fn migrate_home(old: &Path, new: &Path) -> Result<()> {
-    if let Some(parent) = new.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::rename(old, new).with_context(|| {
-        format!(
-            "moving {} to {}; move it by hand or set SB_HOME to the old folder",
-            old.display(),
-            new.display()
-        )
-    })?;
-    fs::create_dir_all(old)?;
-    write_atomic(
-        &old.join("MOVED.txt"),
-        &format!(
-            "SecondBrain data now lives in {}. This folder can be deleted.\n",
-            new.display()
-        ),
-    )?;
-    Ok(())
-}
-
 pub struct Home {
     pub root: PathBuf,
 }
@@ -234,15 +211,6 @@ pub struct Home {
 impl Home {
     /// `--home`, then `SB_HOME`, then the user data folder `sb` (see `data_dir`).
     pub fn resolve(explicit: Option<&Path>) -> Result<Home> {
-        Self::resolve_with_migration(explicit, true)
-    }
-
-    /// Find the data folder for the status screen without moving a legacy folder.
-    pub fn for_start(explicit: Option<&Path>) -> Result<Home> {
-        Self::resolve_with_migration(explicit, false)
-    }
-
-    fn resolve_with_migration(explicit: Option<&Path>, migrate: bool) -> Result<Home> {
         if let Some(p) = explicit {
             return Ok(Home {
                 root: p.to_path_buf(),
@@ -253,16 +221,9 @@ impl Home {
                 root: PathBuf::from(p),
             });
         }
-        let user = user_home()?;
-        let root = data_dir(&user);
-        let old = user.join(".secondbrain");
-        if !root.exists() && old.join("repos").is_dir() {
-            if !migrate {
-                return Ok(Home { root: old });
-            }
-            migrate_home(&old, &root)?;
-        }
-        Ok(Home { root })
+        Ok(Home {
+            root: data_dir(&user_home()?),
+        })
     }
 
     pub fn repos_dir(&self) -> PathBuf {
@@ -455,13 +416,6 @@ impl Home {
             }
             return Ok(Some(dossier));
         }
-        if let Some(legacy) = git::legacy_local_identity(identity)
-            && let Some(dossier) = self
-                .find(legacy)?
-                .filter(|dossier| dossier.matches_checkout(identity, root))
-        {
-            return Ok(Some(dossier));
-        }
         self.find_by_path(root)
     }
 
@@ -508,11 +462,14 @@ impl Home {
             .dossiers()?
             .into_iter()
             .filter(|d| {
-                git::legacy_local_identity(&d.meta.identity)
-                    .unwrap_or(&d.meta.identity)
-                    .rsplit('/')
-                    .next()
-                    == Some(s.as_str())
+                // A local identity ends in `@<fingerprint>`; its name is the part before it.
+                let id = d.meta.identity.as_str();
+                let id = if id.starts_with("local/") {
+                    id.rsplit_once('@').map_or(id, |(name, _)| name)
+                } else {
+                    id
+                };
+                id.rsplit('/').next() == Some(s.as_str())
             })
             .collect();
         match hits.len() {
@@ -580,10 +537,6 @@ impl Dossier {
                 && identity.starts_with("local/")
                 && self.has_path(&root.to_string_lossy())
                 && self.same_history(root))
-            || (git::legacy_local_identity(identity) == Some(&self.meta.identity)
-                && self.meta.paths.first().is_some_and(|path| {
-                    git::local_path_key(Path::new(path)) == git::local_path_key(root)
-                }))
     }
     pub fn load(dir: &Path) -> Result<Dossier> {
         let file = dir.join("repo.json");
@@ -1448,24 +1401,8 @@ mod tests {
     }
 
     #[test]
-    fn data_folder_is_named_sb_and_old_home_moves() {
+    fn data_folder_is_named_sb() {
         let user = std::env::temp_dir().join(format!("sb-test-data-{}", std::process::id()));
         assert!(data_dir(&user).ends_with("sb"));
-        let (old, new) = (user.join(".secondbrain"), user.join("data").join("sb"));
-        fs::create_dir_all(old.join("repos")).unwrap();
-        fs::write(
-            old.join("rules.md"),
-            "r
-",
-        )
-        .unwrap();
-        migrate_home(&old, &new).unwrap();
-        assert_eq!(
-            fs::read_to_string(new.join("rules.md")).unwrap(),
-            "r
-"
-        );
-        assert!(old.join("MOVED.txt").is_file() && !old.join("repos").exists());
-        fs::remove_dir_all(&user).unwrap();
     }
 }
