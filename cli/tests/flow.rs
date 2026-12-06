@@ -2252,7 +2252,10 @@ fn local_repositories_with_the_same_name_keep_distinct_dossiers() {
         git_in(path, &["init", "-q"]);
     }
     let mut unfingerprinted = home.create("local/same-name").unwrap();
-    unfingerprinted.add_path(a.to_str().unwrap());
+    // Recorded as `sb add` records it: the root Git reports, which resolves 8.3 names on
+    // Windows and /var -> /private/var on macOS.
+    let recorded = secondbrain::git::repo_root(&a).unwrap();
+    unfingerprinted.add_path(recorded.to_str().unwrap());
     unfingerprinted.save_meta().unwrap();
     unfingerprinted
         .add_task("Legacy task", "", None, false)
