@@ -1967,6 +1967,8 @@ fn plan_pack_tasks(
     changes: &mut Vec<PackFileChange>,
     notes: &mut Vec<String>,
 ) -> Result<HashMap<u32, u32>> {
+    // Checks that the local tasks carry stable keys (`sb doctor --fix` migrates older ones).
+    d.tasks()?;
     let local = d.task_files()?;
     let mut paths: HashMap<_, _> = local
         .iter()
@@ -2051,6 +2053,18 @@ fn plan_pack_tasks(
             }
         }
     }
+    let mut id_keys: HashMap<u32, String> = final_tasks
+        .iter()
+        .chain(pending.iter().map(|(_, task)| task))
+        .filter_map(|task| task.key.clone().map(|key| (task.id, key)))
+        .collect();
+    if !replace {
+        id_keys.extend(
+            d.archived_tasks()?
+                .into_iter()
+                .filter_map(|task| task.key.map(|key| (task.id, key))),
+        );
+    }
     for (path, mut task) in pending {
         let id = task.id;
         let mut blockers = Vec::new();
@@ -2078,6 +2092,17 @@ fn plan_pack_tasks(
                     None => {}
                 }
             }
+        }
+        if task.blocker_keys.is_empty() {
+            task.blocker_keys = blockers
+                .iter()
+                .map(|blocker| {
+                    id_keys
+                        .get(blocker)
+                        .cloned()
+                        .ok_or_else(|| anyhow!("imported task #{id} has a blocker without a key"))
+                })
+                .collect::<Result<_>>()?;
         }
         task.blocked_by = blockers;
         PackFileChange::plan(path, Some(task.to_markdown()), changes)?;
@@ -2242,8 +2267,10 @@ fn import_pack_into(
             let path = d.dir.join(path);
             let mut task = Task::parse(content)
                 .with_context(|| format!("task file {} in the pack", path.display()))?;
+            // A pack from a build before stable task keys: give its tasks the keys that build
+            // derived from their file names, so its own dependencies keep their meaning.
             task.key
-                .get_or_insert_with(|| crate::store::legacy_task_key(&path));
+                .get_or_insert_with(|| crate::legacy::task_key(&path));
             pack_tasks.push((path, task));
         }
     }

@@ -48,7 +48,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `--dry-run` | Show what would be deleted and change nothing | `sb forget sample-project --dry-run` |
 | `sb repos` | List the repositories | `sb repos` |
 | `sb doctor` | Find and repair drifted folders, links and MCP registrations | `sb doctor` |
-| ↳ `--fix` | Repair what can be repaired without a decision. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported | `sb doctor --fix` |
+| ↳ `--fix` | Repair what can be repaired without a decision. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported. Also migrates data written by older builds: old dossier folder names, task files without `task_key`, dependencies kept only by number | `sb doctor --fix` |
 
 Run `sb init` once per machine. After linking a checkout, use `sb guide onboarding` to inspect it and save initial context. `sb doctor` exits with code 2 when findings remain.
 

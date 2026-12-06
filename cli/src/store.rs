@@ -36,20 +36,6 @@ pub(crate) fn unique_token() -> String {
     format!("{high:016x}{low:016x}")
 }
 
-pub(crate) fn legacy_task_key(path: &Path) -> String {
-    use std::fmt::Write as _;
-    let mut key = String::from("legacy-");
-    for byte in path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .bytes()
-    {
-        write!(key, "{byte:02x}").expect("writing to a String");
-    }
-    key
-}
-
 pub(crate) fn read_optional(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -141,20 +127,7 @@ fn sync_parent(path: &Path) {
 
 pub const PATHS_FILE: &str = "paths.json";
 
-/// The original directory format is retained for reading existing dossiers.
-pub fn legacy_slug(identity: &str) -> String {
-    let mut s = String::new();
-    for c in identity.chars() {
-        match c {
-            '/' => s.push_str("--"),
-            c if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') => s.push(c),
-            _ => s.push('_'),
-        }
-    }
-    s
-}
-
-/// A reversible directory name with a prefix unavailable in the legacy format.
+/// A reversible directory name with a prefix the original folder names never had.
 pub fn slug(identity: &str) -> String {
     use std::fmt::Write as _;
 
@@ -370,10 +343,14 @@ impl Home {
             }
             return Ok(Some(dossier));
         }
-        let legacy = self.repos_dir().join(legacy_slug(identity));
-        if legacy.join("repo.json").is_file() {
-            let dossier = Dossier::load(&legacy)?;
-            return Ok((dossier.meta.identity == identity).then_some(dossier));
+        // A dossier still in its original folder is never read or duplicated: the migration
+        // renames it first.
+        let old = self.repos_dir().join(crate::legacy::folder_name(identity));
+        if old.join("repo.json").is_file() && Dossier::load(&old)?.meta.identity == identity {
+            bail!(
+                "the dossier of {identity} is in a folder with an old name ({}); run `sb doctor --fix` to migrate it",
+                old.display()
+            );
         }
         Ok(None)
     }
@@ -702,26 +679,22 @@ impl Dossier {
 
     /// Done tasks moved out by `sb task archive`, sorted by id.
     pub fn archived_tasks(&self) -> Result<Vec<Task>> {
-        let mut out = Vec::new();
-        let dir = self.archive_dir();
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(out),
-            Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
-        };
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let text = fs::read_to_string(&path)?;
-            let mut task =
-                Task::parse(&text).with_context(|| format!("task file {}", path.display()))?;
-            task.key.get_or_insert_with(|| legacy_task_key(&path));
-            out.push(task);
-        }
-        out.sort_by_key(|t| t.id);
-        Ok(out)
+        Ok(self
+            .archived_task_files()?
+            .into_iter()
+            .map(|(_, task)| task)
+            .collect())
+    }
+
+    /// Archived tasks with their files, sorted by id.
+    pub fn archived_task_files(&self) -> Result<Vec<(PathBuf, Task)>> {
+        task_files_in(&self.archive_dir())
+    }
+
+    /// Every task with its file, sorted by id. A task written before stable task keys has no
+    /// `key` here; `sb doctor --fix` gives it one.
+    pub fn task_files(&self) -> Result<Vec<(PathBuf, Task)>> {
+        task_files_in(&self.tasks_dir())
     }
 
     /// Moves done tasks and decisions last touched more than `days` days ago into
@@ -847,30 +820,6 @@ impl Dossier {
         Ok(old.len())
     }
 
-    /// Every task with its file, sorted by id.
-    pub fn task_files(&self) -> Result<Vec<(PathBuf, Task)>> {
-        let mut out = Vec::new();
-        let dir = self.tasks_dir();
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(out),
-            Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
-        };
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let text = fs::read_to_string(&path)?;
-            let mut task =
-                Task::parse(&text).with_context(|| format!("task file {}", path.display()))?;
-            task.key.get_or_insert_with(|| legacy_task_key(&path));
-            out.push((path, task));
-        }
-        out.sort_by_key(|(_, t)| t.id);
-        Ok(out)
-    }
-
     pub fn tasks(&self) -> Result<Vec<Task>> {
         let mut tasks: Vec<_> = self
             .task_files()?
@@ -879,6 +828,18 @@ impl Dossier {
             .collect();
         let mut ids = std::collections::HashSet::new();
         for task in &tasks {
+            if task.key.is_none() {
+                bail!(
+                    "task #{} was written before stable task keys; run `sb doctor --fix` to migrate it",
+                    task.id
+                );
+            }
+            if task.blocker_keys.is_empty() && !task.blocked_by.is_empty() {
+                bail!(
+                    "task #{} records a dependency only by number; run `sb doctor --fix` to record its task key",
+                    task.id
+                );
+            }
             if !ids.insert(task.id) {
                 bail!(
                     "task #{} is ambiguous; review `sb doctor` before using its number",
@@ -944,8 +905,8 @@ impl Dossier {
         Ok(path)
     }
 
-    /// Reassigns duplicate display numbers without moving files or guessing which task an
-    /// ambiguous legacy dependency referred to. Returns (old, new, title).
+    /// Reassigns duplicate display numbers without moving files or guessing which task a
+    /// dependency recorded only by number referred to. Returns (old, new, title).
     pub fn renumber_duplicates(&self) -> Result<Vec<(u32, u32, String)>> {
         self.with_lock(|| {
             let mut files = self.task_files()?;
@@ -965,7 +926,7 @@ impl Dossier {
             if duplicates.is_empty() { return Ok(Vec::new()); }
             for (_, task) in &files {
                 if task.blocker_keys.is_empty() && task.blocked_by.iter().any(|id| duplicates.contains(id)) {
-                    bail!("task #{} has an ambiguous legacy blocker; resolve the dependency in its task file before renumbering", task.id);
+                    bail!("task #{} has an ambiguous blocker; resolve the dependency in its task file before renumbering", task.id);
                 }
             }
             seen.clear();
@@ -997,6 +958,83 @@ impl Dossier {
                 if changed.contains(&path) { write_atomic(&path, &task.to_markdown())?; }
             }
             Ok(moved)
+        })
+    }
+
+    /// Writes a `task_key` into every task file (live or archived) that has none, derived from
+    /// its file name exactly as older builds derived it in memory, so recorded dependencies keep
+    /// their meaning. Returns how many files changed; a second run changes nothing.
+    pub fn migrate_task_keys(&self) -> Result<usize> {
+        self.with_lock(|| {
+            let mut files = self.task_files()?;
+            files.extend(self.archived_task_files()?);
+            let mut keys = std::collections::HashSet::new();
+            let mut missing = Vec::new();
+            for (path, task) in files {
+                match &task.key {
+                    Some(key) => {
+                        keys.insert(key.clone());
+                    }
+                    None => missing.push((path, task)),
+                }
+            }
+            for (path, task) in &mut missing {
+                let key = crate::legacy::task_key(path);
+                if !keys.insert(key.clone()) {
+                    bail!(
+                        "task #{} in {} would share its key with another task; resolve the duplicate file first",
+                        task.id,
+                        path.display()
+                    );
+                }
+                task.key = Some(key);
+            }
+            for (path, task) in &missing {
+                write_atomic(path, &task.to_markdown())?;
+            }
+            Ok(missing.len())
+        })
+    }
+
+    /// Records the key of every dependency kept only by number (`blocked_by` without
+    /// `blocker_keys`). Refuses, changing nothing, when a number is ambiguous or names no task.
+    /// Returns how many task files changed.
+    pub fn migrate_numeric_blockers(&self) -> Result<usize> {
+        self.with_lock(|| {
+            // Archiving keeps every task a remaining one depends on, so blockers are live tasks.
+            let mut files = self.task_files()?;
+            let mut by_id: std::collections::HashMap<u32, Option<String>> =
+                std::collections::HashMap::new();
+            let mut ambiguous = std::collections::HashSet::new();
+            for (_, task) in &files {
+                if by_id.insert(task.id, task.key.clone()).is_some() {
+                    ambiguous.insert(task.id);
+                }
+            }
+            let mut changed = Vec::new();
+            for (i, (_, task)) in files.iter_mut().enumerate() {
+                if task.blocked_by.is_empty() || !task.blocker_keys.is_empty() {
+                    continue;
+                }
+                let mut keys = Vec::new();
+                for id in &task.blocked_by {
+                    if ambiguous.contains(id) {
+                        bail!("task #{} has an ambiguous blocker; resolve the dependency in its task file first", task.id);
+                    }
+                    match by_id.get(id) {
+                        Some(Some(key)) => keys.push(key.clone()),
+                        Some(None) => bail!("blocker #{id} of task #{} has no task_key yet", task.id),
+                        None => bail!("task #{} depends on #{id}, which does not exist; correct its dependencies", task.id),
+                    }
+                }
+                task.blocker_keys = keys;
+                changed.push(i);
+            }
+            for &i in &changed {
+                let (path, task) = &files[i];
+                write_atomic(path, &task.to_markdown())?;
+            }
+            Ok(changed.len())
         })
     }
 
@@ -1252,6 +1290,27 @@ pub(crate) fn with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<
     }
 }
 
+/// The task files in `dir`, sorted by id; a missing folder has none.
+fn task_files_in(dir: &Path) -> Result<Vec<(PathBuf, Task)>> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(out),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let text = fs::read_to_string(&path)?;
+        let task = Task::parse(&text).with_context(|| format!("task file {}", path.display()))?;
+        out.push((path, task));
+    }
+    out.sort_by_key(|(_, t)| t.id);
+    Ok(out)
+}
+
 /// True when `t` can start now: free, not waiting on a person, every blocker done.
 pub fn is_ready(t: &Task, all: &[Task], now: u64) -> bool {
     let startable = match t.status {
@@ -1328,7 +1387,7 @@ pub(crate) fn validate_graph(tasks: &[Task]) -> Result<()> {
 }
 
 /// The id at which giving `id` the blockers `blockers` would close a loop, if any.
-fn validate_blockers(tasks: &[Task], id: u32, blockers: &[u32]) -> Result<()> {
+pub(crate) fn validate_blockers(tasks: &[Task], id: u32, blockers: &[u32]) -> Result<()> {
     for blocker in blockers {
         if *blocker != id && !tasks.iter().any(|task| task.id == *blocker) {
             bail!("blocked-by: no task #{blocker}");

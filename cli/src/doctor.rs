@@ -10,7 +10,7 @@ use crate::executable;
 use crate::git;
 use crate::mcp_install::{self, Dirs, Launch};
 use crate::ops;
-use crate::store::{Dossier, Home, legacy_slug, slug};
+use crate::store::{Dossier, Home, slug};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -343,7 +343,27 @@ fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {
             }
         };
         let identity = d.meta.identity.clone();
-        if slug(&identity) != name && legacy_slug(&identity) != name {
+        let modern = home.repos_dir().join(slug(&identity));
+        if slug(&identity) == name {
+        } else if crate::legacy::folder_name(&identity) == name && !modern.exists() {
+            let text = format!(
+                "the dossier folder has an old name; it becomes {}",
+                slug(&identity)
+            );
+            let from = d.dir.clone();
+            cx.repairable(&identity, text, || {
+                fs::rename(&from, &modern).map_err(|error| {
+                    anyhow::anyhow!(
+                        "renaming {} to {}: {error}",
+                        from.display(),
+                        modern.display()
+                    )
+                })
+            });
+            if cx.fix && modern.join("repo.json").is_file() {
+                d = Dossier::load(&modern)?;
+            }
+        } else {
             cx.manual(
                 &name,
                 format!(
@@ -580,22 +600,100 @@ fn linked_files(identity: &str, root: &Path, body: &str, cx: &mut Ctx) -> bool {
 
 fn tasks(d: &Dossier, cx: &mut Ctx) {
     let identity = d.meta.identity.clone();
-    match d.task_files() {
-        Err(e) => cx.manual(&identity, format!("a task file cannot be read ({e:#}); restore it from a known-good copy and rerun `sb start`")),
-        Ok(files) => {
-            let mut ids = HashSet::new();
-            let mut keys = HashSet::new();
-            let duplicates: Vec<_> = files.iter().filter(|(_, task)| !ids.insert(task.id)).map(|(_, task)| task.id).collect();
-            if files.iter().any(|(_, task)| !keys.insert(task.key.as_deref())) {
-                cx.manual(&identity, "multiple task files share the same task identity; compare the files and resolve the duplicate".into());
-            } else if let Some((path, task)) = files.iter().find(|(_, task)| task.blocker_keys.is_empty() && task.blocked_by.iter().any(|id| duplicates.contains(id))) {
-                cx.manual(&identity, format!("task #{} has an ambiguous legacy blocker in {}; resolve its dependency before running `sb doctor --fix`", task.id, path.display()));
-            } else if !duplicates.is_empty() {
-                cx.repairable(&identity, format!("{} duplicate task number(s); run `sb doctor --fix` to reassign the numbers", duplicates.len()), || d.renumber_duplicates().map(|_| ()));
-            } else if let Err(error) = d.tasks().and_then(|tasks| crate::store::validate_graph(&tasks)) {
-                cx.manual(&identity, format!("task dependencies need attention ({error:#}); review them with `sb task list`"));
-            }
+    let unreadable = |cx: &mut Ctx, e: anyhow::Error| {
+        cx.manual(&identity, format!("a task file cannot be read ({e:#}); restore it from a known-good copy and rerun `sb start`"))
+    };
+    let read = || -> Result<_> {
+        let files = d.task_files()?;
+        let archived = d.archived_task_files()?;
+        Ok((files, archived))
+    };
+    let (mut files, archived) = match read() {
+        Ok(found) => found,
+        Err(e) => return unreadable(cx, e),
+    };
+    // Migrations first: the checks below need stable task keys.
+    let keyless = files
+        .iter()
+        .chain(&archived)
+        .filter(|(_, task)| task.key.is_none())
+        .count();
+    if keyless > 0 {
+        cx.repairable(&identity, format!("{keyless} task file(s) were written before stable task keys; `sb doctor --fix` adds a task_key to each"), || d.migrate_task_keys().map(|_| ()));
+        if !cx.fix {
+            return;
         }
+        match d.task_files() {
+            Ok(found) => files = found,
+            Err(e) => return unreadable(cx, e),
+        }
+        if files.iter().any(|(_, task)| task.key.is_none()) {
+            return;
+        }
+    }
+    let mut ids = HashSet::new();
+    let mut keys = HashSet::new();
+    let duplicates: Vec<_> = files
+        .iter()
+        .filter(|(_, task)| !ids.insert(task.id))
+        .map(|(_, task)| task.id)
+        .collect();
+    if files
+        .iter()
+        .any(|(_, task)| !keys.insert(task.key.as_deref()))
+    {
+        cx.manual(&identity, "multiple task files share the same task identity; compare the files and resolve the duplicate".into());
+        return;
+    }
+    let numeric: Vec<_> = files
+        .iter()
+        .filter(|(_, task)| task.blocker_keys.is_empty() && !task.blocked_by.is_empty())
+        .collect();
+    if let Some((path, task)) = numeric
+        .iter()
+        .find(|(_, task)| task.blocked_by.iter().any(|id| duplicates.contains(id)))
+    {
+        cx.manual(&identity, format!("task #{} has an ambiguous blocker in {}; resolve its dependency before running `sb doctor --fix`", task.id, path.display()));
+        return;
+    }
+    if !numeric.is_empty() {
+        let live: Vec<_> = files.iter().map(|(_, task)| task.clone()).collect();
+        if let Some(error) = numeric.iter().find_map(|(_, task)| {
+            crate::store::validate_blockers(&live, task.id, &task.blocked_by).err()
+        }) {
+            cx.manual(
+                &identity,
+                format!(
+                    "task dependencies need attention ({error:#}); review them with `sb task list`"
+                ),
+            );
+            return;
+        }
+        let count = numeric.len();
+        cx.repairable(&identity, format!("{count} task(s) record dependencies only by number; `sb doctor --fix` records their task keys"), || d.migrate_numeric_blockers().map(|_| ()));
+        if !cx.fix {
+            return;
+        }
+    }
+    if !duplicates.is_empty() {
+        cx.repairable(
+            &identity,
+            format!(
+                "{} duplicate task number(s); run `sb doctor --fix` to reassign the numbers",
+                duplicates.len()
+            ),
+            || d.renumber_duplicates().map(|_| ()),
+        );
+    } else if let Err(error) = d
+        .tasks()
+        .and_then(|tasks| crate::store::validate_graph(&tasks))
+    {
+        cx.manual(
+            &identity,
+            format!(
+                "task dependencies need attention ({error:#}); review them with `sb task list`"
+            ),
+        );
     }
 }
 

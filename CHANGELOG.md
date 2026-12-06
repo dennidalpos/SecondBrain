@@ -28,6 +28,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The updater reads executables up to 256 MiB, so a Linux debug build with its debug information is still recognized.
 
 ### Changed
+- `sb doctor --fix` migrates older data: it renames dossier folders that still use the original name (`github.com--owner--name`) to the current one, writes a `task_key` into task files written before stable task keys (the same key older builds derived from the file name, so recorded dependencies keep their meaning) and records the task key of dependencies kept only by number. A second run changes nothing. Until then, sb refuses such a dossier or task and names the command, instead of reading it. Imported packs from older builds get the same keys. `legacy_id` is kept.
 - `sb start` and `sb doctor --fix` report a missing CLAUDE.md or GEMINI.md instead of recreating it, and keep a checkout whose drive or share is not available.
 - `sb skill add` and `sb skill remove` refuse the names of bundled skills.
 

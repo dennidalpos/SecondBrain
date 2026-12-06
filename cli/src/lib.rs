@@ -12,6 +12,7 @@ pub mod git;
 pub mod guide;
 pub mod index;
 pub mod kb;
+pub mod legacy;
 pub mod mcp;
 pub mod mcp_install;
 pub mod ops;

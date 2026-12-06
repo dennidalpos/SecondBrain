@@ -2389,7 +2389,7 @@ fn import_reads_instruction_files_once_and_export_writes_plain_formats() {
 }
 
 #[test]
-fn distinct_repository_identities_do_not_share_legacy_dossiers() {
+fn distinct_repository_identities_do_not_share_old_dossier_folders() {
     let home_path = temp("isolated-dossiers");
     let first = git_repo("https://example.invalid/team--one/project.git");
     let second = git_repo("https://example.invalid/team/one--project.git");
@@ -2398,18 +2398,20 @@ fn distinct_repository_identities_do_not_share_legacy_dossiers() {
     };
     sb(&home_path, &first, &["init"]);
     sb(&home_path, &first, &["add", "--no-files"]);
-    let original = home.resolve_repo(None, &first).unwrap();
-    let legacy = home
-        .repos_dir()
-        .join(secondbrain::store::legacy_slug(&original.meta.identity));
-    fs::rename(original.dir, &legacy).unwrap();
     sb(&home_path, &first, &["task", "add", "First fixture task"]);
-
+    let original = home.resolve_repo(None, &first).unwrap();
+    let old = home
+        .repos_dir()
+        .join(secondbrain::legacy::folder_name(&original.meta.identity));
+    fs::rename(&original.dir, &old).unwrap();
+    // The second identity has the same old folder name, but its repo.json does not match.
     sb(&home_path, &second, &["add", "--no-files"]);
     sb(&home_path, &second, &["task", "add", "Second fixture task"]);
+    assert!(sb_err(&home_path, &first, &["task", "list"]).contains("sb doctor --fix"));
+    sb(&home_path, &first, &["doctor", "--fix"]);
     let from_first = home.resolve_repo(None, &first).unwrap();
     let from_second = home.resolve_repo(None, &second).unwrap();
-    assert_eq!(from_first.dir, legacy);
+    assert_eq!(from_first.dir, original.dir);
     assert_ne!(from_first.dir, from_second.dir);
     assert_eq!(from_first.task(1).unwrap().title, "First fixture task");
     assert_eq!(from_second.task(1).unwrap().title, "Second fixture task");
