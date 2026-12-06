@@ -31,7 +31,7 @@ fn installation(running: &Path) -> Option<PathBuf> {
     (first == running.canonicalize().ok()?).then_some(first)
 }
 
-fn candidates(root: &Path, installed: &Build) -> Vec<(Build, Vec<u8>)> {
+fn candidates(root: &Path, installed: &Build, rejected: &[String]) -> Vec<(Build, Vec<u8>)> {
     // A Git remote URL or a build marker alone does not grant trust.
     // Keep symlinks and junctions outside the designated build paths out of the update.
     let mut builds: Vec<_> = ["release", "debug"]
@@ -46,7 +46,9 @@ fn candidates(root: &Path, installed: &Build) -> Vec<(Build, Vec<u8>)> {
             }
             let bytes = executable_bytes(&path)?;
             let build = Build::in_bytes(&bytes)?;
-            build.newer_than(installed).then_some((build, bytes))
+            // A build that already failed to start was rolled back; do not try it again.
+            (build.newer_than(installed) && !rejected.contains(&build.id()))
+                .then_some((build, bytes))
         })
         .collect();
     builds.sort_by(|(left, _), (right, _)| right.compare(left));
@@ -135,9 +137,14 @@ fn check_version(staged: &Path, build: &Build) -> Result<()> {
     Ok(())
 }
 
-fn prepare(exe: &Path, root: &Path, installed: &Build) -> Result<Option<(Staged, Build, PathBuf)>> {
+fn prepare(
+    exe: &Path,
+    root: &Path,
+    installed: &Build,
+    rejected: &[String],
+) -> Result<Option<(Staged, Build, PathBuf)>> {
     let mut failure = None;
-    for (build, bytes) in candidates(root, installed) {
+    for (build, bytes) in candidates(root, installed, rejected) {
         let token = unique_token();
         let suffix = env::consts::EXE_SUFFIX;
         let staged = stage(
@@ -283,27 +290,76 @@ pub(crate) fn start(
     let embedded = Build::in_bytes(MARKER.as_bytes()).expect("valid embedded build marker");
     let installed =
         file_build(&exe).context("the installed executable has no valid build marker")?;
-    let mut message = String::new();
-    let mut rollback = None;
-    if let Some((staged, build, backup)) = prepare(&exe, &root, &installed)? {
+    let mut rejected = consent::rejected(&exe)?;
+    // Notes about builds that failed to start in this run, shown once another one starts.
+    let mut skipped = String::new();
+    let mut failure: Option<anyhow::Error> = None;
+    loop {
+        let prepared = match prepare(&exe, &root, &installed, &rejected) {
+            Ok(prepared) => prepared,
+            Err(error) => return Err(failure.unwrap_or(error)),
+        };
+        let Some((staged, build, backup)) = prepared else {
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+            if installed == embedded {
+                return Ok(requested.map(|_| {
+                    format!(
+                        "Trusted local builds from {} for {}. Run sb start to check for updates.\n",
+                        root.display(),
+                        running.display()
+                    )
+                }));
+            }
+            return launch(&exe, cwd, home, details, &lock, String::new(), None)?.map(Some);
+        };
         replace(&exe, &staged.path, &backup)?;
-        message = format!(
-            "Updated SecondBrain at {} to {}.\nPrevious build: {}\n\n",
+        let message = format!(
+            "{skipped}Updated SecondBrain at {} to {}.\nPrevious build: {}\n\n",
             running.display(),
             build.label(),
             backup.display()
         );
-        rollback = Some((build, backup));
-    } else if installed == embedded {
-        return Ok(requested.map(|_| {
-            format!(
-                "Trusted local builds from {} for {}. Run sb start to check for updates.\n",
-                root.display(),
-                running.display()
-            )
-        }));
+        match launch(
+            &exe,
+            cwd,
+            home,
+            details,
+            &lock,
+            message,
+            Some((&build, &backup)),
+        )? {
+            Ok(out) => return Ok(Some(out)),
+            Err(error) => {
+                // The previous build is back in place. Remember this one so neither this nor
+                // a later start launches it again, and try the next eligible build.
+                consent::reject(&exe, &build.id())?;
+                rejected.push(build.id());
+                skipped.push_str(&format!(
+                    "Skipped SecondBrain {}: {error:#}. The previous build was restored, and this build will not be tried again.\n",
+                    build.label()
+                ));
+                failure = Some(error.context(format!(
+                    "{} was rolled back and will not be tried again",
+                    build.label()
+                )));
+            }
+        }
     }
+}
 
+/// Starts the dashboard from `exe`. The outer error is fatal; the inner one is a dashboard that
+/// failed to start, after `rollback` (the update and the previous build's backup) is undone.
+fn launch(
+    exe: &Path,
+    cwd: &Path,
+    home: Option<&Path>,
+    details: bool,
+    lock: &fs::File,
+    mut message: String,
+    rollback: Option<(&Build, &Path)>,
+) -> Result<Result<String>> {
     let mut args = Vec::<OsString>::new();
     if let Some(home) = home {
         args.extend(["--home".into(), home.as_os_str().to_owned()]);
@@ -312,7 +368,7 @@ pub(crate) fn start(
     if details {
         args.push("--details".into());
     }
-    let child = Command::new(&exe)
+    let child = Command::new(exe)
         .args(args)
         .current_dir(cwd)
         .stdout(Stdio::piped())
@@ -321,7 +377,7 @@ pub(crate) fn start(
         Ok(child) => child,
         Err(error) => {
             if let Some((_, backup)) = rollback {
-                restore(&exe, &backup).with_context(|| {
+                restore(exe, backup).with_context(|| {
                     format!("launch failed ({error}); restore from {}", backup.display())
                 })?;
             }
@@ -341,19 +397,26 @@ pub(crate) fn start(
                 out.trim()
             );
             message.push_str(&out);
-            Ok(Some(message))
+            Ok(message)
         });
-    if let (Err(error), Some((build, backup))) = (&outcome, rollback) {
-        lock.lock()
-            .context("locking the installation for rollback")?;
-        if file_build(&exe).as_ref() == Some(&build) {
-            restore(&exe, &backup).with_context(|| {
+    match (outcome, rollback) {
+        (Err(error), Some((build, backup))) => {
+            lock.lock()
+                .context("locking the installation for rollback")?;
+            if file_build(exe).as_ref() != Some(build) {
+                // Another start changed the installation meanwhile: leave it, and stop here
+                // rather than install another build over it.
+                return Err(error);
+            }
+            restore(exe, backup).with_context(|| {
                 format!(
                     "startup failed ({error:#}); restore from {}",
                     backup.display()
                 )
             })?;
+            Ok(Err(error))
         }
+        (Err(error), None) => Err(error),
+        (outcome, _) => Ok(outcome),
     }
-    outcome
 }

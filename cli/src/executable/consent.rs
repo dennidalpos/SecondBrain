@@ -6,10 +6,18 @@ use std::path::{Path, PathBuf};
 
 const LIMIT: usize = 128 * 1024;
 
+/// Builds that started a failed dashboard are remembered so they are not tried again; the
+/// oldest are dropped past this count.
+const REJECTED: usize = 32;
+
 #[derive(Serialize, Deserialize)]
 struct Consent {
     executable: PathBuf,
     checkout: PathBuf,
+    /// Identities of builds rolled back after a failed start, oldest first. Trusting the
+    /// checkout again (`sb start --update-from`) clears them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rejected: Vec<String>,
 }
 
 fn key(exe: &Path) -> String {
@@ -25,7 +33,7 @@ fn key(exe: &Path) -> String {
     format!("{hash:016x}")
 }
 
-pub(super) fn get(exe: &Path) -> Result<Option<PathBuf>> {
+fn read(exe: &Path) -> Result<Option<Consent>> {
     let Some(bytes) = platform::get(&key(exe))? else {
         return Ok(None);
     };
@@ -35,19 +43,52 @@ pub(super) fn get(exe: &Path) -> Result<Option<PathBuf>> {
         consent.executable == exe && consent.checkout.is_absolute(),
         "update consent does not match the installation"
     );
-    Ok(Some(consent.checkout))
+    Ok(Some(consent))
 }
 
-pub(super) fn set(exe: &Path, checkout: &Path) -> Result<()> {
-    let bytes = serde_json::to_vec(&Consent {
-        executable: exe.into(),
-        checkout: checkout.into(),
-    })?;
+fn write(exe: &Path, consent: &Consent) -> Result<()> {
+    let bytes = serde_json::to_vec(consent)?;
     ensure!(
         bytes.len() <= LIMIT,
         "update consent exceeds its size limit"
     );
     platform::set(&key(exe), &bytes)
+}
+
+pub(super) fn get(exe: &Path) -> Result<Option<PathBuf>> {
+    Ok(read(exe)?.map(|consent| consent.checkout))
+}
+
+/// Trusts `checkout` for `exe`. Builds rejected under an earlier consent may be tried again.
+pub(super) fn set(exe: &Path, checkout: &Path) -> Result<()> {
+    write(
+        exe,
+        &Consent {
+            executable: exe.into(),
+            checkout: checkout.into(),
+            rejected: Vec::new(),
+        },
+    )
+}
+
+/// Builds rolled back after a failed start under the current consent.
+pub(super) fn rejected(exe: &Path) -> Result<Vec<String>> {
+    Ok(read(exe)?
+        .map(|consent| consent.rejected)
+        .unwrap_or_default())
+}
+
+/// Remembers that `build` failed to start, so later starts skip it.
+pub(super) fn reject(exe: &Path, build: &str) -> Result<()> {
+    let Some(mut consent) = read(exe)? else {
+        return Ok(());
+    };
+    if !consent.rejected.iter().any(|known| known == build) {
+        consent.rejected.push(build.to_owned());
+        let excess = consent.rejected.len().saturating_sub(REJECTED);
+        consent.rejected.drain(..excess);
+    }
+    write(exe, &consent)
 }
 
 pub(super) fn forget(exe: &Path) -> Result<()> {
