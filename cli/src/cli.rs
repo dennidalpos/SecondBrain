@@ -219,6 +219,9 @@ pub enum Cmd {
         /// Program Claude Code or Gemini CLI may run without asking, such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters and wrappers (sh, bash, cmd, pwsh, python, perl, node, npx, env, xargs, sudo, find, awk, ...), which only this flag allows; git from a task is limited to status, diff, log and show. Best effort: build tools such as cargo or npm can still run code
         #[arg(long = "allow-cmd")]
         allow_cmd: Vec<String>,
+        /// Run each acceptance check in a temporary Git worktree that holds exactly the candidate tree, so edits made in the checkout while it runs cannot affect the result. Ignored files (dependencies, build output, .env) are not there, so the check starts from a clean tree
+        #[arg(long)]
+        isolated_accept: bool,
         /// List the tasks that would run and the programs each may run, then stop
         #[arg(long)]
         dry_run: bool,
@@ -1164,6 +1167,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             timeout,
             rounds,
             allow_cmd,
+            isolated_accept,
             dry_run,
         } => {
             let opts = run::RunOptions {
@@ -1177,6 +1181,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 timeout_minutes: timeout,
                 rounds,
                 allow_cmd,
+                isolated_accept,
                 dry_run,
             };
             run::run(&home, cwd, opts, &mut |line| println!("{line}"))

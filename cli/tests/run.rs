@@ -155,6 +155,7 @@ fn opts(agent_cmd: Option<String>) -> RunOptions {
         timeout_minutes: 1,
         rounds: None,
         allow_cmd: Vec::new(),
+        isolated_accept: false,
         dry_run: false,
     }
 }
@@ -1063,4 +1064,67 @@ fn a_dry_run_lists_what_each_task_may_run() {
         )),
         "{plan}"
     );
+}
+
+#[test]
+fn isolated_acceptance_sees_only_the_candidate_tree_and_cleans_up() {
+    for isolated in [true, false] {
+        let (repo, home_dir) = repo_with_home("https://example.invalid/owner/isolated.git");
+        fs::write(repo.join(".gitignore"), "local.env\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "ignore local files"]);
+        // An ignored file in the checkout: present for a live check, absent in isolation.
+        fs::write(repo.join("local.env"), "only here\n").unwrap();
+        let home = Home::resolve(Some(&home_dir)).unwrap();
+        home.init().unwrap();
+        let d = home.create("example.invalid/owner/isolated").unwrap();
+        let t = d
+            .add_task_with("Isolated check", |t| {
+                t.accept = Some(
+                    if cfg!(windows) {
+                        "cmd /c type work.txt && cmd /c if exist local.env exit 1"
+                    } else {
+                        "test ! -e local.env && test -f work.txt"
+                    }
+                    .into(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        support::confirm(&home, &d, t.id);
+        let before = git(&repo, &["rev-parse", "HEAD"]);
+        let agent = fake_agent(&temp("agent-isolated"));
+        let options = RunOptions {
+            rounds: Some(0),
+            isolated_accept: isolated,
+            ..opts(Some(format!("\"{}\" write done", agent.display())))
+        };
+        let mut lines = Vec::new();
+        let out = run::run(&home, &repo, options, &mut |l| lines.push(l.to_string())).unwrap();
+        let task = d.task(t.id).unwrap();
+        if isolated {
+            assert_eq!(task.status, Status::Done, "{out}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("checking acceptance in an isolated worktree")),
+                "{lines:?}"
+            );
+            assert_eq!(
+                git(&repo, &["rev-list", "--count", &format!("{before}..HEAD")]),
+                "1"
+            );
+        } else {
+            assert_eq!(task.status, Status::Blocked, "{out}");
+        }
+        assert_eq!(
+            git(&repo, &["worktree", "list", "--porcelain"])
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count(),
+            1,
+            "the temporary worktree is removed"
+        );
+        assert!(repo.join("local.env").is_file());
+    }
 }

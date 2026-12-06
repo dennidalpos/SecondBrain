@@ -494,3 +494,145 @@ fn an_export_path_that_climbs_out_of_the_data_folder_into_a_repository_is_refuse
     assert!(e.contains("inside a Git repository"), "{e}");
     assert!(!repo.join("out.sbkb").exists());
 }
+
+/// A receiver dossier with a task that depends on another, a source and a context, and a pack
+/// from a sender with other tasks, another context and a source of its own.
+fn interrupted_import_fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let sender = temp(&format!("{name}-sender"));
+    let (home, repo) = setup(name);
+    sb(&sender, &repo, &["init"]);
+    sb(&sender, &repo, &["add", "--no-files"]);
+    sb(&sender, &repo, &["task", "add", "Sender task"]);
+    fs::write(dossier(&sender).join("context.md"), "Sender context\n").unwrap();
+    add_text(
+        &sender,
+        &repo,
+        "Sender notes",
+        "Notes from the sender.",
+        &[],
+    );
+    let pack = temp(&format!("{name}-files")).join("sender.sbkb");
+    sb(
+        &sender,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            pack.to_str().unwrap(),
+        ],
+    );
+
+    sb(&home, &repo, &["task", "add", "First"]);
+    sb(
+        &home,
+        &repo,
+        &["task", "add", "Second", "--blocked-by", "1"],
+    );
+    fs::write(dossier(&home).join("context.md"), "Receiver context\n").unwrap();
+    add_text(
+        &home,
+        &repo,
+        "Receiver notes",
+        "Notes kept by the receiver.",
+        &[],
+    );
+    (home, repo, pack)
+}
+
+/// Runs the sb binary with an abort point; the process must end there.
+fn import_aborted_at(home: &Path, repo: &Path, pack: &Path, point: &str) {
+    let out = Command::new(env!("CARGO_BIN_EXE_sb"))
+        .current_dir(repo)
+        .env("SB_TEST_ABORT_AT", point)
+        .args(["--home", home.to_str().unwrap()])
+        .args(["import", "--replace", "--pack", pack.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(86),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dossier(home).join("import-journal.json").is_file());
+}
+
+fn source_titles(home: &Path) -> Vec<String> {
+    let conn = Connection::open(dossier(home).join("kb.db")).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT title FROM sources ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn an_import_interrupted_before_its_commit_is_rolled_back_on_the_next_start() {
+    let (home, repo, pack) = interrupted_import_fixture("abort-files");
+    import_aborted_at(&home, &repo, &pack, "pack-after-files");
+    // The files were already replaced; SQLite was not.
+    assert_eq!(
+        fs::read_to_string(dossier(&home).join("context.md")).unwrap(),
+        "Sender context\n"
+    );
+
+    let tasks = sb(&home, &repo, &["task", "list"]);
+    assert!(!dossier(&home).join("import-journal.json").exists());
+    assert_eq!(
+        fs::read_to_string(dossier(&home).join("context.md")).unwrap(),
+        "Receiver context\n"
+    );
+    assert!(
+        tasks.contains("First") && tasks.contains("Second"),
+        "{tasks}"
+    );
+    assert!(!tasks.contains("Sender task"), "{tasks}");
+    let second = fs::read_dir(dossier(&home).join("tasks"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .find(|t| t.contains("title: \"Second\""))
+        .unwrap();
+    assert!(
+        second.contains("blocked_by: 1"),
+        "the dependency is intact: {second}"
+    );
+    assert_eq!(source_titles(&home), ["Receiver notes"]);
+
+    // The import still works afterwards.
+    sb(
+        &home,
+        &repo,
+        &["import", "--replace", "--pack", pack.to_str().unwrap()],
+    );
+    assert_eq!(source_titles(&home), ["Sender notes"]);
+}
+
+#[test]
+fn an_import_interrupted_after_its_commit_is_kept_on_the_next_start() {
+    let (home, repo, pack) = interrupted_import_fixture("abort-commit");
+    import_aborted_at(&home, &repo, &pack, "pack-after-commit");
+
+    let tasks = sb(&home, &repo, &["task", "list"]);
+    assert!(!dossier(&home).join("import-journal.json").exists());
+    assert_eq!(
+        fs::read_to_string(dossier(&home).join("context.md")).unwrap(),
+        "Sender context\n"
+    );
+    assert!(tasks.contains("Sender task"), "{tasks}");
+    assert!(!tasks.contains("Second"), "{tasks}");
+    assert_eq!(source_titles(&home), ["Sender notes"]);
+    let conn = Connection::open(dossier(&home).join("kb.db")).unwrap();
+    let markers: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key = 'import_journal'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(markers, 0);
+}

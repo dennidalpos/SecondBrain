@@ -56,6 +56,8 @@ pub struct RunOptions {
     pub rounds: Option<u8>,
     /// Extra programs Claude Code and Gemini CLI may run without asking (`--allow-cmd`).
     pub allow_cmd: Vec<String>,
+    /// Run acceptance checks in a temporary worktree holding exactly the candidate tree.
+    pub isolated_accept: bool,
     pub dry_run: bool,
 }
 
@@ -1328,6 +1330,7 @@ pub fn run(
             transcript: String::new(),
             reviewed_tree: None,
             hook_timeout,
+            isolated_accept: opts.isolated_accept,
         };
         let result = prompt(&d, &root, &branch, &t, &shell).and_then(|input| {
             cycle.ensure_checkout()?;
@@ -1748,6 +1751,7 @@ mod tests {
             timeout_minutes: 1,
             rounds: None,
             allow_cmd: Vec::new(),
+            isolated_accept: false,
             dry_run: false,
         }
     }

@@ -539,6 +539,11 @@ impl Dossier {
                 && self.same_history(root))
     }
     pub fn load(dir: &Path) -> Result<Dossier> {
+        // An interrupted pack import is finished before anything reads the dossier. When the
+        // lock is busy (its holder may be this process), whoever holds it recovers instead.
+        if crate::kb::import_journal_path(dir).is_file() {
+            try_with_dossier_lock(&dir.join("tasks"), || crate::kb::recover_import(dir))?;
+        }
         let file = dir.join("repo.json");
         let text =
             fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
@@ -913,7 +918,10 @@ impl Dossier {
 
     /// Holds an OS lock across the whole read-modify-write. The OS also releases it on exit.
     pub fn with_lock<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        with_dossier_lock(&self.tasks_dir(), f)
+        with_dossier_lock(&self.tasks_dir(), || {
+            crate::kb::recover_import(&self.dir)?;
+            f()
+        })
     }
 
     /// Writes a task to its existing file, or to a new `0012-title.md`.
@@ -1188,6 +1196,26 @@ impl Dossier {
             task.status = status;
             Ok(())
         })
+    }
+}
+
+/// Runs `f` under the dossier lock if it is free right now; None when another holder has it.
+fn try_with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    fs::create_dir_all(tasks_dir)?;
+    let lock = tasks_dir.join(".lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .with_context(|| format!("opening dossier lock {}", lock.display()))?;
+    match file.try_lock() {
+        Ok(()) => f().map(Some),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("locking {}", lock.display()))
+        }
     }
 }
 

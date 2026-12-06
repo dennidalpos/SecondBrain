@@ -33,6 +33,52 @@ pub(super) fn reviewer(mut agent: Agent, custom: bool) -> Agent {
     agent
 }
 
+/// Runs the acceptance `command` in a temporary detached worktree (under the Git folder) that
+/// holds exactly `tree`,
+/// then removes the worktree. Git steps have the hook deadline (`read-tree -u` runs smudge
+/// filters); the command has the acceptance timeout. Ignored files are not copied.
+fn accept_in_snapshot(
+    root: &Path,
+    head: &str,
+    tree: &str,
+    command: &str,
+    timeout: Duration,
+    hook_timeout: Duration,
+) -> Result<(bool, String, String)> {
+    // Inside the Git folder, so the copy has the repository's own permissions rather than
+    // those of a shared temporary folder.
+    let path = git_timed(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            &format!("sb-accept-{}", crate::store::unique_token()),
+        ],
+        hook_timeout,
+    )?;
+    let dir = PathBuf::from(&path);
+    // `--no-checkout` also skips the post-checkout hook; `read-tree` fills index and files.
+    git_timed(
+        root,
+        &["worktree", "add", "--detach", "--no-checkout", &path, head],
+        hook_timeout,
+    )?;
+    let result = git_timed(&dir, &["read-tree", "-u", "--reset", tree], hook_timeout)
+        .and_then(|_| check_accept(&dir, command, timeout));
+    let removed = git_timed(
+        root,
+        &["worktree", "remove", "--force", "--force", &path],
+        hook_timeout,
+    );
+    if removed.is_err() {
+        // A process the check left behind can hold files; drop what can go and the record.
+        let _ = fs::remove_dir_all(&dir);
+        let _ = git_timed(root, &["worktree", "prune"], hook_timeout);
+    }
+    result
+}
+
 pub(super) struct Cycle<'a> {
     pub root: &'a Path,
     pub branch: &'a str,
@@ -44,6 +90,8 @@ pub(super) struct Cycle<'a> {
     pub reviewed_tree: Option<String>,
     /// Deadline for each hook and for signing while committing.
     pub hook_timeout: Duration,
+    /// Run acceptance checks in a temporary worktree holding the candidate tree.
+    pub isolated_accept: bool,
 }
 
 impl Cycle<'_> {
@@ -251,14 +299,37 @@ impl Cycle<'_> {
 
             let mut needs_correction = None;
             let mut diagnostics = String::new();
-            let before_acceptance = if reviewer.is_some() && task.accept.is_some() {
-                Some(self.candidate_tree()?)
-            } else {
-                None
-            };
+            let before_acceptance =
+                if (reviewer.is_some() || self.isolated_accept) && task.accept.is_some() {
+                    Some(self.candidate_tree()?)
+                } else {
+                    None
+                };
             if let Some(cmd) = &task.accept {
-                (self.progress)(&format!("  checking acceptance: {cmd}"));
-                let (passed, detail, output) = check_accept(self.root, cmd, self.timeout)?;
+                let (passed, detail, output) = match &before_acceptance {
+                    Some(tree) if self.isolated_accept => {
+                        (self.progress)(&format!(
+                            "  checking acceptance in an isolated worktree: {cmd}"
+                        ));
+                        let result = accept_in_snapshot(
+                            self.root,
+                            self.head,
+                            tree,
+                            cmd,
+                            self.timeout,
+                            self.hook_timeout,
+                        )?;
+                        // The result belongs to `tree` only if the checkout still holds it.
+                        if self.candidate_tree()? != *tree {
+                            return self.hold("the candidate tree changed during acceptance");
+                        }
+                        result
+                    }
+                    _ => {
+                        (self.progress)(&format!("  checking acceptance: {cmd}"));
+                        check_accept(self.root, cmd, self.timeout)?
+                    }
+                };
                 let result = if passed { "passed" } else { "failed" };
                 let _ = writeln!(
                     self.transcript,
@@ -491,6 +562,7 @@ mod tests {
             transcript: String::new(),
             reviewed_tree: Some(tree.clone()),
             hook_timeout: Duration::from_secs(2),
+            isolated_accept: false,
         };
         let started = Instant::now();
         let error = format!(
