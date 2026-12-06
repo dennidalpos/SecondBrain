@@ -14,10 +14,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - Task numbers used by archived tasks and source numbers of removed sources are never reused (kb.db is migrated to `AUTOINCREMENT` on first open); a kept original is never overwritten.
-- `sb kb search` applies `--para` and picks one chunk per source before the limit, so no match is missed. A merged pack source with a known origin becomes the next revision of the local one, with normalized tags. `kb update` is one transaction.
+- `sb kb search` applies `--para` and picks one chunk per source before the limit, so no match is missed. A merged pack source with a known origin becomes the next revision of the local one, with normalized tags, and `sb import --pack` (also with `--dry-run`) lists each local source replaced this way. `kb update` is one transaction.
+- The `AUTOINCREMENT` migration of kb.db runs `PRAGMA foreign_key_check` before it commits and rolls back if the rebuild broke a reference; orphans an older build left are kept as they were.
 - `sb import` reports the file's own line numbers, and `--dry-run` treats duplicate instruction files like a real import.
 - `sb task archive` moves nothing when one destination collides.
 - `sb run`: a failed commit blocks the task, records the error and releases the claim; commits and hooks run outside the dossier lock with a deadline; a finished agent or acceptance command is no longer reported as timed out because a background process holds its output; Windows acceptance commands keep their inner quotes; the Commands answer accepts none/n/a and separators, and `sb task prepare` shows the parsed list; a resumed run names where its branch started; `gemini --version` has a timeout.
+- `sb run` gives `git status` and its `rev-parse` checks the same deadline as the hooks, so a stuck clean filter or lock no longer hangs the runner, and it stops at once with a clear message on a branch that has no commits yet.
 - `sb unlink` refuses a symlinked AGENTS.md, and `sb rules sync` skips it instead of replacing the link.
 - Update consent on Unix is written with mode 0600, so it works under umask 002.
 - `sb mcp` answers malformed or oversized lines with a JSON-RPC error and keeps serving.

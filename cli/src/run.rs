@@ -480,33 +480,57 @@ fn shell_command(command: &str) -> Command {
     }
 }
 
-/// Runs git with a deadline, for steps that can start hooks or a signing program.
-fn git_timed(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+/// Runs git with a deadline and returns its exit status and output; past the deadline the
+/// process tree is stopped and an error explains it.
+fn git_timed_capture(
+    root: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, process::Capture)> {
     let mut command = crate::git::command();
     command.arg("-C").arg(root).args(args);
     let capture = process::capture(command, None, timeout)
         .with_context(|| format!("running git {}", args.join(" ")))?;
-    let stdout = String::from_utf8_lossy(&capture.stdout).trim().to_string();
     match capture.status {
-        Some(status) if status.success() => Ok(stdout),
-        Some(status) => {
-            let stderr = String::from_utf8_lossy(&capture.stderr);
-            let detail = format!("{}\n{stdout}", stderr.trim());
-            bail!(
-                "git {} failed ({}): {}",
-                args.join(" "),
-                status
-                    .code()
-                    .map_or("no exit code".into(), |c| format!("exit {c}")),
-                tail(detail.trim(), 2_000)
-            )
-        }
+        Some(status) => Ok((status, capture)),
         None => bail!(
             "git {} did not finish within {} seconds and was stopped; if Git now reports that .git/index.lock exists, check that no Git process is running and delete that file",
             args.join(" "),
             timeout.as_secs()
         ),
     }
+}
+
+/// Runs git with a deadline, for steps that can start hooks, filters or a signing program,
+/// or wait on a lock.
+fn git_timed(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+    let (status, capture) = git_timed_capture(root, args, timeout)?;
+    let stdout = String::from_utf8_lossy(&capture.stdout).trim().to_string();
+    if status.success() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&capture.stderr);
+    let detail = format!("{}\n{stdout}", stderr.trim());
+    bail!(
+        "git {} failed ({}): {}",
+        args.join(" "),
+        status
+            .code()
+            .map_or("no exit code".into(), |c| format!("exit {c}")),
+        tail(detail.trim(), 2_000)
+    )
+}
+
+/// Whether the worktree has changes. `git status` can run a clean filter on every changed
+/// file or wait on a lock, so it has a deadline like the hooks.
+fn worktree_changed(root: &Path, timeout: Duration) -> Result<bool> {
+    Ok(!git_timed(root, &["status", "--porcelain"], timeout)?.is_empty())
+}
+
+/// Whether HEAD names a branch that has no commit yet.
+fn head_unborn(root: &Path, timeout: Duration) -> Result<bool> {
+    let (status, _) = git_timed_capture(root, &["rev-parse", "--verify", "-q", "HEAD"], timeout)?;
+    Ok(!status.success())
 }
 
 fn tail(text: &str, chars: usize) -> &str {
@@ -1167,11 +1191,21 @@ pub fn run(
         ));
     }
     let reviewer = (rounds > 0).then(|| cycle::reviewer(agent.clone(), custom));
+    let timeout = Duration::from_secs(opts.timeout_minutes.max(1).saturating_mul(60));
+    let hook_timeout = timeout.min(HOOK_TIMEOUT);
     let _worktree = lock_worktree(&root_path)?;
-    if !git(&root_path, &["status", "--porcelain"])?.is_empty() {
+    // sb run needs a commit to branch from, to compare against and to return to.
+    if head_unborn(&root_path, hook_timeout)? {
+        bail!("the current branch has no commits yet; make a first commit before `sb run`");
+    }
+    if worktree_changed(&root_path, hook_timeout)? {
         bail!("the working tree has uncommitted changes; commit or stash them before `sb run`");
     }
-    let current = git(&root_path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let current = git_timed(
+        &root_path,
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+        hook_timeout,
+    )?;
     if current == "HEAD" {
         bail!("HEAD is detached; check out a branch before `sb run`");
     }
@@ -1184,8 +1218,6 @@ pub fn run(
         progress(&format!("Created branch {name} from {current}"));
         (name, Some(current.clone()))
     };
-    let timeout = Duration::from_secs(opts.timeout_minutes.max(1).saturating_mul(60));
-    let hook_timeout = timeout.min(HOOK_TIMEOUT);
     let logs = d.dir.join("runs");
     let mut summary = Vec::new();
     let mut stopped_with_edits = false;
@@ -1232,7 +1264,7 @@ pub fn run(
             continue;
         }
         progress(&format!("#{} {} ({})", task.id, task.title, agent.label()));
-        let head = git(&root_path, &["rev-parse", "HEAD"])?;
+        let head = git_timed(&root_path, &["rev-parse", "HEAD"], hook_timeout)?;
         let lease = opts
             .timeout_minutes
             .max(1)
@@ -1331,7 +1363,7 @@ pub fn run(
         })?;
         let staged = (|| -> Result<Staged> {
             cycle.ensure_checkout()?;
-            let changed = !git(&root_path, &["status", "--porcelain"])?.is_empty();
+            let changed = worktree_changed(&root_path, hook_timeout)?;
             // The owner's decision is read again right before committing.
             let current = d.task(t.id)?;
             if !holds_claim(&current, &claim) {
@@ -1374,7 +1406,7 @@ pub fn run(
                     reviewed_tree_changed = result.is_none();
                     result
                 } else {
-                    let before = git(&root_path, &["rev-parse", "HEAD"])?;
+                    let before = git_timed(&root_path, &["rev-parse", "HEAD"], hook_timeout)?;
                     git_timed(&root_path, &["add", "-A"], hook_timeout)?;
                     git_timed(
                         &root_path,
@@ -1393,17 +1425,22 @@ pub fn run(
                         }
                         return Err(error);
                     }
-                    Some(git(&root_path, &["rev-parse", "--short", "HEAD"])?)
+                    Some(git_timed(
+                        &root_path,
+                        &["rev-parse", "--short", "HEAD"],
+                        hook_timeout,
+                    )?)
                 }
             } else {
                 if !changed && let Some(tree) = cycle.reviewed_tree.as_deref() {
-                    reviewed_tree_changed = git(&root_path, &["rev-parse", "HEAD^{tree}"])? != tree;
+                    reviewed_tree_changed =
+                        git_timed(&root_path, &["rev-parse", "HEAD^{tree}"], hook_timeout)? != tree;
                 }
                 None
             };
             // The commit is made: a failing status check must not report it as lost.
-            let more_edits = commit.is_some()
-                && git(&root_path, &["status", "--porcelain"]).map_or(true, |out| !out.is_empty());
+            let more_edits =
+                commit.is_some() && worktree_changed(&root_path, hook_timeout).unwrap_or(true);
             Ok(Staged {
                 held_for_review,
                 held_for_owner,
@@ -1582,6 +1619,58 @@ fn note(body: &str, agent: &str, detail: &str, log: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_git(root: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn a_status_check_stuck_in_a_clean_filter_is_stopped_at_its_deadline() {
+        let root = std::env::temp_dir().join(format!("sb-status-{}", crate::store::unique_token()));
+        std::fs::create_dir_all(&root).unwrap();
+        fixture_git(&root, &["init", "-q"]);
+        assert!(head_unborn(&root, Duration::from_secs(30)).unwrap());
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        fixture_git(&root, &["add", "a.txt"]);
+        fixture_git(&root, &["commit", "-qm", "Initial commit"]);
+        assert!(!head_unborn(&root, Duration::from_secs(30)).unwrap());
+        assert!(!worktree_changed(&root, Duration::from_secs(30)).unwrap());
+
+        // Same size, new content: Git has to read the file through the filter, which hangs.
+        fixture_git(&root, &["config", "filter.hang.clean", "sleep 30"]);
+        std::fs::write(root.join(".git/info/attributes"), "a.txt filter=hang\n").unwrap();
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        let started = std::time::Instant::now();
+        let error = worktree_changed(&root, Duration::from_secs(2))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("git status --porcelain did not finish within 2 seconds"),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn outcome_lines() {

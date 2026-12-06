@@ -176,14 +176,18 @@ impl Cycle<'_> {
     }
 
     pub fn ensure_checkout(&self) -> Result<()> {
-        let current = git(self.root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let current = git_timed(
+            self.root,
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+            self.hook_timeout,
+        )?;
         if current != self.branch {
             bail!(
                 "the working branch switched from {} to {current}; the run stopped before committing",
                 self.branch
             );
         }
-        if git(self.root, &["rev-parse", "HEAD"])? != self.head {
+        if git_timed(self.root, &["rev-parse", "HEAD"], self.hook_timeout)? != self.head {
             bail!("HEAD changed during the task; the run stopped before committing");
         }
         Ok(())
