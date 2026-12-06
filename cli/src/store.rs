@@ -22,7 +22,6 @@ use std::env;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const RULES_TEMPLATE: &str = "# Shared rules\n\n<!-- Rules written here are copied into the SecondBrain block of every linked repository's AGENTS.md when you run `sb rules sync`. Keep them short. HTML comments like this one are not copied. -->\n";
 const ATTRIBUTES_TEMPLATE: &str = "* text eol=lf\n";
@@ -71,12 +70,32 @@ pub(crate) fn write_atomic_bytes(path: &Path, content: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", unique_token()));
     let tmp = PathBuf::from(tmp);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Keep the mode of a file being replaced, so a private (0600) file stays private. The
+    // temporary file starts as 0600 and takes that mode before any content is written, so the
+    // new content is never readable by others, even for a moment.
+    #[cfg(unix)]
+    let existing = fs::metadata(path).ok().map(|m| m.permissions());
+    #[cfg(unix)]
+    if existing.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
         .open(&tmp)
         .with_context(|| format!("creating {}", tmp.display()))?;
-    let written = file.write_all(content);
+    #[cfg(unix)]
+    if let Some(existing) = existing
+        && let Err(error) = file.set_permissions(existing)
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("setting permissions on {}", tmp.display()));
+    }
+    // Flush the data to disk before the rename, so a power loss cannot leave an empty file
+    // under the final name.
+    let written = file.write_all(content).and_then(|()| file.sync_all());
     drop(file);
     if let Err(error) = written {
         let _ = fs::remove_file(&tmp);
@@ -87,7 +106,10 @@ pub(crate) fn write_atomic_bytes(path: &Path, content: &[u8]) -> Result<()> {
     let mut last = None;
     for _ in 0..40 {
         match fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                sync_parent(path);
+                return Ok(());
+            }
             Err(e) => {
                 last = Some(e);
                 std::thread::sleep(std::time::Duration::from_millis(15));
@@ -96,6 +118,25 @@ pub(crate) fn write_atomic_bytes(path: &Path, content: &[u8]) -> Result<()> {
     }
     let _ = fs::remove_file(&tmp);
     Err(last.unwrap()).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Makes a rename durable on Unix by syncing the parent directory. Best effort: some file
+/// systems refuse to sync a directory, and the file itself is already on disk. Windows has
+/// no equivalent for directories, so this does nothing there.
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 pub const PATHS_FILE: &str = "paths.json";
@@ -320,7 +361,7 @@ impl Home {
             done.push("created .gitattributes (keeps LF with core.autocrlf=true)".into());
         }
         if !self.root.join(".git").exists() && git::available() {
-            let ok = Command::new("git")
+            let ok = crate::git::command()
                 .arg("-C")
                 .arg(&self.root)
                 .args(["init", "-q"])
@@ -761,8 +802,10 @@ impl Dossier {
             }
             let kept = candidates - moving.iter().filter(|m| **m).count();
 
+            // Check every destination before the first move, so a name collision never leaves
+            // the archive half done.
             let archive = self.archive_dir();
-            let mut moved = Vec::new();
+            let mut plan = Vec::new();
             for (flag, (path, task)) in moving.iter().zip(files) {
                 if !*flag {
                     continue;
@@ -773,11 +816,18 @@ impl Dossier {
                 let dest = archive.join(name);
                 if dest.exists() {
                     bail!(
-                        "{} already exists; resolve it before archiving",
+                        "{} already exists; resolve it before archiving (nothing was moved)",
                         dest.display()
                     );
                 }
-                fs::create_dir_all(&archive)?;
+                plan.push((path, dest, task));
+            }
+            if !plan.is_empty() {
+                fs::create_dir_all(&archive)
+                    .with_context(|| format!("creating {}", archive.display()))?;
+            }
+            let mut moved = Vec::new();
+            for (path, dest, task) in plan {
                 fs::rename(&path, &dest)
                     .with_context(|| format!("moving {} to the archive", path.display()))?;
                 moved.push(task);
@@ -939,7 +989,13 @@ impl Dossier {
         self.with_lock(|| {
             let mut files = self.task_files()?;
             files.sort_by(|(pa, a), (pb, b)| (a.id, &a.created, pa).cmp(&(b.id, &b.created, pb)));
-            let mut next = files.iter().map(|(_, t)| t.id).max().unwrap_or(0);
+            let archived = self.archived_tasks()?;
+            let mut next = files
+                .iter()
+                .map(|(_, t)| t.id)
+                .chain(archived.iter().map(|t| t.id))
+                .max()
+                .unwrap_or(0);
             let mut seen = std::collections::HashSet::new();
             let mut duplicates = std::collections::HashSet::new();
             for (_, task) in &files {
@@ -1008,13 +1064,8 @@ impl Dossier {
         }
         self.with_lock(|| {
             let tasks = self.tasks()?;
-            let id = tasks
-                .iter()
-                .map(|task| task.id)
-                .max()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| anyhow!("task ids exhausted"))?;
+            // Archived tasks keep their numbers, so a new task never reuses one.
+            let id = self.next_id()?;
             let mut task = Task::new(id, title, &date::today());
             task.key = Some(unique_token());
             configure(&mut task)?;
@@ -1365,6 +1416,35 @@ mod tests {
         let t = Task::new(12, "Fix: the *login* redirect (Chrome)!", "2026-11-25");
         assert_eq!(file_name(&t), "0012-fix-the-login-redirect-chrome.md");
         assert_eq!(file_name(&Task::new(3, "###", "x")), "0003.md");
+    }
+
+    #[test]
+    fn write_atomic_replaces_content() {
+        let dir = std::env::temp_dir().join(format!("sb-test-atomic-{}", unique_token()));
+        let file = dir.join("a.txt");
+        write_atomic(&file, "one\n").unwrap();
+        write_atomic(&file, "two\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "two\n");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file left"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_the_mode_of_a_replaced_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sb-test-mode-{}", unique_token()));
+        let file = dir.join("config.json");
+        write_atomic(&file, "{}\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&file, "{\"a\":1}\n").unwrap();
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

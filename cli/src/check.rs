@@ -13,7 +13,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 
 pub const IGNORE_FILE: &str = ".sbcheck-ignore";
@@ -49,7 +48,12 @@ struct Rule {
     re: Regex,
     /// Index of the capture group that holds the value; 0 is the whole match.
     group: usize,
+    /// The value is unquoted, so it must also look like a secret rather than code or a word.
+    bare: bool,
 }
+
+/// Credential names, optionally after an identifier prefix such as `DB_` or `aws_secret_`.
+const CREDENTIAL_NAME: &str = r"(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*(?:password|passwd|pwd|secret|secret[_-]?key|api[_-]?key|access[_-]?key|auth[_-]?token|client[_-]?secret)\b";
 
 fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
@@ -59,7 +63,14 @@ fn rules() -> &'static [Rule] {
             kind,
             re: Regex::new(pattern).expect("valid rule pattern"),
             group,
+            bare: false,
         };
+        let quoted = format!(r#"(?i){CREDENTIAL_NAME}["']?\s*[:=]\s*["']([^"'\s]{{8,}})["']"#);
+        // An unquoted value (`.env`, YAML, INI) ends at whitespace, a comment, a separator,
+        // a closing quote or the end of the line. It never starts like a reference or code.
+        let bare = format!(
+            r#"(?i){CREDENTIAL_NAME}["']?\s*[:=]\s*([A-Za-z0-9_+][^"'\s#,;(){{}}\[\]<>`]{{7,}})(?:[\s#,;"'`]|$)"#
+        );
         vec![
             r("private-key", Kind::Secret, r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----", 0),
             r("aws-access-key", Kind::Secret, r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", 0),
@@ -69,12 +80,11 @@ fn rules() -> &'static [Rule] {
             r("slack-token", Kind::Secret, r"\bxox[abprs]-[A-Za-z0-9-]{10,}", 0),
             r("google-api-key", Kind::Secret, r"\bAIza[0-9A-Za-z_-]{35}\b", 0),
             r("stripe-live-key", Kind::Secret, r"\b(?:sk|rk)_live_[0-9A-Za-z]{20,}", 0),
-            r(
-                "credential-assignment",
-                Kind::Secret,
-                r#"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|client[_-]?secret)\b["']?\s*[:=]\s*["']([^"'\s]{8,})["']"#,
-                1,
-            ),
+            r("credential-assignment", Kind::Secret, &quoted, 1),
+            Rule {
+                bare: true,
+                ..r("credential-assignment", Kind::Secret, &bare, 1)
+            },
             r("url-credentials", Kind::Secret, r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:([^/\s:@]{6,})@", 1),
             r("email", Kind::Personal, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", 0),
             r("home-path", Kind::Personal, r#"(?i)\b[A-Z]:[\\/]{1,2}Users[\\/]{1,2}([^\\/\s'"<>`|:*?,;()]+)"#, 1),
@@ -83,32 +93,44 @@ fn rules() -> &'static [Rule] {
     })
 }
 
-const PLACEHOLDERS: &[&str] = &[
+/// Words that mark a whole value, or one of its words, as a placeholder.
+const PLACEHOLDER_WORDS: &[&str] = &[
     "example",
+    "examples",
     "changeme",
-    "change-me",
     "placeholder",
-    "your",
-    "xxx",
-    "***",
-    "...",
-    "<",
-    "${",
-    "{{",
-    "%",
-    "$(",
     "redacted",
     "dummy",
     "sample",
-    "secret",
-    "password",
-    "token",
-    "test",
     "fake",
     "mock",
     "fixture",
     "synthetic",
+    "test",
+    "tests",
+    "testing",
+    "todo",
+    "tbd",
+    "xxx",
 ];
+/// Whole values (separators removed) that name a credential instead of holding one.
+const PLACEHOLDER_VALUES: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "accesskey",
+    "secretkey",
+    "authtoken",
+    "clientsecret",
+    "mypassword",
+    "mysecret",
+    "yoursecret",
+    "yourpassword",
+];
+/// Template and masking markers: `${VAR}`, `{{ var }}`, `$(command)`, `***`, `...`.
+const PLACEHOLDER_MARKERS: &[&str] = &["${", "{{", "$(", "***", "..."];
 const SAFE_EMAIL_DOMAINS: &[&str] = &[
     "example.com",
     "example.org",
@@ -164,9 +186,59 @@ const GENERIC_USERS: &[&str] = &[
 
 fn is_placeholder(value: &str) -> bool {
     let v = value.to_lowercase();
+    let first = v.chars().next().unwrap_or('x');
+    let compact: String = v
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | '.'))
+        .collect();
+    let windows_var = v.len() > 2
+        && v.starts_with('%')
+        && v.ends_with('%')
+        && v[1..v.len() - 1]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
     v.starts_with('$')
-        || PLACEHOLDERS.iter().any(|p| v.contains(p))
-        || v.chars().all(|c| c == v.chars().next().unwrap_or('x'))
+        || v.starts_with("your")
+        || compact.starts_with("changeme")
+        || v.starts_with('<')
+        || (v.contains('<') && v.contains('>'))
+        || windows_var
+        || PLACEHOLDER_MARKERS.iter().any(|m| v.contains(m))
+        || v.chars().all(|c| c == first)
+        || v.chars().all(|c| matches!(c, 'x' | '*' | '-' | '_' | '.'))
+        || PLACEHOLDER_VALUES.contains(&compact.as_str())
+        || v.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| PLACEHOLDER_WORDS.contains(&word))
+}
+
+/// An unquoted value that looks like a secret: letters with digits or symbols, and not an
+/// identifier, a path or an address.
+fn looks_like_secret(value: &str) -> bool {
+    static IDENTIFIER: OnceLock<Regex> = OnceLock::new();
+    let identifier = IDENTIFIER.get_or_init(|| {
+        Regex::new(r"^(?:[A-Za-z_]\w*(?:(?:\.|::|->)[A-Za-z_]\w*)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$")
+            .expect("valid identifier pattern")
+    });
+    let letters = value.chars().any(|c| c.is_ascii_alphabetic());
+    let digits = value.chars().any(|c| c.is_ascii_digit());
+    let symbols = value
+        .chars()
+        .any(|c| matches!(c, '!' | '@' | '%' | '^' | '&' | '*' | '+' | '=' | '~' | '?'));
+    letters
+        && (digits || symbols)
+        && !value.contains("://")
+        && !looks_like_path(value)
+        && !identifier.is_match(value)
+}
+
+/// A file path rather than a key: absolute, home-relative or explicitly relative. Base64 keys
+/// such as AWS secret access keys contain `/` in the middle, so a slash alone is not a path.
+fn looks_like_path(value: &str) -> bool {
+    ["/", "./", "../", "~/", ".\\", "..\\"]
+        .iter()
+        .any(|prefix| value.starts_with(prefix))
+        || value.as_bytes().get(1..3) == Some(b":\\")
+        || value.as_bytes().get(1..3) == Some(b":/")
 }
 
 /// What a scan knows beyond the line itself.
@@ -250,6 +322,7 @@ fn accepted(
     }
     match rule.name {
         "credential-assignment" if is_test_path(path) => false,
+        "credential-assignment" if rule.bare => !is_placeholder(value) && looks_like_secret(value),
         "credential-assignment" | "url-credentials" => !is_placeholder(value),
         "email" => {
             let before = line[..start].chars().next_back();
@@ -386,8 +459,34 @@ pub fn scan_line(
     out
 }
 
+/// Every finding in the lines of one file. The ignore file is scanned too, with the
+/// fingerprint at the start of each line left out: a secret pasted into it is published.
+fn scan_text(path: &str, text: &str, surface: &str, scope: &Scope, out: &mut Vec<Finding>) {
+    for (i, line) in text.lines().enumerate() {
+        let line = if path == IGNORE_FILE {
+            without_fingerprint(line)
+        } else {
+            line.into()
+        };
+        out.extend(scan_line(path, i + 1, &line, surface, scope));
+    }
+}
+
+/// An ignore-file line with its leading fingerprint blanked out.
+fn without_fingerprint(line: &str) -> std::borrow::Cow<'_, str> {
+    let start = line.len() - line.trim_start().len();
+    let end = line[start..]
+        .find(|c: char| c.is_whitespace() || c == '#')
+        .map_or(line.len(), |n| start + n);
+    let token = &line[start..end];
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+        return line.into();
+    }
+    format!("{}{}", " ".repeat(end), &line[end..]).into()
+}
+
 pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
+    let out = crate::git::command()
         .arg("--no-replace-objects")
         .arg("-C")
         .arg(root)
@@ -454,16 +553,11 @@ fn scan_working(root: &Path, scope: &Scope, out: &mut Vec<Finding>) -> Result<us
     files.dedup();
     let mut scanned = 0;
     for f in files {
-        if f == IGNORE_FILE {
-            continue;
-        }
         let Some(text) = read_text(&root.join(f)) else {
             continue;
         };
         scanned += 1;
-        for (i, line) in text.lines().enumerate() {
-            out.extend(scan_line(f, i + 1, line, "working", scope));
-        }
+        scan_text(f, &text, "working", scope, out);
     }
     Ok(scanned)
 }
@@ -518,17 +612,11 @@ pub(crate) fn scan_git_commits(
                 continue;
             }
             let name = String::from_utf8_lossy(name);
-            if name == IGNORE_FILE {
-                continue;
-            }
             let blob = git_bytes(root, &["cat-file", "blob", object])?;
             if blob.iter().take(8192).any(|byte| *byte == 0) {
                 continue;
             }
-            let text = String::from_utf8_lossy(&blob);
-            for (line, content) in text.lines().enumerate() {
-                out.extend(scan_line(&name, line + 1, content, commit, scope));
-            }
+            scan_text(&name, &String::from_utf8_lossy(&blob), commit, scope, out);
         }
     }
     Ok(count)
@@ -794,6 +882,139 @@ mod tests {
             ["url-credentials"]
         );
         assert!(rules_on("https://user:tok@github.com/owner/name").is_empty());
+    }
+
+    #[test]
+    fn credential_names_with_identifier_prefixes() {
+        for line in [
+            j(&[r#"DB_PASSWORD="s3cret"#, r#"Value9""#]),
+            j(&["POSTGRES_PASSWORD: 'K9xv", "Lm2qWt'"]),
+            j(&[r#"aws_secret_access_key = "wJal"#, r#"rXUtnFEMI7K9q""#]),
+            j(&[r#"export MY_APP_API_KEY="q7Rt"#, r#"Zp3LmN""#]),
+            j(&[r#"{"client-secret": "Zx81"#, r#"Qw7Lp2"}"#]),
+        ] {
+            assert_eq!(rules_on(&line), ["credential-assignment"], "{line}");
+        }
+        // A longer name that only contains the keyword is something else.
+        assert!(rules_on(&j(&[r#"password_hash_algo = "argon"#, r#"2id-v19""#])).is_empty());
+        assert!(rules_on(&j(&[r#"xpassword = "s3cret"#, r#"Value9""#])).is_empty());
+    }
+
+    #[test]
+    fn unquoted_credential_values() {
+        for line in [
+            j(&["SECRET_KEY=abcd", "1234efgh"]),
+            j(&["DB_PASSWORD=Zq8wL", "m4tRv # production"]),
+            j(&["password: Hunter", "2Hunter2"]),
+            j(&["api_key = Qm9vL", "2xKp+Zt=="]),
+            j(&["Server=db;Password=Pa55", "w0rdXy;Database=app"]),
+            j(&["aws_secret_access_key = Zk3rT", "q/Lm9Wx2/Pv7Yb4Nc8"]),
+        ] {
+            assert_eq!(rules_on(&line), ["credential-assignment"], "{line}");
+        }
+        for line in [
+            "password = None",
+            "secret: true",
+            "password=$PASSWORD",
+            "password: ${DB_PASSWORD}",
+            "password = os.environ[\"DB_PASSWORD\"]",
+            "password = config.password",
+            "password = settings.db_password2",
+            "secret_key = self.config2.secret_key",
+            "SECRET_KEY=SECRET_KEY_V2",
+            "api_key = get_api_key()",
+            "let password = format!(\"{user}\");",
+            "password: String,",
+            "password: &'static str,",
+            "secret = secret::Secret2::new(x)",
+            "password_file=/run/secrets/db1",
+            "password = ./secrets/db1.txt",
+            "secret_key: ~/keys/app2.pem",
+            "password=C:/vault/pass2.txt",
+            "secret: https://vault.example.invalid/v1/kv",
+            "DB_PASSWORD=changeme123",
+            "API_KEY=your_api_key_2",
+            "PASSWORD=%DB_PASSWORD%",
+            "password: <password1>",
+            "if password == expected2:",
+            "password := lookup2(x)",
+            "passwords = abc12345xyz",
+        ] {
+            assert!(rules_on(line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn placeholders_are_whole_values_or_clear_patterns() {
+        for value in [
+            "${DB_PASSWORD}",
+            "$DB_PASSWORD",
+            "$(cat secret.txt)",
+            "{{ db_password }}",
+            "<your-token>",
+            "your-api-key-here",
+            "xxxxxxxx",
+            "XXXX-XXXX-XXXX",
+            "********",
+            "changeme",
+            "change-me",
+            "example-password",
+            "dummy_value_1",
+            "test",
+            "my-test-key",
+            "%DB_PASSWORD%",
+            "PASSWORD",
+            "secret_key",
+            "abc...xyz",
+        ] {
+            assert!(is_placeholder(value), "{value}");
+        }
+        for value in [
+            "p%40ssw0rd99",
+            "Latest2024!x",
+            "Contest2024x",
+            "Tokenizer9z",
+            "Passwordless7",
+            "s3cr3tValue",
+            "Yo9urmom",
+        ] {
+            assert!(!is_placeholder(value), "{value}");
+        }
+        assert_eq!(
+            rules_on(&j(&[r#"password = "p%40ss"#, r#"w0rd99""#])),
+            ["credential-assignment"]
+        );
+        assert_eq!(
+            rules_on(&j(&[r#"password: "Latest"#, r#"2024!x""#])),
+            ["credential-assignment"]
+        );
+        assert_eq!(
+            rules_on(&j(&["https://bob:p%40ss", "w0rd99@host", ".io/x"])),
+            ["url-credentials"]
+        );
+        assert!(rules_on("https://bob:password@host.io/x").is_empty());
+    }
+
+    #[test]
+    fn ignore_file_lines_lose_only_their_fingerprint() {
+        assert_eq!(
+            without_fingerprint("0123456789abcdef  reviewed"),
+            "                  reviewed"
+        );
+        assert_eq!(without_fingerprint("  abcdef01# note"), "          # note");
+        assert_eq!(without_fingerprint("reason only"), "reason only");
+        assert_eq!(without_fingerprint(""), "");
+        let token = j(&["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)]);
+        let found = |line: &str| {
+            let mut out = Vec::new();
+            scan_text(IGNORE_FILE, line, "working", &Scope::default(), &mut out);
+            out.into_iter().map(|f| f.rule).collect::<Vec<_>>()
+        };
+        assert!(found("0123456789abcdef  reviewed: public address").is_empty());
+        assert_eq!(
+            found(&format!("0123456789abcdef  rotated {token}")),
+            ["github-token"]
+        );
     }
 
     #[test]

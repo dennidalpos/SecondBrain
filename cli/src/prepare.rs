@@ -141,6 +141,16 @@ pub(crate) fn run(
         "Local runner commits authorized: {}",
         if commit { "yes" } else { "no" }
     )?;
+    let accept = if answers.accept.is_empty() {
+        original.accept.as_deref()
+    } else {
+        Some(answers.accept.as_str())
+    };
+    writeln!(
+        output,
+        "Programs sb run lets Claude Code or Gemini CLI run (plus any --allow-cmd): {}",
+        crate::run::describe_commands(accept, &answers.commands)
+    )?;
     let ready = loop {
         match ask(
             input,
@@ -161,6 +171,11 @@ pub(crate) fn run(
                     }
                 }
                 writeln!(output, "{}", answers.handoff())?;
+                writeln!(
+                    output,
+                    "Programs sb run lets Claude Code or Gemini CLI run (plus any --allow-cmd): {}",
+                    crate::run::describe_commands(accept, &answers.commands)
+                )?;
             }
             "hold" => break false,
             "" | "cancel" => return Ok(format!("Task #{id} left unchanged.\n")),

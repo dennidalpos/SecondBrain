@@ -1,0 +1,318 @@
+//! Regression tests for task numbering, archiving, export targets, bundled skills and
+//! pointer files, on temporary homes and temporary Git repositories.
+
+use clap::Parser;
+use secondbrain::cli::{Cli, run};
+use secondbrain::doctor::{self, Options, State};
+use secondbrain::mcp_install::{Dirs, Launch};
+use secondbrain::store::Home;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn temp(name: &str) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!("sb-fix-{name}-{}-{nanos}-{n}", std::process::id()));
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn git_repo(remote: &str) -> PathBuf {
+    let p = temp("repo");
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&p)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", remote]);
+    p
+}
+
+fn sb(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
+    argv.extend_from_slice(args);
+    run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap()
+}
+
+fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
+    argv.extend_from_slice(args);
+    format!(
+        "{:#}",
+        run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap_err()
+    )
+}
+
+fn dossier_dir(home: &Path) -> PathBuf {
+    fs::read_dir(home.join("repos"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+}
+
+/// Dates the `updated:` line of the task files whose name starts with one of `prefixes`.
+fn make_old(dossier: &Path, prefixes: &[&str]) {
+    for entry in fs::read_dir(dossier.join("tasks")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if prefixes.iter().any(|p| name.starts_with(p)) {
+            let text = fs::read_to_string(&path).unwrap();
+            let old: Vec<String> = text
+                .lines()
+                .map(|l| {
+                    if l.starts_with("updated: ") {
+                        "updated: 2020-01-01".to_string()
+                    } else {
+                        l.to_string()
+                    }
+                })
+                .collect();
+            fs::write(&path, old.join("\n") + "\n").unwrap();
+        }
+    }
+}
+
+#[test]
+fn archived_task_numbers_are_never_reused() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/numbers.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Keep me open"]);
+    sb(&home, &repo, &["task", "add", "Done two"]);
+    sb(&home, &repo, &["task", "add", "Done three"]);
+    sb(&home, &repo, &["task", "done", "2"]);
+    sb(&home, &repo, &["task", "done", "3"]);
+    let dossier = dossier_dir(&home);
+    make_old(&dossier, &["0002", "0003"]);
+    let out = sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    assert!(out.contains("Archived 2 done task(s)"), "{out}");
+
+    let added = sb(&home, &repo, &["task", "add", "After the archive"]);
+    assert!(added.contains("#4"), "{added}");
+    assert!(!added.contains("#2"), "{added}");
+}
+
+#[test]
+fn renumbering_skips_archived_numbers() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/renumber.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "First"]);
+    sb(&home, &repo, &["task", "add", "Second"]);
+    sb(&home, &repo, &["task", "add", "Archived"]);
+    sb(&home, &repo, &["task", "done", "3"]);
+    let dossier = dossier_dir(&home);
+    make_old(&dossier, &["0003"]);
+    sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    // Give the second task the number of the first: a duplicate to renumber.
+    let second = fs::read_dir(dossier.join("tasks"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_str().unwrap().starts_with("0002"))
+        .unwrap();
+    let text = fs::read_to_string(&second)
+        .unwrap()
+        .replacen("id: 2\n", "id: 1\n", 1);
+    assert!(text.contains("id: 1\n"), "{text}");
+    fs::write(&second, text).unwrap();
+
+    let store = Home {
+        root: home.to_path_buf(),
+    };
+    let d = store.resolve_repo(None, &repo).unwrap();
+    let moved = d.renumber_duplicates().unwrap();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(moved[0].1, 4, "{moved:?}");
+}
+
+#[test]
+fn archive_checks_every_destination_before_moving() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/collide.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Alpha"]);
+    sb(&home, &repo, &["task", "add", "Beta"]);
+    sb(&home, &repo, &["task", "done", "1"]);
+    sb(&home, &repo, &["task", "done", "2"]);
+    let dossier = dossier_dir(&home);
+    make_old(&dossier, &["0001", "0002"]);
+    // A file already in the archive under the name of the second task.
+    let beta = fs::read_dir(dossier.join("tasks"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_str().unwrap().starts_with("0002"))
+        .unwrap();
+    let archive = dossier.join("tasks-archive");
+    fs::create_dir_all(&archive).unwrap();
+    fs::write(archive.join(beta.file_name().unwrap()), "placeholder\n").unwrap();
+
+    let error = sb_err(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    assert!(error.contains("already exists"), "{error}");
+    let left = fs::read_dir(dossier.join("tasks"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .and_then(|x| x.to_str())
+                == Some("md")
+        })
+        .count();
+    assert_eq!(left, 2, "no task may move when one destination collides");
+    assert_eq!(fs::read_dir(&archive).unwrap().count(), 1);
+}
+
+#[test]
+fn text_export_refuses_a_repository_target_and_an_existing_file() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/export.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+
+    // A relative --out resolves against the working folder, which is the repository here.
+    let inside = sb_err(&home, &repo, &["export", "--out", "dossier.md"]);
+    assert!(inside.contains("inside a Git repository"), "{inside}");
+    assert!(!repo.join("dossier.md").exists());
+    let nested = sb_err(
+        &home,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "json",
+            "--out",
+            "sub/dir/dossier.json",
+        ],
+    );
+    assert!(nested.contains("inside a Git repository"), "{nested}");
+
+    let outside = temp("export-out");
+    let target = outside.join("dossier.md");
+    fs::write(&target, "keep me\n").unwrap();
+    let exists = sb_err(&home, &repo, &["export", "--out", target.to_str().unwrap()]);
+    assert!(exists.contains("exists already"), "{exists}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep me\n");
+
+    let fresh = outside.join("fresh.md");
+    let out = sb(&home, &repo, &["export", "--out", fresh.to_str().unwrap()]);
+    assert!(out.contains("Wrote"), "{out}");
+    assert!(fresh.is_file());
+}
+
+#[test]
+fn bundled_skills_cannot_be_removed_or_replaced() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/skills.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["skill", "update"]);
+    let stored = home
+        .join("skills")
+        .join("review-checklist")
+        .join("SKILL.md");
+    let before = fs::read_to_string(&stored).unwrap();
+
+    let removed = sb_err(&home, &repo, &["skill", "remove", "review-checklist"]);
+    assert!(removed.contains("shipped with sb"), "{removed}");
+    assert!(stored.is_file());
+
+    let file = temp("skill-src").join("SKILL.md");
+    fs::write(&file, "---\nname: x\ndescription: Mine\n---\nBody\n").unwrap();
+    let replaced = sb_err(
+        &home,
+        &repo,
+        &[
+            "skill",
+            "add",
+            "review-checklist",
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(replaced.contains("shipped with sb"), "{replaced}");
+    assert_eq!(fs::read_to_string(&stored).unwrap(), before);
+
+    // Other names still work.
+    sb(
+        &home,
+        &repo,
+        &[
+            "skill",
+            "add",
+            "my-review",
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(sb(&home, &repo, &["skill", "remove", "my-review"]).contains("Removed"));
+}
+
+#[test]
+fn doctor_fix_does_not_create_pointer_files_left_out() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/pointers.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--files", "agents"]);
+    assert!(repo.join("AGENTS.md").is_file());
+    assert!(!repo.join("CLAUDE.md").exists());
+
+    let user = temp("user");
+    let dirs = Dirs {
+        config: user.join("config"),
+        local: None,
+        home: user,
+    };
+    let launch = Launch {
+        command: std::env::current_exe().unwrap().display().to_string(),
+        sb_home: Some(home.display().to_string()),
+    };
+    let found = doctor::run(
+        &Home {
+            root: home.to_path_buf(),
+        },
+        &Options {
+            fix: true,
+            launch: &launch,
+            dirs: &dirs,
+            external: false,
+        },
+    )
+    .unwrap();
+    assert!(!repo.join("CLAUDE.md").exists());
+    assert!(!repo.join("GEMINI.md").exists());
+    for name in ["CLAUDE.md", "GEMINI.md"] {
+        assert!(
+            found.iter().any(|f| f.state == State::Manual
+                && f.text.contains(&format!("{name} is missing"))
+                && f.text.contains("sb add")),
+            "{found:?}"
+        );
+    }
+
+    // The command in the finding creates the file when the user wants it.
+    let root = repo.display().to_string();
+    sb(&home, &repo, &["add", &root, "--files", "claude"]);
+    assert_eq!(
+        fs::read_to_string(repo.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+}

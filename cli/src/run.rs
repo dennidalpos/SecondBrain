@@ -6,6 +6,15 @@
 //! sandbox; they never commit or push;
 //! `sb` commits each task's changes locally and never pushes. A task whose programs are not
 //! on the PATH is skipped before it starts. The person reviews and merges the branch.
+//!
+//! The allowed list limits only the agent's own shell tool. Programs taken from a task never
+//! include shells, interpreters or wrappers (`sh`, `python`, `env`, ...), which would run
+//! anything, unless the owner passes them with `--allow-cmd`; `git` taken from a task is
+//! limited to `git status`, `git diff`, `git log` and `git show`. This is best effort, not a
+//! sandbox: a build tool a task names (`cargo run`, `npm exec`, `make`) can still run code, and
+//! Git runs what `.git/config` configures. The list does not apply to the acceptance command,
+//! which `sb` itself runs through the system shell, nor to Git hooks or anything else the
+//! repository configures.
 
 mod cycle;
 mod process;
@@ -416,15 +425,7 @@ pub fn runnable(d: &Dossier, only: Option<u32>, limit: Option<usize>) -> Result<
 
 /// Runs the acceptance command and returns its status, summary and recent output.
 fn check_accept(root: &Path, command: &str, timeout: Duration) -> Result<(bool, String, String)> {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", command]);
-        c
-    };
+    let mut cmd = shell_command(command);
     cmd.current_dir(root);
     let capture = process::capture(cmd, None, timeout)
         .with_context(|| format!("running the acceptance command `{command}`"))?;
@@ -460,6 +461,54 @@ fn check_accept(root: &Path, command: &str, timeout: Duration) -> Result<(bool, 
     }
 }
 
+/// The system shell running `command` exactly as written. On Windows the line goes to
+/// `cmd.exe` unescaped: `/S /C "<line>"` strips only the outer quotes, so inner quotes reach
+/// the programs intact (std's argument quoting would escape them).
+fn shell_command(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let mut c = Command::new("cmd");
+        c.raw_arg(format!("/D /S /C \"{command}\""));
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("sh");
+        c.args(["-c", command]);
+        c
+    }
+}
+
+/// Runs git with a deadline, for steps that can start hooks or a signing program.
+fn git_timed(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+    let mut command = crate::git::command();
+    command.arg("-C").arg(root).args(args);
+    let capture = process::capture(command, None, timeout)
+        .with_context(|| format!("running git {}", args.join(" ")))?;
+    let stdout = String::from_utf8_lossy(&capture.stdout).trim().to_string();
+    match capture.status {
+        Some(status) if status.success() => Ok(stdout),
+        Some(status) => {
+            let stderr = String::from_utf8_lossy(&capture.stderr);
+            let detail = format!("{}\n{stdout}", stderr.trim());
+            bail!(
+                "git {} failed ({}): {}",
+                args.join(" "),
+                status
+                    .code()
+                    .map_or("no exit code".into(), |c| format!("exit {c}")),
+                tail(detail.trim(), 2_000)
+            )
+        }
+        None => bail!(
+            "git {} did not finish within {} seconds and was stopped; if Git now reports that .git/index.lock exists, check that no Git process is running and delete that file",
+            args.join(" "),
+            timeout.as_secs()
+        ),
+    }
+}
+
 fn tail(text: &str, chars: usize) -> &str {
     let start = text
         .char_indices()
@@ -472,68 +521,269 @@ fn tail(text: &str, chars: usize) -> &str {
 /// Shell builtins that need no program on the PATH.
 const BUILTINS: &[&str] = &["cd", "echo", "set", "exit", "true", "false", "test"];
 
+/// Shells, interpreters and wrappers: each runs any other command, so allowing one would
+/// allow everything. A task never grants them; only `--allow-cmd` does.
+const UNRESTRICTED: &[&str] = &[
+    // Shells.
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "csh",
+    "tcsh",
+    "nu",
+    "busybox",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "wsl",
+    // Interpreters and package runners.
+    "python",
+    "python3",
+    "pythonw",
+    "py",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "node",
+    "npx",
+    "deno",
+    "bun",
+    "bunx",
+    "uvx",
+    "pipx",
+    // Wrappers that run another command.
+    "env",
+    "xargs",
+    "sudo",
+    "doas",
+    "nohup",
+    "timeout",
+    "nice",
+    "watch",
+    "script",
+    "find",
+    "awk",
+    "gawk",
+    "start",
+];
+
+/// True for a program in [`UNRESTRICTED`] or a versioned Python such as `python3.12`.
+fn is_unrestricted(lower: &str) -> bool {
+    UNRESTRICTED.contains(&lower)
+        || lower.strip_prefix("python").is_some_and(|rest| {
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+}
+
+/// The read-only Git commands a task's `git` maps to; anything else needs `--allow-cmd git`.
+const GIT_READ_ONLY: &[&str] = &["git status", "git diff", "git log", "git show"];
+
 /// The program a command word names: no folder, no `.exe`, and only plain characters so it is
 /// safe inside a permission pattern.
 fn program_name(word: &str) -> Option<String> {
     let base = word.rsplit(['/', '\\']).next()?;
-    let base = base.strip_suffix(".exe").unwrap_or(base);
+    let base = match base.len().checked_sub(4) {
+        Some(at) if base.is_char_boundary(at) && base[at..].eq_ignore_ascii_case(".exe") => {
+            &base[..at]
+        }
+        _ => base,
+    };
     let plain = base
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     (!base.is_empty() && plain && !BUILTINS.contains(&base)).then(|| base.to_string())
 }
 
-/// The programs a command line runs, such as `cargo fmt && cargo test`.
+/// `NAME=value`, a variable assignment in front of a command.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// The programs a command line runs, such as `cargo fmt && RUST_LOG=1 cargo test`.
 fn programs_in(command: &str) -> Vec<String> {
     command
         .split(['&', '|', ';', '\n'])
-        .filter_map(|part| split_command(part).into_iter().next())
+        .filter_map(|part| {
+            split_command(part)
+                .into_iter()
+                .find(|word| !is_assignment(word))
+        })
         .filter_map(|word| program_name(&word))
         .collect()
 }
 
-/// The programs listed under **Commands** in a task's handoff (comma separated).
+/// The program names in a **Commands** answer such as `cargo, npm and git`: words split on
+/// commas, semicolons, whitespace and the words "and"/"or", surrounding punctuation removed,
+/// `NAME=value` assignments skipped; none, none needed, n/a and - mean no program.
+pub(crate) fn command_programs(answer: &str) -> Vec<String> {
+    let trimmed = answer
+        .trim()
+        .trim_matches(|c: char| c.is_ascii_punctuation() && c != '-')
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        trimmed.as_str(),
+        "" | "none" | "none needed" | "n/a" | "na" | "-"
+    ) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for word in answer.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        let word = word.trim_matches(|c: char| {
+            c.is_ascii_punctuation() && !matches!(c, '-' | '_' | '/' | '\\' | '=')
+        });
+        if !word.chars().any(|c| c.is_ascii_alphanumeric())
+            || word.eq_ignore_ascii_case("n/a")
+            || word.eq_ignore_ascii_case("and")
+            || word.eq_ignore_ascii_case("or")
+            || word.eq_ignore_ascii_case("none")
+            || is_assignment(word)
+        {
+            continue;
+        }
+        if let Some(name) = program_name(word)
+            && !out.contains(&name)
+        {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// The **Commands** answer in a task's handoff: the lines after the label, up to a blank line.
 fn handoff_commands(body: &str) -> Vec<String> {
     let Some(section) = crate::prepare::handoff_section(body) else {
         return Vec::new();
     };
     let mut lines = section.lines();
-    lines
-        .find(|line| *line == "**Commands**")
-        .and_then(|_| lines.next())
-        .unwrap_or("")
-        .split([',', ';'])
-        .filter(|entry| !entry.trim().eq_ignore_ascii_case("none"))
-        .filter_map(|entry| split_command(entry).into_iter().next())
-        .filter_map(|word| program_name(&word))
-        .collect()
+    if lines.by_ref().all(|line| line != "**Commands**") {
+        return Vec::new();
+    }
+    let answer: Vec<&str> = lines.take_while(|line| !line.trim().is_empty()).collect();
+    command_programs(&answer.join("\n"))
+}
+
+/// What a task names, split into what it may run and what it may not grant by itself.
+#[derive(Debug, Default, PartialEq)]
+pub struct Allowed {
+    /// Programs (or `git <subcommand>` prefixes) the agent may run.
+    pub programs: Vec<String>,
+    /// Shells, interpreters and wrappers named by the task but left out; `--allow-cmd` adds them.
+    pub left_out: Vec<String>,
+}
+
+/// Sorts names taken from a task (`explicit` false) or from `--allow-cmd` (`explicit` true)
+/// into the allowed list: from a task, `git` becomes its read-only commands and shells,
+/// interpreters and wrappers are left out.
+fn admit(allowed: &mut Allowed, name: String, explicit: bool) {
+    let push = |list: &mut Vec<String>, entry: String| {
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
+    };
+    let lower = name.to_ascii_lowercase();
+    if explicit {
+        allowed.left_out.retain(|p| !p.eq_ignore_ascii_case(&name));
+        if lower == "git" {
+            allowed
+                .programs
+                .retain(|p| !GIT_READ_ONLY.contains(&p.as_str()));
+        }
+        push(&mut allowed.programs, name);
+    } else if is_unrestricted(&lower) {
+        if !allowed
+            .programs
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&name))
+        {
+            push(&mut allowed.left_out, name);
+        }
+    } else if lower == "git" {
+        if !allowed
+            .programs
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("git"))
+        {
+            for entry in GIT_READ_ONLY {
+                push(&mut allowed.programs, (*entry).to_string());
+            }
+        }
+    } else {
+        push(&mut allowed.programs, name);
+    }
 }
 
 /// What an agent may run for one task: the acceptance command, the handoff **Commands** and
-/// `--allow-cmd`, each program once.
-pub fn allowed_programs(t: &Task, extra: &[String]) -> Vec<String> {
-    let mut all = Vec::new();
+/// `--allow-cmd`, each entry once (see [`admit`] for what a task cannot grant).
+pub fn allowed_for(t: &Task, extra: &[String]) -> Allowed {
+    let mut allowed = Allowed::default();
+    for name in extra.iter().filter_map(|e| program_name(e.trim())) {
+        admit(&mut allowed, name, true);
+    }
     let named = t
         .accept
         .iter()
         .flat_map(|a| programs_in(a))
-        .chain(handoff_commands(&t.body))
-        .chain(extra.iter().filter_map(|e| program_name(e)));
-    for p in named {
-        if !all.contains(&p) {
-            all.push(p);
-        }
+        .chain(handoff_commands(&t.body));
+    for name in named {
+        admit(&mut allowed, name, false);
     }
-    all
+    allowed
+}
+
+/// The programs of [`allowed_for`].
+pub fn allowed_programs(t: &Task, extra: &[String]) -> Vec<String> {
+    allowed_for(t, extra).programs
+}
+
+/// One line describing what a task may run, for `--dry-run` and `sb task prepare`.
+pub(crate) fn describe_allowed(allowed: &Allowed) -> String {
+    let mut s = if allowed.programs.is_empty() {
+        "no shell programs".to_string()
+    } else {
+        allowed.programs.join(", ")
+    };
+    if !allowed.left_out.is_empty() {
+        s.push_str(&format!(
+            " (left out: {}; shells, interpreters and wrappers need --allow-cmd)",
+            allowed.left_out.join(", ")
+        ));
+    }
+    s
+}
+
+/// What `sb task prepare` will let the agent run for an acceptance command and a
+/// **Commands** answer, before any `--allow-cmd`.
+pub(crate) fn describe_commands(accept: Option<&str>, answer: &str) -> String {
+    let mut allowed = Allowed::default();
+    for name in accept
+        .into_iter()
+        .flat_map(programs_in)
+        .chain(command_programs(answer))
+    {
+        admit(&mut allowed, name, false);
+    }
+    describe_allowed(&allowed)
 }
 
 /// Programs that are not on the PATH: a task needing them cannot be verified, so it is not started.
 fn missing_programs(programs: &[String]) -> Vec<String> {
-    programs
-        .iter()
-        .filter(|p| which(p).is_none())
-        .cloned()
-        .collect()
+    let mut missing: Vec<String> = Vec::new();
+    for program in programs {
+        let name = program.split_whitespace().next().unwrap_or(program);
+        if which(name).is_none() && !missing.iter().any(|m| m == name) {
+            missing.push(name.to_string());
+        }
+    }
+    missing
 }
 
 /// What an agent may do in the shell during one task.
@@ -577,9 +827,14 @@ fn parse_version(text: &str) -> Option<(u64, u64)> {
 
 /// Whether this Gemini CLI understands `--policy`; an unknown version keeps `--allowed-tools`.
 fn gemini_supports_policy(agent: &Agent) -> bool {
-    let Ok(out) = Command::new(&agent.program).arg("--version").output() else {
+    let mut command = Command::new(&agent.program);
+    command.arg("--version");
+    let Ok(out) = process::capture(command, None, Duration::from_secs(20)) else {
         return false;
     };
+    if out.status.is_none() {
+        return false;
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     parse_version(&text).is_some_and(|v| v >= GEMINI_POLICY_FROM)
 }
@@ -735,7 +990,7 @@ fn verdicts<'a>(
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
+    let out = crate::git::command()
         .arg("-C")
         .arg(root)
         .args(args)
@@ -863,6 +1118,18 @@ pub fn run(
             tasks.len()
         );
         s.push_str(&ops::task_list_text(&tasks));
+        s.push_str(if custom {
+            "Programs each task names (a custom --agent-cmd gets no shell; Codex uses its sandbox instead):\n"
+        } else {
+            "Programs Claude Code or Gemini CLI may run for each task (Codex uses its sandbox instead):\n"
+        });
+        for t in &tasks {
+            s.push_str(&format!(
+                "  #{}: {}\n",
+                t.id,
+                describe_allowed(&allowed_for(t, &opts.allow_cmd))
+            ));
+        }
         if rounds > 0 {
             s.push_str(&format!(
                 "Each task gets up to {rounds} implementation round(s) with separate review.\n"
@@ -908,15 +1175,17 @@ pub fn run(
     if current == "HEAD" {
         bail!("HEAD is detached; check out a branch before `sb run`");
     }
-    let branch = if current.starts_with(BRANCH_PREFIX) {
-        current.clone()
+    // `base` is where the run branch started, for the closing `git log base..branch`.
+    let (branch, base) = if current.starts_with(BRANCH_PREFIX) {
+        (current.clone(), run_branch_base(&root_path, &current))
     } else {
         let name = format!("{BRANCH_PREFIX}{}", date::stamp());
         git(&root_path, &["switch", "-q", "-c", &name])?;
         progress(&format!("Created branch {name} from {current}"));
-        name
+        (name, Some(current.clone()))
     };
     let timeout = Duration::from_secs(opts.timeout_minutes.max(1).saturating_mul(60));
+    let hook_timeout = timeout.min(HOOK_TIMEOUT);
     let logs = d.dir.join("runs");
     let mut summary = Vec::new();
     let mut stopped_with_edits = false;
@@ -998,6 +1267,7 @@ pub fn run(
             progress,
             transcript: String::new(),
             reviewed_tree: None,
+            hook_timeout,
         };
         let result = prompt(&d, &root, &branch, &t, &shell).and_then(|input| {
             cycle.ensure_checkout()?;
@@ -1039,27 +1309,90 @@ pub fn run(
         if cycle.reviewed_tree.is_some() {
             (cycle.progress)("  verifying the reviewed tree before finalizing");
         }
-        let (detail, final_status, stop_queue) = d.finish_owned_claim(&t, |task| {
+        // Finalizing takes three steps so Git hooks never run while the dossier lock is held:
+        // under the lock, confirm the claim and extend its lease to cover the commit; commit
+        // without the lock (hooks and signing have a deadline); take the lock again and record
+        // the outcome only if the claim is still the one extended here.
+        let window = hook_timeout
+            .as_secs()
+            .div_ceil(60)
+            .saturating_mul(COMMIT_STEPS)
+            .saturating_add(5);
+        let claim = d.update_task(t.id, |task| {
+            if !holds_claim(task, &t) {
+                bail!(
+                    "task #{} is no longer owned by this run; its changes are left in the worktree",
+                    t.id
+                );
+            }
+            let until = date::now_secs().saturating_add(window.saturating_mul(60));
+            task.claimed_until = Some(until.max(task.claimed_until.unwrap_or(0)));
+            Ok(())
+        })?;
+        let staged = (|| -> Result<Staged> {
             cycle.ensure_checkout()?;
             let changed = !git(&root_path, &["status", "--porcelain"])?.is_empty();
+            // The owner's decision is read again right before committing.
+            let current = d.task(t.id)?;
+            if !holds_claim(&current, &claim) {
+                bail!(
+                    "task #{} is no longer owned by this run; its changes are left in the worktree",
+                    t.id
+                );
+            }
+            let scope_changed = !current.interview_ready()
+                || current.interview_revision() != claim.interview_revision();
             let held_for_review = changed && reviewer.is_some() && outcome != Outcome::Done;
-            let held_for_owner = changed && !task.interview_allows_commit();
-            let scope_changed = !task.interview_ready();
+            let held_for_owner = changed
+                && (scope_changed
+                    || !claim.interview_allows_commit()
+                    || !current.interview_allows_commit());
             let mut reviewed_tree_changed = false;
+            // Hooks and signing can take minutes: ask again right before the branch moves.
+            let still_allowed = || -> Result<()> {
+                let now = d.task(t.id)?;
+                if !holds_claim(&now, &claim)
+                    || !now.interview_ready()
+                    || now.interview_revision() != claim.interview_revision()
+                    || !now.interview_allows_commit()
+                {
+                    bail!(
+                        "the claim or the owner's commit authorization changed while the commit hooks ran; no commit was kept"
+                    );
+                }
+                Ok(())
+            };
             let commit = if changed && !held_for_owner && !held_for_review {
                 let subject = if outcome == Outcome::Done {
-                    format!("Complete sb task #{}", task.id)
+                    format!("Complete sb task #{}", t.id)
                 } else {
-                    format!("Not done: sb task #{}", task.id)
+                    format!("Not done: sb task #{}", t.id)
                 };
                 let body = format!("sb run with {}: {label}", agent.label());
                 if let Some(tree) = cycle.reviewed_tree.as_deref() {
-                    let result = cycle.commit_reviewed(tree, &subject, &body)?;
+                    let result = cycle.commit_reviewed(tree, &subject, &body, &still_allowed)?;
                     reviewed_tree_changed = result.is_none();
                     result
                 } else {
-                    git(&root_path, &["add", "-A"])?;
-                    git(&root_path, &["commit", "-q", "-m", &subject, "-m", &body])?;
+                    let before = git(&root_path, &["rev-parse", "HEAD"])?;
+                    git_timed(&root_path, &["add", "-A"], hook_timeout)?;
+                    git_timed(
+                        &root_path,
+                        &["commit", "-q", "-m", &subject, "-m", &body],
+                        hook_timeout,
+                    )?;
+                    if let Err(error) = still_allowed() {
+                        // `git commit` moves the branch itself; take the commit back and keep
+                        // its changes staged in the worktree.
+                        if let Err(reset) = git(&root_path, &["reset", "-q", "--soft", &before]) {
+                            let made = git(&root_path, &["rev-parse", "--short", "HEAD"])
+                                .unwrap_or_else(|_| "the new commit".into());
+                            return Err(error.context(format!(
+                                "commit {made} is still on {branch} and must be removed by hand (git reset --soft {before}): {reset:#}"
+                            )));
+                        }
+                        return Err(error);
+                    }
                     Some(git(&root_path, &["rev-parse", "--short", "HEAD"])?)
                 }
             } else {
@@ -1068,40 +1401,91 @@ pub fn run(
                 }
                 None
             };
-
-            let held_with_edits = held_for_owner || held_for_review || reviewed_tree_changed;
+            // The commit is made: a failing status check must not report it as lost.
+            let more_edits = commit.is_some()
+                && git(&root_path, &["status", "--porcelain"]).map_or(true, |out| !out.is_empty());
+            Ok(Staged {
+                held_for_review,
+                held_for_owner,
+                scope_changed,
+                reviewed_tree_changed,
+                commit,
+                more_edits,
+            })
+        })();
+        let staged = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                // A rejected hook, a failed signature or an old Git must not leave the task
+                // claimed by a run that is about to stop.
+                let detail =
+                    format!("Commit step failed, changes are left in the worktree: {error:#}");
+                d.finish_owned_claim(&claim, |task| {
+                    task.status = Status::Blocked;
+                    task.needs_user = true;
+                    task.body = note(
+                        &task.body,
+                        &agent.name,
+                        &detail,
+                        log.is_file().then_some(log.as_path()),
+                    );
+                    Ok(())
+                })
+                .with_context(|| format!("{error:#}; recording the commit failure"))?;
+                return Err(error.context(format!(
+                    "task #{} could not be committed and is now blocked",
+                    t.id
+                )));
+            }
+        };
+        let finished = d.finish_owned_claim(&claim, |task| {
+            let scope_changed = staged.scope_changed
+                || !task.interview_ready()
+                || task.interview_revision() != claim.interview_revision();
+            let held_with_edits =
+                staged.held_for_owner || staged.held_for_review || staged.reviewed_tree_changed;
             task.status = if scope_changed
-                || reviewed_tree_changed
-                || (held_for_owner && status == Status::Done)
+                || staged.reviewed_tree_changed
+                || (staged.held_for_owner && status == Status::Done)
             {
                 Status::Todo
             } else {
                 status
             };
             task.needs_user |= needs_user || held_with_edits || scope_changed;
-            let detail = match &commit {
+            let detail = match &staged.commit {
+                Some(c) if scope_changed => format!(
+                    "needs you: task scope changed during the run; commit {c} on {branch} was made before the change was seen"
+                ),
                 Some(c) => format!("{label}; commit {c} on {branch}"),
                 None if scope_changed => {
                     "needs you: task scope changed during the run; confirm the interview again"
                         .into()
                 }
-                None if reviewed_tree_changed => {
+                None if staged.reviewed_tree_changed => {
                     "needs you: the checkout or index changed after review; no commit was made"
                         .into()
                 }
-                None if held_for_owner => {
+                None if staged.held_for_owner => {
                     "needs you: local commits were not authorized; changes left uncommitted".into()
                 }
-                None if held_for_review => {
+                None if staged.held_for_review => {
                     format!("{label}; changes left uncommitted pending review")
                 }
                 None => format!("{label}; no file changed"),
             };
             task.body = note(&task.body, &agent.name, &detail, Some(&log));
-            let more_edits =
-                commit.is_some() && !git(&root_path, &["status", "--porcelain"])?.is_empty();
-            Ok((detail, task.status, held_with_edits || more_edits))
-        })?;
+            Ok((detail, task.status, held_with_edits || staged.more_edits))
+        });
+        let (detail, final_status, stop_queue) = match (finished, &staged.commit) {
+            (Ok(finished), _) => finished,
+            (Err(error), Some(c)) => {
+                bail!(
+                    "{error:#}; commit {c} was made on {branch}, but the task record was left unchanged"
+                )
+            }
+            (Err(error), None) => return Err(error),
+        };
         if let Err(error) =
             crate::checkpoint::record_for_task(&d, &root_path, Some((t.id, final_status)))
         {
@@ -1129,12 +1513,58 @@ pub fn run(
     if stopped_with_edits {
         s.push_str("Inspect the retained edits with `git status` and `git diff HEAD`. ");
     } else {
-        s.push_str(&format!(
-            "Review with `git log {current}..{branch}`, then merge or delete the branch. "
-        ));
+        s.push_str(&match &base {
+            Some(base) => {
+                format!("Review with `git log {base}..{branch}`, then merge or delete the branch. ")
+            }
+            None => format!(
+                "Review the commits with `git log {branch}`, then merge or delete the branch. "
+            ),
+        });
     }
     s.push_str(&format!("Logs: {}\n", logs.display()));
     Ok(s)
+}
+
+/// Longest a single Git step of the commit (a hook, signing) may take.
+const HOOK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Git steps of a commit that can each take up to the hook timeout.
+const COMMIT_STEPS: u64 = 6;
+
+/// What the commit step did, recorded in the task afterwards.
+struct Staged {
+    held_for_review: bool,
+    held_for_owner: bool,
+    scope_changed: bool,
+    reviewed_tree_changed: bool,
+    commit: Option<String>,
+    more_edits: bool,
+}
+
+/// Whether `task` still carries exactly the claim `claim` was taken with.
+fn holds_claim(task: &Task, claim: &Task) -> bool {
+    task.key == claim.key
+        && task.status == Status::Doing
+        && task.is_claimed(date::now_secs())
+        && task.claimed_by == claim.claimed_by
+        && task.claimed_until == claim.claimed_until
+}
+
+/// Where an existing run branch started: the commit of its oldest reflog entry (its creation).
+fn run_branch_base(root: &Path, branch: &str) -> Option<String> {
+    let log = git(
+        root,
+        &[
+            "reflog",
+            "show",
+            "--format=%h",
+            &format!("refs/heads/{branch}"),
+            "--",
+        ],
+    )
+    .ok()?;
+    let oldest = log.lines().last()?.trim();
+    (!oldest.is_empty()).then(|| oldest.to_string())
 }
 
 fn note(body: &str, agent: &str, detail: &str, log: Option<&Path>) -> String {
@@ -1389,9 +1819,114 @@ x
         let all = allowed_programs(&t, &["Rust-Analyzer".into(), "$(evil)".into()]);
         assert_eq!(
             all,
-            ["cargo", "tee", "npm", "git", "bad", "name", "Rust-Analyzer"]
+            [
+                "Rust-Analyzer",
+                "cargo",
+                "tee",
+                "npm",
+                "git status",
+                "git diff",
+                "git log",
+                "git show",
+                "bad",
+                "name"
+            ]
         );
         assert!(allowed_programs(&Task::new(2, "y", "2026-01-01"), &[]).is_empty());
+    }
+
+    #[test]
+    fn versioned_interpreters_and_extra_wrappers_are_unrestricted() {
+        for name in [
+            "python3.12",
+            "python3",
+            "pythonw",
+            "perl",
+            "bunx",
+            "nohup",
+            "find",
+        ] {
+            assert!(is_unrestricted(name), "{name}");
+        }
+        for name in ["python-build", "pythonic", "cargo", "npm", "make"] {
+            assert!(!is_unrestricted(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_task_cannot_grant_shells_interpreters_wrappers_or_full_git() {
+        let mut t = Task::new(1, "x", "2026-01-01");
+        t.accept = Some(
+            "git diff --exit-code && sh -c 'x' && Python.exe x.py && env A=1 cargo test && RUST_LOG=1 cargo fmt"
+                .into(),
+        );
+        let allowed = allowed_for(&t, &[]);
+        assert_eq!(
+            allowed.programs,
+            ["git status", "git diff", "git log", "git show", "cargo"]
+        );
+        assert_eq!(allowed.left_out, ["sh", "Python", "env"]);
+        let text = describe_allowed(&allowed);
+        assert!(
+            text.contains("left out: sh, Python, env") && text.contains("--allow-cmd"),
+            "{text}"
+        );
+
+        // The owner's own flag allows them, and `git` in full.
+        let allowed = allowed_for(&t, &["sh".into(), "git".into(), "python".into()]);
+        assert_eq!(allowed.programs, ["sh", "git", "python", "cargo"]);
+        assert_eq!(allowed.left_out, ["env"]);
+        assert_eq!(describe_allowed(&Allowed::default()), "no shell programs");
+    }
+
+    #[test]
+    fn commands_answers_are_parsed_leniently() {
+        for empty in ["none", "None needed.", "n/a", "N/A", "-", "  ", "none."] {
+            assert!(command_programs(empty).is_empty(), "{empty}");
+        }
+        assert_eq!(
+            command_programs("`cargo`, npm and make or just."),
+            ["cargo", "npm", "make", "just"]
+        );
+        assert_eq!(
+            command_programs("RUST_LOG=debug cargo;npm\n(pytest)"),
+            ["cargo", "npm", "pytest"]
+        );
+        assert_eq!(programs_in("RUST_LOG=1 cargo test"), ["cargo"]);
+        assert!(is_assignment("A_1=x") && !is_assignment("=x") && !is_assignment("1A=x"));
+
+        let mut t = Task::new(1, "x", "2026-01-01");
+        t.body = "<!-- sb:handoff:begin -->
+**Commands**
+cargo and npm,
+  make
+
+**Inputs**
+python
+<!-- sb:handoff:end -->"
+            .into();
+        assert_eq!(allowed_programs(&t, &[]), ["cargo", "npm", "make"]);
+        assert_eq!(
+            describe_commands(Some("bash -c x"), "git, cargo"),
+            "git status, git diff, git log, git show, cargo (left out: bash; shells, interpreters and wrappers need --allow-cmd)"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn acceptance_commands_keep_their_inner_quotes_on_windows() {
+        let dir = std::env::temp_dir();
+        let (passed, _, output) =
+            check_accept(&dir, r#"echo "a b""#, Duration::from_secs(30)).unwrap();
+        assert!(passed);
+        assert_eq!(output.trim(), r#""a b""#);
+        let (passed, _, _) = check_accept(
+            &dir,
+            r#"if "a b"=="a b" (exit 0) else (exit 1)"#,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(passed);
     }
 
     #[test]
@@ -1471,7 +2006,10 @@ x
 
     #[test]
     fn missing_programs_are_reported() {
-        let m = missing_programs(&["definitely-not-a-program-sb".into()]);
+        let m = missing_programs(&[
+            "definitely-not-a-program-sb".into(),
+            "definitely-not-a-program-sb status".into(),
+        ]);
         assert_eq!(m, ["definitely-not-a-program-sb"]);
     }
 }

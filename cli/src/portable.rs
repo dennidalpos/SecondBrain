@@ -40,8 +40,8 @@ fn cursor_rules(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The text worth importing: the file without the SecondBrain block, comments-only lines and
-/// bare `@file` pointers; empty when nothing is left.
+/// The text worth importing: the file without the SecondBrain block, bare `@file` pointers and
+/// the front matter of a Cursor rule; empty when nothing but headings and blank lines is left.
 fn useful_text(raw: &str) -> String {
     let text = raw.replace("\r\n", "\n");
     let text = block::remove(&text).unwrap_or(text);
@@ -69,6 +69,38 @@ fn useful_text(raw: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// For each line of `useful_text(raw)`, its line number in `raw`. The kept lines appear in `raw`
+/// in the same order; the lines dropped in between are the SecondBrain block (skipped here),
+/// `@file` pointers (never equal to a kept line) and the front matter at the top, so matching
+/// from the end assigns every kept line to its own place.
+fn original_line_numbers(raw: &str, text: &str) -> Vec<usize> {
+    let raw = raw.replace("\r\n", "\n");
+    let line_of = |at: usize| raw[..at].matches('\n').count();
+    let block = raw.find(block::BEGIN).and_then(|start| {
+        raw[start..]
+            .find(block::END)
+            .map(|end| line_of(start)..=line_of(start + end))
+    });
+    let source: Vec<&str> = raw.lines().collect();
+    let kept: Vec<&str> = text.lines().collect();
+    let mut out: Vec<usize> = (1..=kept.len()).collect();
+    let mut cursor = source.len();
+    for (i, line) in kept.iter().enumerate().rev() {
+        let want = line.trim();
+        if want.is_empty() {
+            continue;
+        }
+        let found = (0..cursor)
+            .rev()
+            .find(|&j| !block.as_ref().is_some_and(|b| b.contains(&j)) && source[j].trim() == want);
+        if let Some(j) = found {
+            out[i] = j + 1;
+            cursor = j;
+        }
+    }
+    out
 }
 
 /// Imports what the repository at `root` already tells agents, as repository rules.
@@ -104,10 +136,11 @@ fn import_instructions(d: &Dossier, root: &Path, dry_run: bool) -> Result<String
             continue;
         }
         let scope = Scope::default();
+        let lines = original_line_numbers(&raw, &text);
         let flagged: Vec<String> = text
             .lines()
             .enumerate()
-            .flat_map(|(i, l)| check::scan_line(&rel, i + 1, l, "working", &scope))
+            .flat_map(|(i, l)| check::scan_line(&rel, lines[i], l, "working", &scope))
             .filter(|f| matches!(f.kind, Kind::Secret | Kind::Personal))
             .map(|f| format!("line {} ({})", f.line, f.rule))
             .collect();
@@ -128,12 +161,12 @@ fn import_instructions(d: &Dossier, root: &Path, dry_run: bool) -> Result<String
                 "imported"
             }
         ));
-        if !dry_run {
-            if !rules.trim().is_empty() {
-                rules = format!("{}\n\n", rules.trim_end());
-            }
-            rules.push_str(&format!("## Imported from {rel}\n\n{text}\n"));
+        // A dry run keeps the same local copy, so a later identical file is reported the same
+        // way as in a real run.
+        if !rules.trim().is_empty() {
+            rules = format!("{}\n\n", rules.trim_end());
         }
+        rules.push_str(&format!("## Imported from {rel}\n\n{text}\n"));
     }
     if out.is_empty() {
         out.push_str("No instruction files found (AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules, .cursor/rules, copilot-instructions.md).\n");
@@ -195,6 +228,20 @@ fn dossier_markdown(d: &Dossier) -> Result<String> {
 
 /// Refuses a path inside a Git repository (the data folder itself excepted).
 pub fn ensure_outside_repo(home: &Home, path: &Path) -> Result<()> {
+    // Probe both the resolved path, so `missing/../../repo/x` is checked where it really lands,
+    // and the path as given, so a form Git cannot read never lets a repository through.
+    let target = plain(&resolved(path));
+    if (in_repo(&target) || in_repo(path)) && !resolved(path).starts_with(resolved(&home.root)) {
+        bail!(
+            "{} is inside a Git repository; the dossier must not be written there",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether the nearest existing folder of `path` is inside a Git work tree.
+fn in_repo(path: &Path) -> bool {
     let mut probe = path;
     while !probe.exists() {
         match probe.parent() {
@@ -207,13 +254,54 @@ pub fn ensure_outside_repo(home: &Home, path: &Path) -> Result<()> {
     } else {
         probe.parent()
     };
-    if folder.is_some_and(|f| crate::git::repo_root(f).is_some()) && !path.starts_with(&home.root) {
-        bail!(
-            "{} is inside a Git repository; the dossier must not be written there",
-            path.display()
-        );
+    folder.is_some_and(|f| crate::git::repo_root(f).is_some())
+}
+
+/// `path` without the Windows `\\?\` prefix, which Git does not accept: `\\?\C:\x` becomes
+/// `C:\x` and `\\?\UNC\server\share\x` becomes `\\server\share\x`.
+fn plain(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
     }
-    Ok(())
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// `path` made absolute with links and `..` resolved: the nearest existing ancestor is
+/// canonicalized and the missing rest is appended, `.` and `..` applied by hand. Both sides of
+/// a comparison go through here, so the same canonical form (`\\?\` on Windows) is compared.
+fn resolved(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut base = absolute.as_path();
+    let mut rest = Vec::new();
+    let canonical = loop {
+        if let Ok(c) = fs::canonicalize(base) {
+            break c;
+        }
+        match (base.parent(), base.components().next_back()) {
+            (Some(parent), Some(last)) => {
+                rest.push(last.as_os_str().to_os_string());
+                base = parent;
+            }
+            _ => break base.to_path_buf(),
+        }
+    };
+    let mut out = canonical;
+    for part in rest.into_iter().rev() {
+        match part.to_str() {
+            Some(".") | Some("") => {}
+            Some("..") => {
+                out.pop();
+            }
+            _ => out.push(part),
+        }
+    }
+    out
 }
 
 /// A dossier (or several) as Markdown or JSON.
@@ -239,7 +327,67 @@ pub fn export(dossiers: &[Dossier], format: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::useful_text;
+    use super::{original_line_numbers, plain, resolved, useful_text};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn plain_strips_the_verbatim_prefix() {
+        assert_eq!(plain(Path::new(r"\\?\C:\x\y")), PathBuf::from(r"C:\x\y"));
+        assert_eq!(
+            plain(Path::new(r"\\?\UNC\server\share\x")),
+            PathBuf::from(r"\\server\share\x")
+        );
+        // Other verbatim forms and ordinary paths are left as they are.
+        assert_eq!(
+            plain(Path::new(r"\\?\Volume{1}\x")),
+            PathBuf::from(r"\\?\Volume{1}\x")
+        );
+        assert_eq!(plain(Path::new("/tmp/x")), PathBuf::from("/tmp/x"));
+    }
+
+    #[test]
+    fn kept_lines_map_to_their_lines_in_the_file() {
+        // Split so the pointer line does not read as an address to the publication scan.
+        let raw = concat!(
+            "---\nRun tests.\n---\n",
+            "@AGENTS.md\nRun tests.\n\nShip.\n"
+        );
+        let text = useful_text(raw);
+        assert_eq!(text, "Run tests.\n\nShip.");
+        // The front matter repeats the first kept line; the blank line keeps its own index.
+        assert_eq!(original_line_numbers(raw, &text), vec![5, 2, 7]);
+    }
+
+    #[test]
+    fn resolved_paths_apply_dot_dot_after_the_existing_ancestor() {
+        let base = std::env::temp_dir().join(format!(
+            "sb-resolved-{}-{}",
+            std::process::id(),
+            crate::store::unique_token()
+        ));
+        std::fs::create_dir_all(base.join("a")).unwrap();
+        std::fs::create_dir_all(base.join("b")).unwrap();
+        let canonical = std::fs::canonicalize(&base).unwrap();
+        assert_eq!(
+            resolved(&base.join("a").join("..").join("b").join("new.sbkb")),
+            canonical.join("b").join("new.sbkb")
+        );
+        assert_eq!(
+            resolved(
+                &base
+                    .join("a")
+                    .join("missing")
+                    .join("..")
+                    .join("..")
+                    .join("b")
+            ),
+            canonical.join("b")
+        );
+        assert!(
+            !resolved(&base.join("a").join("..").join("b")).starts_with(resolved(&base.join("a")))
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn useful_text_drops_the_block_pointers_and_front_matter() {

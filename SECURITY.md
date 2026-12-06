@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest commit on the `master` branch is supported (see [VERSION](VERSION)).
+The latest published release and the latest commit on the `master` branch are supported (see [VERSION](VERSION)). Older releases do not receive fixes; update to the latest release.
 
 ## Reporting a vulnerability
 

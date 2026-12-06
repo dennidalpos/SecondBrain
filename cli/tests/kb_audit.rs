@@ -1,0 +1,401 @@
+//! Sources and portable import/export: ids that are never reused, originals that are never
+//! overwritten, packs without original names, search ranking, pack merges and imports.
+
+use clap::Parser;
+use rusqlite::{Connection, params};
+use secondbrain::cli::{Cli, run};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn temp(name: &str) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!(
+        "sb-kbaudit-{name}-{}-{nanos}-{n}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn git_repo(remote: &str) -> PathBuf {
+    let p = temp("repo");
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", remote][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&p)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    p
+}
+
+fn sb(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
+    argv.extend_from_slice(args);
+    run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap()
+}
+
+fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
+    argv.extend_from_slice(args);
+    format!(
+        "{:#}",
+        run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap_err()
+    )
+}
+
+/// Joins pieces so scanners do not match a sample secret in this file.
+fn j(parts: &[&str]) -> String {
+    parts.concat()
+}
+
+fn setup(name: &str) -> (PathBuf, PathBuf) {
+    let home = temp(&format!("{name}-home"));
+    let repo = git_repo(&format!("https://example.invalid/audit/{name}.git"));
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    (home, repo)
+}
+
+fn dossier(home: &Path) -> PathBuf {
+    fs::read_dir(home.join("repos"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+}
+
+fn add_text(home: &Path, repo: &Path, title: &str, text: &str, extra: &[&str]) -> String {
+    let file = temp("text").join("extract.md");
+    fs::write(&file, text).unwrap();
+    let mut args = vec!["kb", "add", title, "--text-file", file.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    sb(home, repo, &args)
+}
+
+#[test]
+fn an_old_sources_table_is_migrated_and_ids_are_never_reused() {
+    let (home, repo) = setup("migrate");
+    let db = dossier(&home).join("kb.db");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('schema_version', '1');
+             CREATE TABLE sources (
+                 id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, origin TEXT,
+                 original_name TEXT, original_rel TEXT, mime TEXT,
+                 bytes INTEGER NOT NULL DEFAULT 0, text_hash TEXT NOT NULL, para TEXT NOT NULL,
+                 tags TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', task_id INTEGER,
+                 rev INTEGER NOT NULL DEFAULT 1, supersedes INTEGER, added_at TEXT NOT NULL,
+                 added_by TEXT
+             );
+             CREATE TABLE chunks (
+                 id INTEGER PRIMARY KEY,
+                 source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                 ord INTEGER NOT NULL, text TEXT NOT NULL, tokens INTEGER NOT NULL
+             );
+             CREATE INDEX chunks_by_source ON chunks(source_id, ord);
+             CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                 text, title, tags, tokenize = 'unicode61 remove_diacritics 2'
+             );",
+        )
+        .unwrap();
+        for (id, title, origin, rev, supersedes) in [
+            (1, "First note", None, 1, None),
+            (2, "Old plan", Some("plan"), 1, None),
+            (5, "New plan", Some("plan"), 2, Some(2)),
+        ] {
+            conn.execute(
+                "INSERT INTO sources (id, kind, title, origin, text_hash, para, tags, rev,
+                                      supersedes, added_at)
+                 VALUES (?1, 'note', ?2, ?3, ?4, 'resource', ',old,', ?5, ?6, '2026-01-01')",
+                params![id, title, origin, format!("hash{id}"), rev, supersedes],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chunks (id, source_id, ord, text, tokens) VALUES (?1, ?1, 0, ?2, 3)",
+                params![id, format!("migrationword text of source {id}")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chunks_fts (rowid, text, title, tags) VALUES (?1, ?2, ?3, ',old,')",
+                params![id, format!("migrationword text of source {id}"), title],
+            )
+            .unwrap();
+        }
+    }
+
+    // Opening the database migrates it; a second open finds nothing to do.
+    let listing = sb(&home, &repo, &["kb", "list"]);
+    assert!(
+        listing.contains("#1 ") && listing.contains("#5 ") && !listing.contains("#2 "),
+        "{listing}"
+    );
+    sb(&home, &repo, &["kb", "list"]);
+    let found = sb(&home, &repo, &["kb", "search", "migrationword"]);
+    assert!(
+        found.contains("src#1") && found.contains("src#5"),
+        "{found}"
+    );
+    {
+        let conn = Connection::open(&db).unwrap();
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'sources'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+        let counts: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM chunks)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (3, 3), "no row lost, no chunk cascaded away");
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'sources_migrating'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    let added = add_text(&home, &repo, "Fresh", "A fresh note about llamas.", &[]);
+    assert!(added.contains("source #6"), "{added}");
+    sb(&home, &repo, &["kb", "rm", "6"]);
+    let again = add_text(&home, &repo, "Fresher", "Another note about alpacas.", &[]);
+    assert!(
+        again.contains("source #7"),
+        "a removed id is not given out again: {again}"
+    );
+}
+
+#[test]
+fn an_existing_original_is_never_overwritten() {
+    let (home, repo) = setup("originals");
+    let files = temp("originals-files");
+    let original = files.join("contract.pdf");
+    fs::write(&original, b"new bytes").unwrap();
+    let kept = home
+        .join("originals")
+        .join(dossier(&home).file_name().unwrap());
+    fs::create_dir_all(&kept).unwrap();
+    // A file under the name the next source would take, left by an earlier source.
+    fs::write(kept.join("1-contract.pdf"), b"precious").unwrap();
+    let out = add_text(
+        &home,
+        &repo,
+        "Contract",
+        "The renewal is due in March.",
+        &["--original", original.to_str().unwrap()],
+    );
+    assert!(out.contains("source #1"), "{out}");
+    assert_eq!(fs::read(kept.join("1-contract.pdf")).unwrap(), b"precious");
+    assert_eq!(
+        fs::read(kept.join("1-1-contract.pdf")).unwrap(),
+        b"new bytes"
+    );
+    let names: Vec<String> = fs::read_dir(&kept)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "no temporary file is left: {names:?}");
+}
+
+#[test]
+fn a_pack_holds_no_original_name_in_any_page() {
+    let (home, repo) = setup("packbytes");
+    let files = temp("packbytes-files");
+    let name = "quarterly-supplier-agreement-signed-copy.pdf";
+    let original = files.join(name);
+    fs::write(&original, [0xff_u8, 0x00]).unwrap();
+    add_text(
+        &home,
+        &repo,
+        "Agreement",
+        "The agreement renews every quarter.",
+        &["--original", original.to_str().unwrap()],
+    );
+    let pack = files.join("out.sbkb");
+    sb(
+        &home,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            pack.to_str().unwrap(),
+        ],
+    );
+    let bytes = fs::read(&pack).unwrap();
+    let needle = name.as_bytes();
+    assert!(
+        !bytes.windows(needle.len()).any(|w| w == needle),
+        "the original name is not in the pack file"
+    );
+    let stem = b"quarterly-supplier";
+    assert!(!bytes.windows(stem.len()).any(|w| w == stem));
+}
+
+#[test]
+fn search_filters_groups_and_picks_one_chunk_per_source_before_the_limit() {
+    let (home, repo) = setup("search");
+    add_text(
+        &home,
+        &repo,
+        "Zoo area note",
+        "The keepers feed the zebraword at noon, then clean the enclosure and log the visit.",
+        &["--para", "area"],
+    );
+    let mut big = String::new();
+    for i in 0..350 {
+        big.push_str(&format!("# Part {i}\n\n{}\n\n", "zebraword ".repeat(90)));
+    }
+    let out = add_text(&home, &repo, "Zebra encyclopedia", &big, &[]);
+    assert!(out.contains("350 chunks"), "{out}");
+
+    let in_area = sb(
+        &home,
+        &repo,
+        &["kb", "search", "zebraword", "--para", "area"],
+    );
+    assert!(in_area.contains("src#1"), "{in_area}");
+    assert!(!in_area.contains("src#2"), "{in_area}");
+    let all = sb(&home, &repo, &["kb", "search", "zebraword"]);
+    assert!(all.contains("src#1") && all.contains("src#2"), "{all}");
+    assert_eq!(all.matches("src#2").count(), 1, "one hit per source: {all}");
+    let one = sb(&home, &repo, &["kb", "search", "zebraword", "--limit", "1"]);
+    assert_eq!(one.matches("src#").count(), 1, "{one}");
+}
+
+#[test]
+fn a_merged_pack_source_becomes_the_next_revision_with_normalized_tags() {
+    let sender = temp("merge-sender");
+    let (home, repo) = setup("merge");
+    let files = temp("merge-files");
+    sb(&sender, &repo, &["init"]);
+    sb(&sender, &repo, &["add", "--no-files"]);
+    add_text(
+        &sender,
+        &repo,
+        "Price list",
+        "Prices for the second half of the year.",
+        &["--origin", "https://example.invalid/prices"],
+    );
+    let pack = files.join("prices.sbkb");
+    sb(
+        &sender,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            pack.to_str().unwrap(),
+        ],
+    );
+    {
+        let conn = Connection::open(&pack).unwrap();
+        conn.execute("UPDATE sources SET tags = 'Pricing, Draft'", [])
+            .unwrap();
+    }
+
+    add_text(
+        &home,
+        &repo,
+        "Price list",
+        "Prices for the first half of the year.",
+        &["--origin", "https://example.invalid/prices"],
+    );
+    sb(&home, &repo, &["import", "--pack", pack.to_str().unwrap()]);
+    let listing = sb(&home, &repo, &["kb", "list"]);
+    assert_eq!(
+        listing.matches("Price list").count(),
+        1,
+        "one current source per origin: {listing}"
+    );
+    assert!(listing.contains("#2 "), "{listing}");
+    let conn = Connection::open(dossier(&home).join("kb.db")).unwrap();
+    let (rev, supersedes, tags): (i64, Option<i64>, String) = conn
+        .query_row(
+            "SELECT rev, supersedes, tags FROM sources WHERE id = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((rev, supersedes), (2, Some(1)));
+    assert_eq!(tags, ",pricing,draft,");
+    assert!(sb(&home, &repo, &["kb", "list", "--tag", "pricing"]).contains("#2 "));
+}
+
+#[test]
+fn import_reports_original_line_numbers_and_dry_run_matches_the_real_run() {
+    let (home, repo) = setup("import");
+    let key = j(&["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)]);
+    let agents = format!(
+        "<!-- secondbrain:begin -->\n## SecondBrain\none\ntwo\nthree\n<!-- secondbrain:end -->\n\n# Repo\n\nRun the checks.\nToken {key} here.\n"
+    );
+    fs::write(repo.join("GEMINI.md"), &agents).unwrap();
+    let out = sb(&home, &repo, &["import", "--dry-run"]);
+    assert!(out.contains("GEMINI.md: skipped"), "{out}");
+    assert!(
+        out.contains("line 11 ("),
+        "the line of the file itself: {out}"
+    );
+
+    fs::remove_file(repo.join("GEMINI.md")).unwrap();
+    let same = "# Repo\n\nRun cargo fmt before a commit.\n";
+    fs::write(repo.join("AGENTS.md"), same).unwrap();
+    fs::write(repo.join("CLAUDE.md"), same).unwrap();
+    let dry = sb(&home, &repo, &["import", "--dry-run"]);
+    assert!(
+        dry.contains("AGENTS.md: 3 line(s) would be imported"),
+        "{dry}"
+    );
+    assert!(dry.contains("CLAUDE.md: already in the rules"), "{dry}");
+    let real = sb(&home, &repo, &["import"]);
+    assert!(real.contains("AGENTS.md: 3 line(s) imported"), "{real}");
+    assert!(real.contains("CLAUDE.md: already in the rules"), "{real}");
+}
+
+#[test]
+fn an_export_path_that_climbs_out_of_the_data_folder_into_a_repository_is_refused() {
+    let (home, repo) = setup("climb");
+    let name = repo.file_name().unwrap().to_str().unwrap();
+    let sneaky = home
+        .join("..")
+        .join(name)
+        .join("out.sbkb")
+        .to_string_lossy()
+        .into_owned();
+    let e = sb_err(
+        &home,
+        &repo,
+        &["export", "--format", "sqlite", "--out", &sneaky],
+    );
+    assert!(e.contains("inside a Git repository"), "{e}");
+    assert!(!repo.join("out.sbkb").exists());
+}

@@ -861,3 +861,173 @@ fn incomplete_candidate_evidence_stops_the_runner_before_review() {
         assert!(git(&repo, &["diff", "--cached", "--name-only"]).is_empty());
     }
 }
+
+fn write_hook(repo: &Path, name: &str, script: &str) {
+    let hook = repo.join(".git/hooks").join(name);
+    fs::write(&hook, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn a_rejected_commit_blocks_the_task_and_clears_its_claim() {
+    // Without review the runner uses `git commit`; with review it runs the hooks itself.
+    for reviewed in [false, true] {
+        let (repo, home_dir) = repo_with_home("https://example.invalid/owner/hook-reject.git");
+        let home = Home::resolve(Some(&home_dir)).unwrap();
+        home.init().unwrap();
+        let dossier = home.create("example.invalid/owner/hook-reject").unwrap();
+        let task = dossier
+            .add_task("Commit through a strict hook", "", None, false)
+            .unwrap();
+        support::confirm(&home, &dossier, task.id);
+        write_hook(
+            &repo,
+            "pre-commit",
+            "#!/bin/sh\necho 'fixture hook rejected the commit' >&2\nexit 1\n",
+        );
+        let before = git(&repo, &["rev-parse", "HEAD"]);
+        let options = if reviewed {
+            let agent = cycle_agent(&temp("hook-reject-agent"));
+            RunOptions {
+                rounds: Some(1),
+                ..opts(Some(format!("\"{}\" pass", agent.display())))
+            }
+        } else {
+            let agent = fake_agent(&temp("hook-reject-agent"));
+            opts(Some(format!("\"{}\" write done", agent.display())))
+        };
+        let err = run::run(&home, &repo, options, &mut |_| {}).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("fixture hook rejected the commit") && err.contains("now blocked"),
+            "{reviewed}: {err}"
+        );
+        let task = dossier.task(task.id).unwrap();
+        assert_eq!(task.status, Status::Blocked, "{reviewed}");
+        assert!(task.needs_user, "{reviewed}");
+        assert!(task.claimed_by.is_none() && task.claimed_until.is_none());
+        assert!(
+            task.body.contains("Commit step failed")
+                && task.body.contains("fixture hook rejected the commit")
+                && task.body.contains("Log:"),
+            "{}",
+            task.body
+        );
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before);
+        assert!(repo.join("work.txt").is_file());
+    }
+}
+
+#[test]
+fn hooks_run_without_holding_the_dossier_lock() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/hook-lock.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home.create("example.invalid/owner/hook-lock").unwrap();
+    let task = dossier
+        .add_task("Commit while another client writes", "", None, false)
+        .unwrap();
+    support::confirm(&home, &dossier, task.id);
+    // The hook writes to the same dossier, as a concurrent `sb task` or MCP call would. With
+    // the lock held for the hook, it would wait 10 seconds and fail the commit.
+    let sb = env!("CARGO_BIN_EXE_sb").replace('\\', "/");
+    let home_arg = home_dir.display().to_string().replace('\\', "/");
+    write_hook(
+        &repo,
+        "pre-commit",
+        &format!(
+            "#!/bin/sh\n\"{sb}\" --home \"{home_arg}\" task add \"Added by a hook\" || exit 1\n"
+        ),
+    );
+    let agent = fake_agent(&temp("hook-lock-agent"));
+    let out = run::run(
+        &home,
+        &repo,
+        opts(Some(format!("\"{}\" write done", agent.display()))),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(out.contains(&format!("#{} done; commit", task.id)), "{out}");
+    let titles: Vec<String> = dossier
+        .tasks()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.title)
+        .collect();
+    assert!(titles.iter().any(|t| t == "Added by a hook"), "{titles:?}");
+    let task = dossier.task(task.id).unwrap();
+    assert_eq!(task.status, Status::Done);
+    assert!(task.claimed_by.is_none());
+}
+
+#[test]
+fn a_resumed_run_names_where_its_branch_started() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/resume.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home.create("example.invalid/owner/resume").unwrap();
+    for title in ["First", "Second"] {
+        let t = dossier.add_task(title, "", None, false).unwrap();
+        support::confirm(&home, &dossier, t.id);
+    }
+    let base = git(&repo, &["rev-parse", "--short", "HEAD"]);
+    let agent = fake_agent(&temp("resume-agent"));
+    let run_once = || {
+        run::run(
+            &home,
+            &repo,
+            RunOptions {
+                limit: Some(1),
+                ..opts(Some(format!("\"{}\" write done", agent.display())))
+            },
+            &mut |_| {},
+        )
+        .unwrap()
+    };
+    let out = run_once();
+    let branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    assert!(out.contains(&format!("`git log main..{branch}`")), "{out}");
+    let out = run_once();
+    assert!(
+        out.contains(&format!("`git log {base}..{branch}`")),
+        "{out}"
+    );
+    assert!(!out.contains(&format!("{branch}..{branch}")), "{out}");
+}
+
+#[test]
+fn a_dry_run_lists_what_each_task_may_run() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/dry-allow.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home.create("example.invalid/owner/dry-allow").unwrap();
+    let t = dossier
+        .add_task_with("Check the allow list", |t| {
+            t.accept = Some("git diff --exit-code && sh -c true && cargo test".into());
+            Ok(())
+        })
+        .unwrap();
+    support::confirm(&home, &dossier, t.id);
+    let plan = run::run(
+        &home,
+        &repo,
+        RunOptions {
+            dry_run: true,
+            allow_cmd: vec!["make".into()],
+            ..opts(None)
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(
+        plan.contains(&format!(
+            "#{}: make, git status, git diff, git log, git show, cargo (left out: sh;",
+            t.id
+        )),
+        "{plan}"
+    );
+}

@@ -233,7 +233,7 @@ fn startup_checkouts(
             }
             health.checkouts += 1;
             let before = cx.out.len();
-            let has_block = startup_files(root, &dossier, &body, &rules, repair, cx);
+            let has_block = startup_files(root, &dossier, &body, repair, cx);
             if is_current {
                 health.has_block = has_block;
                 health.current_instructions = before..cx.out.len();
@@ -246,20 +246,13 @@ fn startup_checkouts(
     }
 }
 
-fn startup_files(
-    root: &Path,
-    dossier: &Dossier,
-    body: &str,
-    rules: &str,
-    repair: bool,
-    cx: &mut Ctx,
-) -> bool {
+fn startup_files(root: &Path, dossier: &Dossier, body: &str, repair: bool, cx: &mut Ctx) -> bool {
     let identity = &dossier.meta.identity;
     let mut local = Ctx {
         fix: false,
         out: Vec::new(),
     };
-    let mut has_block = linked_files(identity, root, body, rules, &mut local);
+    let mut has_block = linked_files(identity, root, body, &mut local);
     if repair
         && local
             .out
@@ -271,7 +264,7 @@ fn startup_files(
                 fix: true,
                 out: Vec::new(),
             };
-            let has_block = linked_files(identity, root, body, rules, &mut repair);
+            let has_block = linked_files(identity, root, body, &mut repair);
             Ok((has_block, repair.out))
         }) {
             Ok((block, findings)) => {
@@ -387,7 +380,7 @@ fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {
             );
         }
         for root in paths(&mut d, cx)? {
-            linked_files(&identity, &root, &body, &rules, cx);
+            linked_files(&identity, &root, &body, cx);
         }
         tasks(&d, cx);
         let context = match d.context() {
@@ -429,6 +422,16 @@ fn paths(d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::PathBuf>> {
             continue;
         }
         let path = Path::new(&p);
+        if !path.is_dir() && volume_unavailable(path) {
+            cx.manual(
+                &identity,
+                format!(
+                    "{p} is on a drive or network share that is not available now, so it was kept: reconnect it and rerun `sb doctor`; if the folder is really gone once the drive is back, `sb doctor --fix` forgets the checkout"
+                ),
+            );
+            keep.push(p);
+            continue;
+        }
         if !path.is_dir() {
             changed = true;
             cx.out.push(Finding {
@@ -479,8 +482,59 @@ fn paths(d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::PathBuf>> {
     Ok(verified)
 }
 
+/// True when `path` cannot be checked because the drive or share holding it is not there, so a
+/// missing folder may only be offline (an unplugged disk, a disconnected network share).
+fn volume_unavailable(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(_) => false,
+        // Any error other than "not found" (an offline share, a timeout, no access) means the
+        // folder's state is unknown: keep it.
+        Err(error)
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            true
+        }
+        Err(_) => volume_missing(path, |p| p.exists()),
+    }
+}
+
+/// The volume test behind [`volume_unavailable`], with `exists` injected for tests.
+///
+/// - Windows: the root of the drive (`D:\`) or of the UNC share (`\\server\share\`) does not
+///   exist.
+/// - Unix: the nearest existing ancestor is `/`, a common mount folder (`/mnt`, `/media`,
+///   `/Volumes`, `/net`, `/run/media`) or a per-user folder directly inside `/media` or
+///   `/run/media`. A folder missing below such a place is most likely an unmounted volume; a
+///   folder missing inside an ordinary existing folder is treated as deleted.
+fn volume_missing(path: &Path, exists: impl Fn(&Path) -> bool) -> bool {
+    if cfg!(windows) {
+        let mut components = path.components();
+        let Some(std::path::Component::Prefix(prefix)) = components.next() else {
+            return false;
+        };
+        let mut root = prefix.as_os_str().to_owned();
+        root.push("\\");
+        !exists(Path::new(&root))
+    } else {
+        const MOUNTS: [&str; 5] = ["/mnt", "/media", "/Volumes", "/net", "/run/media"];
+        if !path.is_absolute() {
+            return false;
+        }
+        let Some(ancestor) = path.ancestors().skip(1).find(|a| exists(a)) else {
+            return true;
+        };
+        let per_user = ancestor.parent().is_some_and(|parent| {
+            parent == Path::new("/media") || parent == Path::new("/run/media")
+        });
+        ancestor == Path::new("/") || MOUNTS.iter().any(|m| ancestor == Path::new(m)) || per_user
+    }
+}
+
 /// The block in AGENTS.md and the pointer file of a checkout that is linked.
-fn linked_files(identity: &str, root: &Path, body: &str, rules: &str, cx: &mut Ctx) -> bool {
+fn linked_files(identity: &str, root: &Path, body: &str, cx: &mut Ctx) -> bool {
     let agents = root.join("AGENTS.md");
     let old = match ops::read_link_file(&agents) {
         Ok(Some(text)) => text,
@@ -521,13 +575,16 @@ fn linked_files(identity: &str, root: &Path, body: &str, rules: &str, cx: &mut C
     for (name, filename) in [("claude", "CLAUDE.md"), ("gemini", "GEMINI.md")] {
         let pointer = root.join(filename);
         match ops::read_link_file(&pointer) {
-            Ok(None) => {
-                let text = format!("create {} with an import of AGENTS.md", pointer.display());
-                let root = root.to_path_buf();
-                cx.repairable(identity, text, move || {
-                    ops::link_files(&root, rules, &[name.to_string()]).map(|_| ())
-                });
-            }
+            // A missing pointer file may be a choice (`sb add --files agents`) or a deliberate
+            // removal, so it is reported, never recreated on its own.
+            Ok(None) => cx.manual(
+                identity,
+                format!(
+                    "{} is missing; if this agent should read AGENTS.md, run `sb add \"{}\" --files {name}` (ignore this if you left it out on purpose)",
+                    pointer.display(),
+                    root.display()
+                ),
+            ),
             Ok(Some(t)) if !t.contains("@AGENTS.md") => cx.manual(
                 identity,
                 format!(
@@ -671,4 +728,55 @@ pub fn text(findings: &[Finding], fix: bool) -> String {
 /// True when something is still wrong after the run.
 pub fn unresolved(findings: &[Finding]) -> bool {
     findings.iter().any(|f| f.state != State::Fixed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn only(existing: &[&str]) -> impl Fn(&Path) -> bool {
+        let set: HashSet<std::path::PathBuf> = existing.iter().map(Into::into).collect();
+        move |p| set.contains(p)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_drive_or_share_is_not_a_deleted_folder() {
+        assert!(volume_missing(Path::new(r"E:\work\repo"), only(&[])));
+        assert!(!volume_missing(Path::new(r"E:\work\repo"), only(&[r"E:\"])));
+        assert!(volume_missing(Path::new(r"\\server\share\repo"), only(&[])));
+        assert!(!volume_missing(
+            Path::new(r"\\server\share\repo"),
+            only(&[r"\\server\share\"])
+        ));
+        assert!(!volume_missing(Path::new(r"relative\repo"), only(&[])));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_mount_is_not_a_deleted_folder() {
+        assert!(volume_missing(
+            Path::new("/mnt/usb/repo"),
+            only(&["/", "/mnt"])
+        ));
+        assert!(volume_missing(
+            Path::new("/Volumes/Disk/repo"),
+            only(&["/", "/Volumes"])
+        ));
+        assert!(volume_missing(
+            Path::new("/media/user/Disk/repo"),
+            only(&["/", "/media", "/media/user"])
+        ));
+        assert!(volume_missing(Path::new("/data/repo"), only(&["/"])));
+        assert!(!volume_missing(
+            Path::new("/home/user/gone"),
+            only(&["/", "/home", "/home/user"])
+        ));
+        assert!(!volume_missing(Path::new("relative/repo"), only(&[])));
+    }
+
+    #[test]
+    fn an_existing_folder_is_available() {
+        assert!(!volume_unavailable(&std::env::temp_dir()));
+    }
 }

@@ -48,7 +48,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `--dry-run` | Show what would be deleted and change nothing | `sb forget sample-project --dry-run` |
 | `sb repos` | List the repositories | `sb repos` |
 | `sb doctor` | Find and repair drifted folders, links and MCP registrations | `sb doctor` |
-| ↳ `--fix` | Repair what can be repaired without a decision | `sb doctor --fix` |
+| ↳ `--fix` | Repair what can be repaired without a decision. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported | `sb doctor --fix` |
 
 Run `sb init` once per machine. After linking a checkout, use `sb guide onboarding` to inspect it and save initial context. `sb doctor` exits with code 2 when findings remain.
 
@@ -78,8 +78,8 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--effort <EFFORT>` | Effort level for Claude or Codex: low, medium, high, xhigh or max | `sb run --effort high --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--timeout <TIMEOUT>` | Timeout in minutes for each agent invocation or acceptance check (default 30) | `sb run --timeout 45 --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--rounds <ROUNDS>` | Maximum implementation rounds from 1 to 10 (default 2 for built-in agents). Use 0 for a single pass without review (default for custom commands). | `sb run --rounds 3 --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable; the programs in each task's acceptance command and Commands handoff are always allowed) | `sb run --allow-cmd cargo --agent claude --model sonnet --limit 1` |
-| ↳ `--dry-run` | List the tasks that would run, then stop | `sb run --dry-run` |
+| ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters and wrappers (such as sh, bash, cmd, pwsh, python, perl, ruby, node, npx, bun, env, xargs, sudo, nohup, timeout, find, awk), which only this flag allows; `git` from a task is limited to `git status`, `git diff`, `git log` and `git show`, and `--allow-cmd git` allows all of git. The list limits only the agent's own shell, not the acceptance command or Git hooks that sb runs itself, and it is best effort: a build tool such as cargo or npm can still run code | `sb run --allow-cmd cargo --agent claude --model sonnet --limit 1` |
+| ↳ `--dry-run` | List the tasks that would run and the programs each may run (and any left out), then stop | `sb run --dry-run` |
 
 Without a terminal, a built-in agent needs a model and one of `--task`, `--limit` or `--all`. Custom agent commands manage their own model. [Unattended runs](cli/README.md#unattended-runs)
 
@@ -126,8 +126,10 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | `sb kb compact` | Drop superseded revisions and duplicate chunks, strip repeated headers and blobs, then vacuum | `sb kb compact --dry-run` |
 | ↳ `--dry-run` | Show what would be removed without changing anything | `sb kb compact --dry-run` |
 | `sb kb export` | Write one Markdown file per source (with front matter) into an empty folder outside Git | `sb kb export --out ../sample-sources` |
+| ↳ `--format <FORMAT>` | Output format; only `md` is supported (default `md`) | `sb kb export --format md --out ../sample-sources` |
+| ↳ `--out <DIR>` | The folder to write (required; empty and outside Git) | `sb kb export --out ../sample-sources` |
 
-The caller extracts the text (an agent in a desktop app, a plugin or connector, or a person); sb stores it as chunks in `kb.db` inside the repository's dossier, searchable with SQLite FTS5. `--original` copies the file once into `originals/<dossier>/` in the data folder (or `SB_ORIGINALS`, which must be outside any Git repository); sb never opens it again, and neither `kb.db` nor `originals/` is synchronized by `sb sync`. A text that looks like a secret or personal data is refused unless `--allow-sensitive` is given. Read `sb guide sources` for the workflow.
+The caller extracts the text (an agent in a desktop app, a plugin or connector, or a person); sb stores it as chunks in `kb.db` inside the repository's dossier, searchable with SQLite FTS5. `--original` copies the file once into `originals/<dossier>/` in the data folder (or `SB_ORIGINALS`, which must be outside any Git repository); it is stored as `<id>-<name>` (or `<id>-<n>-<name>` when that name is taken), an existing original is never overwritten, source numbers are never reused, sb never opens it again, and neither `kb.db` nor `originals/` is synchronized by `sb sync`. A text that looks like a secret or personal data is refused unless `--allow-sensitive` is given. Read `sb guide sources` for the workflow.
 
 ### Tasks
 
@@ -204,13 +206,13 @@ Use `sb prepare` to list tasks with incomplete interviews or open questions. An 
 | `sb skill list` | List the skills | `sb skill list` |
 | `sb skill show` | Print a skill | `sb skill show review-checklist` |
 | ↳ `<NAME>` | Skill name (required) | `sb skill show review-checklist` |
-| `sb skill add` | Store or replace a skill (text from --file or standard input) | `sb skill add review-checklist --file ./SKILL.md` |
-| ↳ `<NAME>` | Skill name (required) | `sb skill add review-checklist --file ./SKILL.md` |
-| ↳ `--file <FILE>` | Source Markdown file (default: read standard input) | `sb skill add review-checklist --file ./SKILL.md` |
+| `sb skill add` | Store or replace a skill (text from --file or standard input); the skills shipped with sb are refreshed by `sb skill update` and cannot be replaced | `sb skill add my-review --file ./SKILL.md` |
+| ↳ `<NAME>` | Skill name (required) | `sb skill add my-review --file ./SKILL.md` |
+| ↳ `--file <FILE>` | Source Markdown file (default: read standard input) | `sb skill add my-review --file ./SKILL.md` |
 | `sb skill update` | Install or refresh the skills shipped with sb | `sb skill update` |
 | ↳ `--check` | Only report outdated skills, change nothing | `sb skill update --check` |
-| `sb skill remove` | Remove a skill | `sb skill remove review-checklist` |
-| ↳ `<NAME>` | Skill name (required) | `sb skill remove review-checklist` |
+| `sb skill remove` | Remove a skill you added; the skills shipped with sb cannot be removed | `sb skill remove my-review` |
+| ↳ `<NAME>` | Skill name (required) | `sb skill remove my-review` |
 
 ## Publication and data transfer
 
@@ -233,7 +235,7 @@ Use `sb prepare` to list tasks with incomplete interviews or open questions. An 
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb export --repo sample-project` |
 | ↳ `--all` | Export every repository | `sb export --all` |
 | ↳ `--format <FORMAT>` | md, json or sqlite (a .sbkb pack with sources, context, decisions, tasks and rules; needs `--out`) (default: md) | `sb export --format json` |
-| ↳ `--out <FILE>` | Write to a file instead of standard output (not inside a Git repository) | `sb export --out ../sample-dossier.md` |
+| ↳ `--out <FILE>` | Write to a new file instead of standard output (not inside a Git repository; an existing file is refused) | `sb export --out ../sample-dossier.md` |
 | `sb sync` | Keep the data folder in a private Git remote, scanned for secrets | `sb sync` |
 | ↳ `--remote <URL>` | The private remote to use the first time (origin) | `sb sync --remote https://example.invalid/my-private-dossier.git` |
 | ↳ `--no-push` | Commit and merge, but do not push | `sb sync --no-push` |
@@ -246,8 +248,10 @@ The publication scan includes unpublished commit messages and changed Git blobs.
 |---|---|---|
 | `sb mcp` | Run the MCP server or register it with a client | `sb mcp` |
 | `sb mcp install` | Add `sb mcp` to a client's configuration (asked when --client is omitted) | `sb mcp install --client codex` |
-| `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client gemini --check` |
 | ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client vscode` |
+| `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client gemini --check` |
+| ↳ `--client <CLIENT>` | codex, claude-desktop, claude-code or gemini (required) | `sb mcp align --client codex` |
+| ↳ `--check` | Check the existing registration without writing | `sb mcp align --client codex --check` |
 | `sb mcp uninstall` | Remove `sb mcp` from a client's configuration | `sb mcp uninstall --client codex` |
 | ↳ `--client <CLIENT>` | Client ID (see sb mcp clients) | `sb mcp uninstall --client codex` |
 | `sb mcp config` | Print the entry to add by hand, and the file it goes in | `sb mcp config --client codex` |

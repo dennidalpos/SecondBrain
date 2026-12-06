@@ -1134,7 +1134,7 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
     assert!(output.status.success());
     let screen = String::from_utf8(output.stdout).unwrap();
     assert!(
-        screen.contains("- Agent files 1 finding to review") && screen.contains("2 repaired"),
+        screen.contains("- Agent files 2 findings to review") && screen.contains("1 repaired"),
         "{screen}"
     );
     assert!(
@@ -1146,11 +1146,16 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
     assert!(!screen.contains("- GitHub "), "{screen}");
     assert!(screen.contains("sb mcp install --client codex"), "{screen}");
     assert!(screen.contains("add a line `@AGENTS.md`"), "{screen}");
+    assert!(
+        screen.contains("CLAUDE.md is missing") && screen.contains("--files claude"),
+        "{screen}"
+    );
     assert!(screen.contains("Next: sb doctor"), "{screen}");
     let updated = fs::read_to_string(&agents).unwrap();
     assert!(updated.starts_with("# My repository\n\nKeep this text.\n"));
     assert!(updated.contains("Updated fixture rules."));
-    assert_eq!(fs::read_to_string(&claude).unwrap(), "@AGENTS.md\n");
+    // A removed pointer file is reported, not recreated.
+    assert!(!claude.exists());
     assert_eq!(
         fs::read_to_string(&gemini).unwrap(),
         "# Custom instructions\n"
@@ -1159,7 +1164,7 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
         fs::read_to_string(profile.join("config.toml")).unwrap(),
         config
     );
-    assert!(!sb(&home, &repo, &["start", "--details"]).contains("2 repaired"));
+    assert!(!sb(&home, &repo, &["start", "--details"]).contains("1 repaired"));
 
     let broken = "<!-- secondbrain:begin -->\nUnfinished block\n";
     fs::write(&agents, broken).unwrap();

@@ -50,19 +50,10 @@ pub fn originals_dir(home: &Home, d: &Dossier) -> Result<PathBuf> {
     }
 }
 
-fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
-    let file = db_path(d);
-    if !create && !file.exists() {
-        return Ok(None);
-    }
-    let conn = Connection::open(&file).with_context(|| format!("opening {}", file.display()))?;
-    conn.busy_timeout(Duration::from_secs(10))?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA foreign_keys = ON;
-         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS sources (
-             id INTEGER PRIMARY KEY,
+/// Columns of `sources`. `AUTOINCREMENT` keeps the id of a removed source from being given to a
+/// new one, so a kept original (named after its id) is never claimed by another source.
+const SOURCES_COLUMNS: &str = "
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
              kind TEXT NOT NULL,
              title TEXT NOT NULL,
              origin TEXT,
@@ -78,8 +69,84 @@ fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
              rev INTEGER NOT NULL DEFAULT 1,
              supersedes INTEGER,
              added_at TEXT NOT NULL,
-             added_by TEXT
-         );
+             added_by TEXT";
+
+const SOURCES_COPY: &str = "id, kind, title, origin, original_name, original_rel, mime, bytes,
+             text_hash, para, tags, summary, task_id, rev, supersedes, added_at, added_by";
+
+/// True when `sources` still has the first schema, whose ids SQLite may give out again.
+fn sources_reuse_ids(conn: &Connection) -> Result<bool> {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(sql.is_some_and(|s| !s.to_ascii_uppercase().contains("AUTOINCREMENT")))
+}
+
+/// Rebuilds a `sources` table of the first schema with `AUTOINCREMENT`, in one transaction.
+/// Foreign keys are off meanwhile so dropping the old table does not cascade to the chunks; the
+/// chunks and their full-text index keep their ids. The sequence starts after the largest
+/// source id the database still mentions.
+fn migrate_sources(conn: &mut Connection) -> Result<()> {
+    if !sources_reuse_ids(conn)? {
+        return Ok(());
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let migrate = |conn: &mut Connection| -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !sources_reuse_ids(&tx)? {
+            return Ok(());
+        }
+        tx.execute_batch(&format!(
+            "DROP TABLE IF EXISTS sources_migrating;
+             CREATE TABLE sources_migrating ({SOURCES_COLUMNS});
+             INSERT INTO sources_migrating ({SOURCES_COPY}) SELECT {SOURCES_COPY} FROM sources;
+             DROP TABLE sources;
+             ALTER TABLE sources_migrating RENAME TO sources;"
+        ))?;
+        let used: i64 = tx.query_row(
+            "SELECT max(
+                 coalesce((SELECT max(id) FROM sources), 0),
+                 coalesce((SELECT max(supersedes) FROM sources), 0),
+                 coalesce((SELECT max(source_id) FROM chunks), 0))",
+            [],
+            |r| r.get(0),
+        )?;
+        if used > 0 {
+            let changed = tx.execute(
+                "UPDATE sqlite_sequence SET seq = max(seq, ?1) WHERE name = 'sources'",
+                params![used],
+            )?;
+            if changed == 0 {
+                tx.execute(
+                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('sources', ?1)",
+                    params![used],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    };
+    let result = migrate(conn);
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    result.context("upgrading the sources table so source ids are never reused")
+}
+
+fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
+    let file = db_path(d);
+    if !create && !file.exists() {
+        return Ok(None);
+    }
+    let mut conn =
+        Connection::open(&file).with_context(|| format!("opening {}", file.display()))?;
+    conn.busy_timeout(Duration::from_secs(10))?;
+    conn.execute_batch(&format!(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sources ({SOURCES_COLUMNS});
          CREATE TABLE IF NOT EXISTS chunks (
              id INTEGER PRIMARY KEY,
              source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -91,8 +158,10 @@ fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
          CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
              text, title, tags,
              tokenize = 'unicode61 remove_diacritics 2'
-         );",
-    )?;
+         );"
+    ))?;
+    migrate_sources(&mut conn)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
         params![SCHEMA_VERSION.to_string()],
@@ -383,17 +452,53 @@ fn keep_original(home: &Home, d: &Dossier, id: i64, from: &Path) -> Result<(Stri
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let stored = format!("{id}-{}", safe_name(&name));
     let dir = originals_dir(home, d)?;
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let target = dir.join(&stored);
+    let (stored, target) = claim_original_name(&dir, id, &safe_name(&name))?;
     let tmp = dir.join(format!(".{stored}.{}.tmp", crate::store::unique_token()));
-    let bytes = fs::copy(&absolute, &tmp).with_context(|| format!("copying {}", from.display()))?;
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("saving {}", target.display()));
+    let saved = fs::copy(&absolute, &tmp)
+        .with_context(|| format!("copying {}", from.display()))
+        .and_then(|bytes| {
+            // Replaces only the empty file claimed above, never an earlier original.
+            fs::rename(&tmp, &target)
+                .with_context(|| format!("saving {}", target.display()))
+                .map(|()| bytes)
+        });
+    match saved {
+        Ok(bytes) => Ok((name, stored, bytes)),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_file(&target);
+            Err(e)
+        }
     }
-    Ok((name, stored, bytes))
+}
+
+/// Reserves a name for a new original by creating it empty; an existing file is never reused,
+/// so an original kept earlier (for example under an id that a database restore gave out
+/// again) cannot be overwritten.
+fn claim_original_name(dir: &Path, id: i64, safe: &str) -> Result<(String, PathBuf)> {
+    for n in 0..1000u32 {
+        let stored = if n == 0 {
+            format!("{id}-{safe}")
+        } else {
+            format!("{id}-{n}-{safe}")
+        };
+        let target = dir.join(&stored);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(_) => return Ok((stored, target)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("creating {}", target.display())),
+        }
+    }
+    bail!(
+        "could not find a free name for the original of source #{id} in {}",
+        dir.display()
+    )
 }
 
 pub struct NewSource<'a> {
@@ -745,19 +850,32 @@ pub fn search(d: &Dossier, query: &str, para: Option<&str>, limit: usize) -> Res
     let Some(conn) = connect(d, false)? else {
         return Ok(Vec::new());
     };
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    // The PARA filter and the best chunk per source are chosen in SQL, before the limit, so a
+    // source is never missed because other groups or other chunks filled the first rows.
     let run = |expr: &str| -> Result<Vec<Hit>> {
         let mut stmt = conn.prepare(&format!(
-            "SELECT s.id, s.title, s.para, c.ord,
-                    snippet(chunks_fts, 0, '[', ']', '…', 14),
-                    bm25(chunks_fts, 1.0, 3.0, 2.0)
-                      + CASE s.para WHEN 'archive' THEN 3.0 ELSE 0.0 END AS score
-             FROM chunks_fts
-             JOIN chunks c ON c.id = chunks_fts.rowid
-             JOIN sources s ON s.id = c.source_id
-             WHERE chunks_fts MATCH ?1 AND {CURRENT}
-             ORDER BY score LIMIT 300"
+            "WITH matched AS (
+                 SELECT s.id, s.title, s.para, c.ord,
+                        snippet(chunks_fts, 0, '[', ']', '…', 14) AS snip,
+                        bm25(chunks_fts, 1.0, 3.0, 2.0)
+                          + CASE s.para WHEN 'archive' THEN 3.0 ELSE 0.0 END AS score
+                 FROM chunks_fts
+                 JOIN chunks c ON c.id = chunks_fts.rowid
+                 JOIN sources s ON s.id = c.source_id
+                 WHERE chunks_fts MATCH ?1 AND {CURRENT} AND (?2 IS NULL OR s.para = ?2)
+             ),
+             ranked AS (
+                 SELECT id, title, para, ord, snip, score,
+                        row_number() OVER (PARTITION BY id ORDER BY score, ord) AS pick
+                 FROM matched
+             )
+             SELECT id, title, para, ord, snip FROM ranked
+             WHERE pick = 1
+             ORDER BY score, id
+             LIMIT ?3"
         ))?;
-        let rows = stmt.query_map(params![expr], |r| {
+        let rows = stmt.query_map(params![expr, para, limit], |r| {
             Ok(Hit {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -766,20 +884,7 @@ pub fn search(d: &Dossier, query: &str, para: Option<&str>, limit: usize) -> Res
                 snippet: one_line(&r.get::<_, String>(4)?),
             })
         })?;
-        let mut seen = Vec::new();
-        let mut out = Vec::new();
-        for hit in rows {
-            let hit = hit?;
-            if para.as_ref().is_some_and(|p| &hit.para != p) || seen.contains(&hit.id) {
-                continue;
-            }
-            seen.push(hit.id);
-            out.push(hit);
-            if out.len() >= limit {
-                break;
-            }
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     };
     let mut hits = run(&words.join(" AND "))?;
     if hits.is_empty() && words.len() > 1 {
@@ -826,7 +931,7 @@ pub struct Update {
 /// Changes the organization of a source; the text and the original stay as they are.
 pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
     let current = get(d, id)?;
-    let conn = connect(d, false)?.expect("source exists");
+    let mut conn = connect(d, false)?.expect("source exists");
     let mut tags = current.tags.clone();
     for t in parse_tags(&change.add_tags)? {
         if !tags.contains(&t) {
@@ -861,11 +966,14 @@ pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
         }
         None => current.task_id,
     };
-    conn.execute(
+    let tx = conn.transaction()?;
+    tx.execute(
         "UPDATE sources SET title = ?2, para = ?3, summary = ?4, tags = ?5, task_id = ?6 WHERE id = ?1",
         params![id, title, para, summary, tags_column(&tags), task],
     )?;
-    reindex(&conn, id)?;
+    reindex(&tx, id)?;
+    tx.commit()?;
+    drop(conn);
     get(d, id)
 }
 
@@ -1386,8 +1494,11 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
         conn.execute("VACUUM INTO ?1", params![out.to_string_lossy()])?;
         drop(conn);
         let mut pack = Connection::open(out)?;
+        // secure_delete zeroes the space the original names leave behind, and the final VACUUM
+        // rewrites the file, so no name survives in a free page.
         pack.execute_batch(
             "PRAGMA journal_mode = DELETE;
+             PRAGMA secure_delete = ON;
              UPDATE sources SET original_name = NULL, original_rel = NULL;
              CREATE TABLE dossier_files (path TEXT PRIMARY KEY, content TEXT NOT NULL);",
         )?;
@@ -1409,6 +1520,7 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
             )?;
         }
         tx.commit()?;
+        pack.execute_batch("VACUUM;")?;
         let sources = pack.query_row(
             &format!("SELECT count(*) FROM sources s WHERE {CURRENT}"),
             [],
@@ -2035,6 +2147,10 @@ fn import_pack_into(
                 .task_id
                 .and_then(|id| u32::try_from(id).ok())
                 .and_then(|id| task_ids.get(&id).copied());
+            let tags = tags_column(&parse_tags(&tags_from(&s.tags))?);
+            // The pack has no originals, so its ids name no file. `AUTOINCREMENT` keeps the
+            // sequence above every id used before the replace, so a later `kb add` never takes
+            // the id (and the original's name) of a source that was removed here.
             let id = if replace {
                 tx.execute(
                         "INSERT INTO sources (id, kind, title, origin, mime, bytes, text_hash, para,
@@ -2042,18 +2158,33 @@ fn import_pack_into(
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                         params![
                             s.id, s.kind, s.title, s.origin, s.mime, s.bytes, s.text_hash, s.para,
-                            s.tags, s.summary, task_id, s.rev, s.supersedes, s.added_at, s.added_by
+                            tags, s.summary, task_id, s.rev, s.supersedes, s.added_at, s.added_by
                         ],
                     )?;
                 s.id
             } else {
+                // A source whose origin is already here becomes the next revision of the local
+                // latest one, so each origin keeps a single current source.
+                let previous: Option<(i64, i64)> = match &s.origin {
+                    Some(origin) => tx
+                        .query_row(
+                            "SELECT id, rev FROM sources WHERE origin = ?1
+                             ORDER BY rev DESC, id DESC LIMIT 1",
+                            params![origin],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?,
+                    None => None,
+                };
+                let rev = previous.map_or(1, |(_, rev)| rev + 1);
                 tx.execute(
                         "INSERT INTO sources (kind, title, origin, mime, bytes, text_hash, para,
                                               tags, summary, task_id, rev, supersedes, added_at, added_by)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, NULL, ?11, ?12)",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                         params![
-                            s.kind, s.title, s.origin, s.mime, s.bytes, s.text_hash, s.para, s.tags,
-                            s.summary, task_id, s.added_at, s.added_by
+                            s.kind, s.title, s.origin, s.mime, s.bytes, s.text_hash, s.para, tags,
+                            s.summary, task_id, rev, previous.map(|(id, _)| id), s.added_at,
+                            s.added_by
                         ],
                     )?;
                 tx.last_insert_rowid()

@@ -161,9 +161,9 @@ read by any agent when it needs them. Nothing is written to your repositories.
 
 sb skill list                list the skills with their descriptions
 sb skill show <name>         print a skill: read it before doing the kind of work it covers
-sb skill add <name> [--file SKILL.md]   store or replace a skill (text from the file or standard input)
+sb skill add <name> [--file SKILL.md]   store or replace your own skill (text from the file or standard input)
 sb skill update [--check]   install or refresh the skills shipped with sb (a changed copy is kept as SKILL.md.bak)
-sb skill remove <name>
+sb skill remove <name>       remove a skill you added (the skills shipped with sb cannot be replaced or removed)
 
 A skill is a Markdown file with front matter (name, description), then the instructions.
 `sb start` checks bundled skill contents on every dashboard run and installs or refreshes
@@ -231,7 +231,8 @@ sb mcp align --client c [--check]  repoint an existing Codex, Claude Desktop/Cod
 sb mcp uninstall|config|clients
 
 Tools: list_repos, link_repo, get_context, list_tasks, get_task, add_task, update_task, ready_tasks, claim_task,
-release_task, prepare_queue, prepare_task, add_decision, set_context, search, get_guide, get_rules, set_repo_rules, list_skills, get_skill.
+release_task, prepare_queue, prepare_task, add_decision, set_context, search, add_source, list_sources, get_source,
+search_sources, update_source, get_guide, get_rules, set_repo_rules, list_skills, get_skill.
 ";
 
 /// The guide text for a topic, or the overview when none is given.

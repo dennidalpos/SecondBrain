@@ -128,22 +128,35 @@ fn forgets_missing_checkouts_and_rewrites_stale_blocks() {
     let before = fs::read_to_string(repo.join("AGENTS.md")).unwrap();
     let found = check(&home, &d, false);
     assert_eq!(found.len(), 3, "{found:?}");
-    assert!(found.iter().all(|f| f.state == State::Fixable));
+    let fixable = found.iter().filter(|f| f.state == State::Fixable).count();
+    assert_eq!(fixable, 2, "{found:?}");
+    // A missing pointer file may be deliberate: it is reported with the command, never recreated.
+    let missing = |findings: &[doctor::Finding]| {
+        findings.iter().any(|f| {
+            f.state == State::Manual
+                && f.text.contains("CLAUDE.md is missing")
+                && f.text.contains("--files claude")
+        })
+    };
+    assert!(missing(&found), "{found:?}");
     assert_eq!(fs::read_to_string(repo.join("AGENTS.md")).unwrap(), before);
     assert!(!repo.join("CLAUDE.md").exists());
 
     let fixed = check(&home, &d, true);
-    assert!(fixed.iter().all(|f| f.state == State::Fixed), "{fixed:?}");
+    assert_eq!(
+        fixed.iter().filter(|f| f.state == State::Fixed).count(),
+        2,
+        "{fixed:?}"
+    );
+    assert!(missing(&fixed), "{fixed:?}");
     assert!(
         fs::read_to_string(repo.join("AGENTS.md"))
             .unwrap()
             .contains("A new rule")
     );
-    assert_eq!(
-        fs::read_to_string(repo.join("CLAUDE.md")).unwrap().trim(),
-        "@AGENTS.md"
-    );
-    assert!(check(&home, &d, false).is_empty());
+    assert!(!repo.join("CLAUDE.md").exists());
+    let after = check(&home, &d, false);
+    assert!(after.len() == 1 && missing(&after), "{after:?}");
 }
 
 #[test]

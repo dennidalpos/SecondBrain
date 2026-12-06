@@ -36,7 +36,13 @@ fn drain(mut pipe: impl Read, stream: usize, events: Sender<Event>) {
     let _ = events.send(Event::Closed);
 }
 
-/// Drain both pipes concurrently. Completion includes EOF, which can outlive the direct child.
+/// How long output may still arrive after the direct child exited. A descendant left running
+/// in the background can hold the pipes open for much longer; it is stopped after this.
+const DRAIN_GRACE: Duration = Duration::from_secs(3);
+
+/// Drain both pipes concurrently. Completion includes EOF, which can outlive the direct child:
+/// once the child has exited, output is drained for a short grace period, then whatever still
+/// holds the pipes is stopped and the child's own status is returned.
 pub(super) fn capture(
     mut command: Command,
     input: Option<&str>,
@@ -77,10 +83,27 @@ pub(super) fn capture(
         });
     }
     let mut output = [Vec::new(), Vec::new()];
+    let mut exited_at: Option<Instant> = None;
     let status = loop {
         let status = child.try_wait()?;
         if status.is_some() && remaining == 0 {
             break status;
+        }
+        if let Some(finished) = status {
+            let at = *exited_at.get_or_insert_with(Instant::now);
+            if at.elapsed() >= DRAIN_GRACE || started.elapsed() >= timeout {
+                tree.terminate();
+                // The stopped descendants close the pipes; keep what they wrote until then.
+                let closing = Instant::now();
+                while remaining > 0 && closing.elapsed() < Duration::from_millis(500) {
+                    match collected.recv_timeout(Duration::from_millis(20)) {
+                        Ok(Event::Output(stream, bytes)) => output[stream].extend(bytes),
+                        Ok(Event::Closed) => remaining -= 1,
+                        Err(_) => {}
+                    }
+                }
+                break Some(finished);
+            }
         }
         let time_left = timeout.saturating_sub(started.elapsed());
         if time_left.is_zero() {
@@ -280,17 +303,40 @@ mod tests {
 
     #[test]
     fn timeout_includes_descendants_that_hold_the_pipes_open() {
+        // The direct child waits for its descendant, so neither finishes in time.
         let mut command;
         if cfg!(windows) {
             command = Command::new("cmd");
             command.args(["/D", "/C", "ping -n 9 127.0.0.1"]);
         } else {
             command = Command::new("sh");
-            command.args(["-c", "sleep 8 &"]);
+            command.args(["-c", "sleep 8 & wait"]);
         }
         let started = Instant::now();
         let result = capture(command, None, Duration::from_millis(600)).unwrap();
         assert!(result.status.is_none());
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_finished_child_returns_its_status_despite_a_lingering_descendant() {
+        // The direct child exits at once; a background descendant keeps the pipes open.
+        let mut command;
+        if cfg!(windows) {
+            command = Command::new("cmd");
+            command.args([
+                "/D",
+                "/C",
+                "start /b ping -n 30 127.0.0.1 & echo out& exit 3",
+            ]);
+        } else {
+            command = Command::new("sh");
+            command.args(["-c", "sleep 30 & printf out; exit 3"]);
+        }
+        let started = Instant::now();
+        let result = capture(command, None, Duration::from_secs(60)).unwrap();
+        assert_eq!(result.status.and_then(|status| status.code()), Some(3));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("out"));
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 }

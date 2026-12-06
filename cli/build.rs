@@ -20,11 +20,17 @@ fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     let mut files: Vec<PathBuf> = vec!["build.rs".into(), "Cargo.toml".into(), "Cargo.lock".into()];
+    // The bundled skills are compiled in with include_str! (see src/skills.rs), so they are part
+    // of the source identity too.
+    let skills = Path::new("../.claude/skills");
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed={}", skills.display());
     for path in &files {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     sources(Path::new("src"), &mut files)?;
+    sources(skills, &mut files)?;
+    // Sorting by path components keeps the order the same on every platform.
     files.sort();
     // FNV-1a is a source identity hint, independent of the compiler and build profile.
     let mut hash = 0xcbf29ce484222325_u64;

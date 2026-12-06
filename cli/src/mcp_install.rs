@@ -498,6 +498,23 @@ fn parse_codex(text: &str) -> Result<DocumentMut> {
     })
 }
 
+/// Refuses a client configuration that exists but is not a regular file: replacing a symbolic
+/// link would turn it into a separate copy and leave its target unchanged.
+fn ensure_regular_or_missing(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            anyhow::ensure!(
+                metadata.file_type().is_file(),
+                "{} must be a regular file; edit the target of the link instead",
+                path.display()
+            );
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+    }
+}
+
 fn write_with_backup(path: &Path, new: &str) -> Result<()> {
     if path.exists() {
         let mut backup = path.as_os_str().to_owned();
@@ -590,6 +607,11 @@ pub fn align(client: &Client, dirs: &Dirs, command: &str, check: bool) -> Result
         }
         _ => bail!("alignment supports codex, claude-desktop, claude-code and gemini"),
     };
+    align_path(client, &path, command, check)
+}
+
+fn align_path(client: &Client, path: &Path, command: &str, check: bool) -> Result<String> {
+    let path = path.to_path_buf();
     let metadata =
         fs::symlink_metadata(&path).with_context(|| format!("inspecting {}", path.display()))?;
     anyhow::ensure!(
@@ -613,7 +635,7 @@ pub fn align(client: &Client, dirs: &Dirs, command: &str, check: bool) -> Result
     let mut backup = path.as_os_str().to_owned();
     backup.push(format!(".sb-backup.{}", crate::store::unique_token()));
     let backup = PathBuf::from(backup);
-    write_atomic(&backup, &old)?;
+    write_backup(&backup, &old, &metadata)?;
     anyhow::ensure!(
         fs::read_to_string(&path)? == old,
         "{} changed during alignment; retry",
@@ -626,6 +648,36 @@ pub fn align(client: &Client, dirs: &Dirs, command: &str, check: bool) -> Result
         path.display(),
         backup.display()
     ))
+}
+
+/// Writes a new backup of a client configuration with the original file's permissions on Unix,
+/// so credentials in the configuration are not exposed by a wider default mode.
+#[cfg(unix)]
+fn write_backup(backup: &Path, content: &str, original: &fs::Metadata) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(backup)
+        .with_context(|| format!("creating {}", backup.display()))?;
+    let mode = original.permissions().mode() & 0o777;
+    let written = file
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .and_then(|()| file.write_all(content.as_bytes()))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(backup);
+        return Err(error).with_context(|| format!("writing {}", backup.display()));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_backup(backup: &Path, content: &str, _original: &fs::Metadata) -> Result<()> {
+    write_atomic(backup, content)
 }
 
 /// The `claude` process, pinned to the profile in `dirs` so an isolated profile
@@ -759,6 +811,7 @@ pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> 
         }
         format => {
             let path = config_path(client, dirs).expect("file-based client");
+            ensure_regular_or_missing(&path)?;
             let old = read_optional(&path)?.unwrap_or_default();
             let new = match format {
                 Format::Json { key, typed } => {
@@ -799,6 +852,7 @@ pub fn uninstall(client: &Client, dirs: &Dirs) -> Result<String> {
         }
         format => {
             let path = config_path(client, dirs).expect("file-based client");
+            ensure_regular_or_missing(&path)?;
             let old = read_optional(&path)?.unwrap_or_default();
             let new = match format {
                 Format::Json { key, .. } => json_uninstall(&old, key),
@@ -1038,6 +1092,95 @@ mod tests {
             assert_eq!(envs[key], Some(PathBuf::from("/tmp/iso")));
         }
         assert!(envs["CLAUDE_CONFIG_DIR"].is_some());
+    }
+
+    fn temp_dirs(name: &str) -> Dirs {
+        let home = std::env::temp_dir().join(format!(
+            "sb-mcp-install-{name}-{}-{}",
+            std::process::id(),
+            crate::store::unique_token()
+        ));
+        fs::create_dir_all(&home).unwrap();
+        Dirs {
+            config: home.join("cfg"),
+            home,
+            local: None,
+        }
+    }
+
+    #[test]
+    fn install_and_uninstall_edit_a_regular_config() {
+        let dirs = temp_dirs("regular");
+        let client = find("cursor").unwrap();
+        let path = config_path(&client, &dirs).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"mcpServers": {"other": {"command": "x"}}}"#).unwrap();
+        install(&client, &dirs, &launch(None)).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(SERVER));
+        uninstall(&client, &dirs).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains(SERVER));
+        fs::remove_dir_all(&dirs.home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_and_uninstall_refuse_a_symlinked_config() {
+        let dirs = temp_dirs("symlink");
+        let client = find("cursor").unwrap();
+        let path = config_path(&client, &dirs).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = dirs.home.join("shared-mcp.json");
+        let original = r#"{"mcpServers": {"other": {"command": "x"}}}"#;
+        fs::write(&target, original).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let error = install(&client, &dirs, &launch(None)).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("must be a regular file"),
+            "{error:#}"
+        );
+        fs::write(
+            &target,
+            r#"{"mcpServers": {"secondbrain": {"command": "sb", "args": ["mcp"]}}}"#,
+        )
+        .unwrap();
+        let error = uninstall(&client, &dirs).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("must be a regular file"),
+            "{error:#}"
+        );
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(fs::read_to_string(&target).unwrap().contains(SERVER));
+        fs::remove_dir_all(&dirs.home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn align_backup_keeps_the_original_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dirs = temp_dirs("align");
+        let client = find("gemini").unwrap();
+        let path = dirs.home.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"mcpServers": {"secondbrain": {"command": "old", "args": ["mcp"]}}}"#,
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        align_path(&client, &path, "new", false).unwrap();
+        let backup = fs::read_dir(&dirs.home)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains(".sb-backup."))
+            .expect("backup file");
+        let mode = fs::metadata(&backup).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(fs::read_to_string(&backup).unwrap().contains("\"old\""));
+        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]

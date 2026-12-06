@@ -222,3 +222,42 @@ fn checks_commit_messages_merge_results_and_new_ref_destination() {
     let output = hook.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(2), "{:?}", output);
 }
+
+#[test]
+fn ignore_file_is_scanned_except_for_its_fingerprints() {
+    let home = temp("ignore-home");
+    let repo = temp("ignore-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    // Fingerprints and reasons alone are not findings.
+    fs::write(
+        repo.join(".sbcheck-ignore"),
+        "0123456789abcdef  reviewed: public office address\n# a comment\n",
+    )
+    .unwrap();
+    assert_eq!(sb(&home, &repo, &["check"]).0, 0);
+
+    // A token pasted next to a fingerprint is reported, in the working tree and in a commit.
+    let token = ["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)].concat();
+    fs::write(
+        repo.join(".sbcheck-ignore"),
+        format!("0123456789abcdef  reviewed: rotated {token}\n"),
+    )
+    .unwrap();
+    let (code, report) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{report}");
+    assert!(
+        report.contains(".sbcheck-ignore:1  github-token  "),
+        "{report}"
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "ignore"]);
+    fs::write(repo.join(".sbcheck-ignore"), "0123456789abcdef  reviewed\n").unwrap();
+    let (code, report) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{report}");
+    assert!(
+        report.contains(".sbcheck-ignore:1  github-token (commit "),
+        "{report}"
+    );
+}

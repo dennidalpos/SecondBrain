@@ -216,10 +216,10 @@ pub enum Cmd {
         /// Maximum implementation rounds per task (2 for built-in agents, 0 to disable review and retries)
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
         rounds: Option<u8>,
-        /// Program Claude Code or Gemini CLI may run without asking, such as cargo (repeatable; the programs in each task's acceptance command and Commands handoff are always allowed)
+        /// Program Claude Code or Gemini CLI may run without asking, such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters and wrappers (sh, bash, cmd, pwsh, python, perl, node, npx, env, xargs, sudo, find, awk, ...), which only this flag allows; git from a task is limited to status, diff, log and show. Best effort: build tools such as cargo or npm can still run code
         #[arg(long = "allow-cmd")]
         allow_cmd: Vec<String>,
-        /// List the tasks that would run, then stop
+        /// List the tasks that would run and the programs each may run, then stop
         #[arg(long)]
         dry_run: bool,
     },
@@ -398,7 +398,7 @@ pub enum KbCmd {
 pub enum McpCmd {
     /// Add `sb mcp` to a client's configuration (asked when --client is omitted)
     Install {
-        /// claude-desktop, claude-code, codex, cursor, vscode, copilot, windsurf, devin or gemini
+        /// claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin or gemini
         #[arg(long)]
         client: Option<String>,
     },
@@ -538,7 +538,8 @@ pub enum SkillCmd {
         /// Skill name
         name: String,
     },
-    /// Store or replace a skill (text from --file or standard input)
+    /// Store or replace a skill (text from --file or standard input); the skills shipped with
+    /// sb are refreshed by `sb skill update` and cannot be replaced
     Add {
         /// Skill name
         name: String,
@@ -552,7 +553,7 @@ pub enum SkillCmd {
         #[arg(long)]
         check: bool,
     },
-    /// Remove a skill
+    /// Remove a skill you added; the skills shipped with sb are kept and cannot be removed
     Remove {
         /// Skill name
         name: String,
@@ -1116,6 +1117,8 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 SkillCmd::Remove { name } => skills::remove(&home, &name),
                 SkillCmd::Update { check } => skills::update(&home, check),
                 SkillCmd::Add { name, file } => {
+                    // Refuse before waiting on standard input.
+                    skills::ensure_not_bundled(&name, "replaced")?;
                     let text = match file {
                         Some(f) => std::fs::read_to_string(&f)
                             .with_context(|| format!("reading {}", f.display()))?,
@@ -1267,13 +1270,11 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             match out {
                 None => Ok(text),
                 Some(file) => {
-                    let parent = file
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or(cwd);
-                    if crate::git::repo_root(parent).is_some() && !file.starts_with(&home.root) {
+                    let file = cwd.join(file);
+                    portable::ensure_outside_repo(&home, &file)?;
+                    if file.exists() {
                         bail!(
-                            "{} is inside a Git repository; the dossier must not be written there",
+                            "{} exists already; choose a file that does not exist",
                             file.display()
                         );
                     }

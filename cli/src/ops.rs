@@ -744,7 +744,7 @@ Nothing was changed.
 pub fn unlink_files(root: &Path) -> Result<Vec<String>> {
     let mut msgs = Vec::new();
     let agents = root.join("AGENTS.md");
-    if let Ok(text) = fs::read_to_string(&agents)
+    if let Some(text) = read_link_file(&agents)?
         && let Some(rest) = block::remove(&text)
     {
         if rest.trim().is_empty() {
@@ -757,9 +757,11 @@ pub fn unlink_files(root: &Path) -> Result<Vec<String>> {
     }
     for file in ["CLAUDE.md", "GEMINI.md"] {
         let path = root.join(file);
-        if fs::read_to_string(&path)
-            .map(|t| t.trim() == "@AGENTS.md")
-            .unwrap_or(false)
+        // A symbolic link is left alone: it points somewhere sb does not manage.
+        if !path.is_symlink()
+            && fs::read_to_string(&path)
+                .map(|t| t.trim() == "@AGENTS.md")
+                .unwrap_or(false)
         {
             fs::remove_file(&path)?;
             msgs.push(format!("removed {}", path.display()));
@@ -777,8 +779,17 @@ pub fn sync_rules(home: &Home) -> Result<String> {
     for d in home.dossiers()? {
         for p in &d.meta.paths {
             let agents = Path::new(p).join("AGENTS.md");
-            let Ok(old) = fs::read_to_string(&agents) else {
-                continue;
+            let old = match read_link_file(&agents) {
+                Ok(Some(old)) => old,
+                Ok(None) => continue,
+                Err(error) => {
+                    s.push_str(&format!(
+                        "skipped {}: {error:#}
+",
+                        agents.display()
+                    ));
+                    continue;
+                }
             };
             if !block::has_block(&old) {
                 continue;
@@ -844,5 +855,59 @@ pub fn native_path(path: &Path) -> String {
         s.replace('/', "\\")
     } else {
         s
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sb-ops-{name}-{}-{}",
+            std::process::id(),
+            crate::store::unique_token()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A checkout whose AGENTS.md is a symbolic link to a file holding a SecondBrain block.
+    fn linked_checkout(name: &str) -> (PathBuf, PathBuf, String) {
+        let root = temp(name);
+        let target = temp(&format!("{name}-target")).join("shared.md");
+        let text = block::upsert("# Shared\n", &block::body("old rules"));
+        fs::write(&target, &text).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("AGENTS.md")).unwrap();
+        (root, target, text)
+    }
+
+    #[test]
+    fn unlink_refuses_a_symlinked_agents_file() {
+        let (root, target, text) = linked_checkout("unlink");
+        let error = unlink_files(&root).unwrap_err();
+        assert!(error.to_string().contains("symbolic link"), "{error:#}");
+        assert!(root.join("AGENTS.md").is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), text);
+    }
+
+    #[test]
+    fn sync_rules_skips_a_symlinked_agents_file() {
+        let (root, target, text) = linked_checkout("sync");
+        let home = Home::resolve(Some(&temp("sync-home"))).unwrap();
+        home.init().unwrap();
+        home.set_rules("new rules").unwrap();
+        let (mut dossier, _) = home.find_or_create("example.invalid/owner/linked").unwrap();
+        dossier.add_path(&root.display().to_string());
+        dossier.save_meta().unwrap();
+
+        let out = sync_rules(&home).unwrap();
+        assert!(
+            out.contains("skipped") && out.contains("symbolic link"),
+            "{out}"
+        );
+        assert!(out.contains("0 file(s) updated"), "{out}");
+        assert!(root.join("AGENTS.md").is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), text);
     }
 }

@@ -10,7 +10,6 @@ use crate::store::{Home, read_optional, write_atomic};
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 /// Lines every data folder keeps out of Git: temporary files, the rebuildable search index,
 /// the task lock and the local run logs (they hold prompts and agent output).
@@ -34,7 +33,7 @@ pub const IGNORE_LINES: &[&str] = &[
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 fn git_bytes(home: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
+    let out = crate::git::command()
         .arg("--no-replace-objects")
         .arg("-C")
         .arg(home)

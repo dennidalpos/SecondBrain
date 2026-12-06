@@ -327,10 +327,26 @@ pub fn show(home: &Home, name: &str) -> Result<String> {
     fs::read_to_string(&file).map_err(|_| anyhow!("unknown skill '{name}'; see `sb skill list`"))
 }
 
+pub(crate) fn is_bundled(name: &str) -> bool {
+    BUNDLED.iter().any(|(bundled, _)| *bundled == name)
+}
+
+/// Refuses to change a skill shipped with `sb`: `sb start` and `sb skill update` reinstall
+/// them, so a removal or replacement would be undone without notice.
+pub fn ensure_not_bundled(name: &str, action: &str) -> Result<()> {
+    if is_bundled(name) {
+        bail!(
+            "'{name}' is a skill shipped with sb and cannot be {action}: `sb start` and `sb skill update` reinstall it from this build. Store your own version under another name, for example `sb skill add my-{name} --file SKILL.md`"
+        );
+    }
+    Ok(())
+}
+
 /// Stores or replaces a skill; the text should be a SKILL.md with `name` and `description` front matter.
 pub fn add(home: &Home, name: &str, text: &str) -> Result<String> {
     home.require()?;
     let d = dir(home, name)?;
+    ensure_not_bundled(name, "replaced")?;
     let text = text.replace("\r\n", "\n");
     if text.trim().is_empty() {
         bail!("the skill text is empty");
@@ -354,6 +370,7 @@ pub fn add(home: &Home, name: &str, text: &str) -> Result<String> {
 
 pub fn remove(home: &Home, name: &str) -> Result<String> {
     let d = dir(home, name)?;
+    ensure_not_bundled(name, "removed")?;
     if !d.join("SKILL.md").is_file() {
         bail!("unknown skill '{name}'; see `sb skill list`");
     }
@@ -375,6 +392,16 @@ mod tests {
             assert!(valid_name(name));
             assert!(!description(text).is_empty(), "{name} needs a description");
         }
+    }
+
+    #[test]
+    fn bundled_names_are_refused() {
+        let error = ensure_not_bundled("review-checklist", "removed").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("shipped with sb"),
+            "{error:#}"
+        );
+        assert!(ensure_not_bundled("my-review", "removed").is_ok());
     }
 
     #[test]

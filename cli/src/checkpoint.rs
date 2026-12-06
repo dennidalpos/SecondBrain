@@ -47,7 +47,7 @@ pub(crate) struct State {
 }
 
 fn git(root: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::git::command();
     cmd.current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0");

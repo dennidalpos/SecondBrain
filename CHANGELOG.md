@@ -4,6 +4,29 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Security
+- `sb run` no longer derives unrestricted shell access from a task: shells, interpreters and wrappers (such as sh, bash, cmd, pwsh, python, perl, node, npx, env, xargs, sudo, nohup, find) named in the acceptance command or Commands handoff are only allowed through `--allow-cmd`, and `git` from a task is limited to `git status`, `git diff`, `git log` and `git show`. `--dry-run` prints each task's final list. The restriction is best effort: build tools a task names can still run code.
+- sb runs Git with `core.fsmonitor` disabled, so a monitor an agent writes into `.git/config` is never run by sb. `sb run` checks the claim and the owner's commit authorization again right before the branch moves, after the hooks and the signature.
+- The publication scan finds prefixed credential names (`DB_PASSWORD`, `aws_secret_access_key`), unquoted values and URL-encoded passwords, matches placeholders as whole values, and scans `.sbcheck-ignore` itself.
+- Atomic writes keep the permission mode of the file they replace on Unix and are synced to disk; client configuration rewrites no longer widen a 0600 file, and `sb mcp install`/`uninstall` refuse a symlinked configuration.
+- Export packs are vacuumed after original names are cleared, so no name stays in free pages. Exports refuse targets inside a Git repository (also through `..`) and existing `--out` files.
+- The release workflow builds without write or signing permissions (only license files inside each crate are packaged); a separate job attests and uploads the archives. CI checkouts no longer keep the token.
+
+### Fixed
+- Task numbers used by archived tasks and source numbers of removed sources are never reused (kb.db is migrated to `AUTOINCREMENT` on first open); a kept original is never overwritten.
+- `sb kb search` applies `--para` and picks one chunk per source before the limit, so no match is missed. A merged pack source with a known origin becomes the next revision of the local one, with normalized tags. `kb update` is one transaction.
+- `sb import` reports the file's own line numbers, and `--dry-run` treats duplicate instruction files like a real import.
+- `sb task archive` moves nothing when one destination collides.
+- `sb run`: a failed commit blocks the task, records the error and releases the claim; commits and hooks run outside the dossier lock with a deadline; a finished agent or acceptance command is no longer reported as timed out because a background process holds its output; Windows acceptance commands keep their inner quotes; the Commands answer accepts none/n/a and separators, and `sb task prepare` shows the parsed list; a resumed run names where its branch started; `gemini --version` has a timeout.
+- `sb unlink` refuses a symlinked AGENTS.md, and `sb rules sync` skips it instead of replacing the link.
+- Update consent on Unix is written with mode 0600, so it works under umask 002.
+- `sb mcp` answers malformed or oversized lines with a JSON-RPC error and keeps serving.
+- The build identity covers the bundled skills, so a skills-only rebuild is picked up by the updater.
+
+### Changed
+- `sb start` and `sb doctor --fix` report a missing CLAUDE.md or GEMINI.md instead of recreating it, and keep a checkout whose drive or share is not available.
+- `sb skill add` and `sb skill remove` refuse the names of bundled skills.
+
 ### Removed
 - `sb migrate`, the import of the open tasks exported from SecondBrain 4. Tasks already imported keep their `legacy_id`; nothing stored changes.
 

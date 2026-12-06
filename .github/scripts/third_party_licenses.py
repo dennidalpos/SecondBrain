@@ -3,7 +3,9 @@
 Usage: python third_party_licenses.py <target triple> <output file>
 Reads `cargo metadata` for cli/Cargo.toml, follows the normal (non-dev,
 non-build) dependencies from the root package, and copies each crate's
-LICENSE, COPYING, UNLICENSE and NOTICE files into one text file.
+LICENSE, COPYING, UNLICENSE and NOTICE files, the file named by its
+`license-file` field and the files in a REUSE `LICENSES/` folder into one
+text file.
 """
 
 import json
@@ -36,15 +38,25 @@ def main() -> int:
 
     parts = [
         "Third-party licenses for sb (" + target + ")\n",
-        "sb itself is MIT licensed (see LICENSE). It links the crates below.\n",
+        "sb itself is MIT licensed (see LICENSE). It is built from the crates below;\n"
+        "proc-macro crates run at compile time and are not linked into the binary.\n",
     ]
     missing = []
     for pkg in sorted((packages[i] for i in seen), key=lambda p: (p["name"], p["version"])):
         folder = pathlib.Path(pkg["manifest_path"]).parent
-        files = sorted(
-            f for f in folder.iterdir()
-            if f.is_file() and f.name.upper().startswith(NAMES)
-        )
+        root = folder.resolve()
+        candidates = [f for f in folder.iterdir() if f.name.upper().startswith(NAMES)]
+        if pkg.get("license_file"):
+            candidates.append(folder / pkg["license_file"])
+        reuse = folder / "LICENSES"
+        if reuse.is_dir():
+            candidates.extend(reuse.iterdir())
+        # Only files inside the crate: a link pointing elsewhere is not part of it.
+        found = {
+            f.resolve() for f in candidates
+            if f.is_file() and f.resolve().is_relative_to(root)
+        }
+        files = sorted(found, key=lambda f: f.relative_to(root).as_posix())
         parts.append("=" * 72)
         parts.append(f"{pkg['name']} {pkg['version']}  ({pkg.get('license') or 'no SPDX expression'})")
         if pkg.get("repository"):
@@ -53,7 +65,7 @@ def main() -> int:
             missing.append(pkg["name"])
             parts.append("(no license file in the published crate; see the SPDX expression above)")
         for f in files:
-            parts.append("-" * 72 + "\n" + f.name + "\n")
+            parts.append("-" * 72 + "\n" + f.relative_to(root).as_posix() + "\n")
             parts.append(f.read_text(encoding="utf-8", errors="replace").rstrip() + "\n")
     out.write_text("\n".join(parts) + "\n", encoding="utf-8", newline="\n")
     print(f"{len(seen)} crates, {len(missing)} without a license file: {', '.join(missing) or '-'}")

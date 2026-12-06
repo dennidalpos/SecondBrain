@@ -126,7 +126,60 @@ mod platform {
 
     pub(super) fn set(key: &str, bytes: &[u8]) -> Result<()> {
         let path = location(key, true)?.context("missing update consent directory")?;
-        crate::store::write_atomic_bytes(&path, bytes)
+        write_private(&path, bytes)
+    }
+
+    /// Replaces `path` atomically with a file only the owner can read or write, whatever the
+    /// umask: `get` rejects a consent file that others can write.
+    fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.tmp", crate::store::unique_token()));
+        let tmp = PathBuf::from(tmp);
+        if let Err(error) = create_private(&tmp, bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error).with_context(|| format!("writing {}", tmp.display()));
+        }
+        if let Err(error) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error).with_context(|| format!("replacing {}", path.display()));
+        }
+        Ok(())
+    }
+
+    fn create_private(tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(tmp)?;
+        // The creation mode is masked by the umask; set it exactly.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn consent_file_is_private_under_a_permissive_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "sb-consent-{}-{}",
+            std::process::id(),
+            crate::store::unique_token()
+        ));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let path = dir.join("key.json");
+        // Group-writable to begin with, as a permissive umask would leave a plain write.
+        fs::write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     pub(super) fn forget(key: &str) -> Result<()> {

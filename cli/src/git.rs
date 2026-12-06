@@ -4,8 +4,18 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A `git` command that never runs a file-system monitor configured in the repository. sb runs
+/// Git on checkouts an agent has edited, and `core.fsmonitor` in `.git/config` would otherwise
+/// run any program as sb on `git status`. Diffs pass `--no-ext-diff --no-textconv` for the same
+/// reason.
+pub fn command() -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.fsmonitor=false"]);
+    cmd
+}
+
 pub fn available() -> bool {
-    Command::new("git")
+    command()
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -14,7 +24,7 @@ pub fn available() -> bool {
 
 /// The top folder of the Git work tree that contains `path`.
 pub fn repo_root(path: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
+    let out = command()
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--show-toplevel"])
@@ -29,7 +39,7 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
 
 /// A stable marker of the repository history: the oldest root commit id, when there is one.
 pub fn root_commit(root: &Path) -> Option<String> {
-    let out = Command::new("git")
+    let out = command()
         .arg("-C")
         .arg(root)
         .args(["rev-list", "--max-parents=0", "HEAD"])
@@ -48,7 +58,7 @@ pub fn root_commit(root: &Path) -> Option<String> {
 
 /// `host/owner/name` from `origin`, or a local identity scoped to the Git directory.
 pub fn identity(root: &Path) -> String {
-    let remote = Command::new("git")
+    let remote = command()
         .arg("-C")
         .arg(root)
         .args(["remote", "get-url", "origin"])
@@ -59,7 +69,7 @@ pub fn identity(root: &Path) -> String {
     if let Some(id) = remote.as_deref().and_then(normalize_remote) {
         return id;
     }
-    let common = Command::new("git")
+    let common = command()
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])

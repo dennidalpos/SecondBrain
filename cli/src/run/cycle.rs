@@ -1,6 +1,6 @@
 use super::{
-    Agent, Outcome, QUOTA_HINTS, REVIEW_MARKER, check_accept, execute, git, parse_outcome, tail,
-    verdicts,
+    Agent, Outcome, QUOTA_HINTS, REVIEW_MARKER, check_accept, execute, git, git_timed,
+    parse_outcome, tail, verdicts,
 };
 use crate::store::write_atomic;
 use crate::task::Task;
@@ -9,7 +9,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 pub(super) fn reviewer(mut agent: Agent, custom: bool) -> Agent {
@@ -43,6 +42,8 @@ pub(super) struct Cycle<'a> {
     pub progress: &'a mut dyn FnMut(&str),
     pub transcript: String,
     pub reviewed_tree: Option<String>,
+    /// Deadline for each hook and for signing while committing.
+    pub hook_timeout: Duration,
 }
 
 impl Cycle<'_> {
@@ -59,7 +60,7 @@ impl Cycle<'_> {
             index.with_file_name(format!("sb-review-index-{}", crate::store::unique_token()));
         let result = (|| {
             let run = |args: &[&str]| -> Result<String> {
-                let out = Command::new("git")
+                let out = crate::git::command()
                     .current_dir(self.root)
                     .env("GIT_INDEX_FILE", &temporary)
                     .args(args)
@@ -87,9 +88,18 @@ impl Cycle<'_> {
         result
     }
 
-    /// Commits the immutable reviewed tree. Hooks still run on the real index.
-    /// None means changes no longer match the reviewed tree.
-    pub fn commit_reviewed(&self, tree: &str, subject: &str, body: &str) -> Result<Option<String>> {
+    /// Commits the immutable reviewed tree. Hooks still run on the real index, each with a
+    /// deadline. None means changes no longer match the reviewed tree.
+    /// Commits the reviewed `tree`. `still_allowed` is asked again after the hooks and the
+    /// signature, right before the branch moves, so an authorization withdrawn while they ran
+    /// stops the commit.
+    pub fn commit_reviewed(
+        &self,
+        tree: &str,
+        subject: &str,
+        body: &str,
+        still_allowed: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<String>> {
         if self.candidate_tree()? != tree {
             return Ok(None);
         }
@@ -106,11 +116,12 @@ impl Cycle<'_> {
             let path = message
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("commit message path is not UTF-8"))?;
-            git(
+            git_timed(
                 self.root,
                 &["hook", "run", "--ignore-missing", "pre-commit"],
+                self.hook_timeout,
             )?;
-            git(
+            git_timed(
                 self.root,
                 &[
                     "hook",
@@ -121,16 +132,18 @@ impl Cycle<'_> {
                     path,
                     "message",
                 ],
+                self.hook_timeout,
             )?;
-            git(
+            git_timed(
                 self.root,
                 &["hook", "run", "--ignore-missing", "commit-msg", "--", path],
+                self.hook_timeout,
             )?;
             if git(self.root, &["write-tree"])? != tree {
                 return Ok(None);
             }
             self.ensure_checkout()?;
-            let signing = Command::new("git")
+            let signing = crate::git::command()
                 .current_dir(self.root)
                 .args(["config", "--bool", "--get", "commit.gpgsign"])
                 .output()?;
@@ -143,16 +156,18 @@ impl Cycle<'_> {
             if sign {
                 args.push("-S");
             }
-            let commit = git(self.root, &args)?;
+            let commit = git_timed(self.root, &args, self.hook_timeout)?;
             self.ensure_checkout()?;
+            still_allowed()?;
             let branch = format!("refs/heads/{}", self.branch);
             git(
                 self.root,
                 &["update-ref", "-m", subject, &branch, &commit, self.head],
             )?;
-            let _ = git(
+            let _ = git_timed(
                 self.root,
                 &["hook", "run", "--ignore-missing", "post-commit"],
+                self.hook_timeout,
             );
             Ok(Some(commit.chars().take(12).collect()))
         })();
@@ -321,7 +336,7 @@ impl Cycle<'_> {
             Some(command) => format!("The runner executed the configured acceptance command and observed exit code 0. Command: {command}"),
             None => "The task has no configured acceptance command. Inspect evidence for each acceptance criterion before passing.".into(),
         };
-        let diff = Command::new("git")
+        let diff = crate::git::command()
             .current_dir(self.root)
             .args([
                 "diff",

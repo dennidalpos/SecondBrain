@@ -5,9 +5,9 @@ use crate::kb;
 use crate::ops;
 use crate::store::Home;
 use crate::task::{Status, one_line, parse_priority};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read as _, Write};
 use std::path::{Path, PathBuf};
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -17,30 +17,55 @@ const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 pub fn serve(home: Home) -> Result<()> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let stdin = io::stdin();
-    let mut stdout = io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let stdout = io::stdout();
+    serve_io(&home, &cwd, &mut stdin.lock(), &mut stdout.lock())
+}
+
+/// Serves newline-delimited messages from `input` until it ends. A line over the size limit or
+/// with invalid UTF-8 gets an error reply, and the server keeps reading.
+fn serve_io(
+    home: &Home,
+    cwd: &Path,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let read = input
+            .take(MAX_MESSAGE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut buf)
+            .context("reading standard input")?;
+        if read == 0 {
+            return Ok(());
         }
-        let reply = if line.len() > MAX_MESSAGE_BYTES {
+        let reply = if buf.len() > MAX_MESSAGE_BYTES && buf.last() != Some(&b'\n') {
+            // Drop the rest of the oversized line without holding it in memory.
+            input.skip_until(b'\n').context("reading standard input")?;
             Some(error(
                 Value::Null,
                 -32600,
                 &format!("message too large (limit {MAX_MESSAGE_BYTES} bytes)"),
             ))
         } else {
-            match serde_json::from_str::<Value>(&line) {
-                Ok(msg) => handle(&home, &cwd, &msg),
-                Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+            match std::str::from_utf8(&buf) {
+                Err(_) => Some(error(
+                    Value::Null,
+                    -32700,
+                    "parse error: message is not valid UTF-8",
+                )),
+                Ok(line) if line.trim().is_empty() => None,
+                Ok(line) => match serde_json::from_str::<Value>(line) {
+                    Ok(msg) => handle(home, cwd, &msg),
+                    Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+                },
             }
         };
         if let Some(reply) = reply {
-            writeln!(stdout, "{reply}")?;
-            stdout.flush()?;
+            writeln!(output, "{reply}")?;
+            output.flush()?;
         }
     }
-    Ok(())
 }
 
 /// Answers one JSON-RPC message; notifications get no answer.
@@ -106,6 +131,83 @@ fn negotiates_only_implemented_revisions() {
                 &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":requested}}),
             ).unwrap();
         assert_eq!(reply["result"]["protocolVersion"], expected);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bad_lines_get_errors_and_the_server_keeps_serving() {
+    let home = Home {
+        root: PathBuf::from("nonexistent-mcp-fixture"),
+    };
+    let ping = br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#;
+    let mut input = Vec::new();
+    input.extend_from_slice(b"{\"x\": \"\xff\xfe\"}\n");
+    input.extend_from_slice(ping);
+    input.push(b'\n');
+    input.extend(std::iter::repeat_n(b'a', MAX_MESSAGE_BYTES + 10));
+    input.push(b'\n');
+    input.extend_from_slice(b"\r\n");
+    input.extend_from_slice(ping);
+    let mut output = Vec::new();
+    serve_io(&home, Path::new("."), &mut &input[..], &mut output).unwrap();
+    let replies: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4, "{replies:?}");
+    assert_eq!(replies[0]["error"]["code"], -32700);
+    assert_eq!(replies[0]["id"], Value::Null);
+    assert_eq!(replies[1]["id"], 7);
+    assert_eq!(replies[2]["error"]["code"], -32600);
+    assert_eq!(replies[2]["id"], Value::Null);
+    assert_eq!(replies[3]["id"], 7);
+    assert!(replies[3].get("result").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn a_line_of_exactly_the_limit_is_accepted() {
+    let home = Home {
+        root: PathBuf::from("nonexistent-mcp-fixture"),
+    };
+    let mut line = br#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#.to_vec();
+    line.resize(MAX_MESSAGE_BYTES, b' ');
+    line.push(b'\n');
+    let mut output = Vec::new();
+    serve_io(&home, Path::new("."), &mut &line[..], &mut output).unwrap();
+    let reply: Value = serde_json::from_slice(output.trim_ascii()).unwrap();
+    assert_eq!(reply["id"], 3);
+}
+
+#[cfg(test)]
+#[test]
+fn guide_lists_every_advertised_tool() {
+    let guide = crate::guide::text(Some("mcp")).unwrap();
+    let listed = guide
+        .split("Tools:")
+        .nth(1)
+        .expect("tool list in the MCP guide");
+    let listed: Vec<&str> = listed
+        .split([',', '.', ' ', '\n'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    let advertised: Vec<String> = tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    for name in &advertised {
+        assert!(
+            listed.contains(&name.as_str()),
+            "{name} missing from the MCP guide"
+        );
+    }
+    for name in &listed {
+        assert!(
+            advertised.iter().any(|a| a == name),
+            "{name} is not an MCP tool"
+        );
     }
 }
 
