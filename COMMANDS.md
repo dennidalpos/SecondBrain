@@ -34,10 +34,10 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | Command or parameter | Description | Example |
 |---|---|---|
 | `sb init` | Create the SecondBrain folder | `sb init` |
-| `sb add` | Add the current repository and link its agent files | `sb add` |
+| `sb add` | Add the current repository, link its agent files and install the pre-push hook that runs `sb check` | `sb add` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb add ./sample-project` |
 | ↳ `--files <FILES>` | Files to link: agents, claude, gemini (default: agents,claude) | `sb add --files agents,gemini` |
-| ↳ `--no-files` | Do not write any file in the repository | `sb add --no-files` |
+| ↳ `--no-files` | Do not write any file in the working tree (the pre-push hook in the Git folder is still installed) | `sb add --no-files` |
 | `sb unlink` | Remove the SecondBrain block from a repository | `sb unlink` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb unlink ./sample-project` |
 | `sb relink` | Point a dossier at the folder it moved to, or at a checkout whose GitHub remote is gone | `sb relink sample-project` |
@@ -48,7 +48,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `--dry-run` | Show what would be deleted and change nothing | `sb forget sample-project --dry-run` |
 | `sb repos` | List the repositories | `sb repos` |
 | `sb doctor` | Find and repair drifted folders, links and MCP registrations | `sb doctor` |
-| ↳ `--fix` | Repair what can be repaired without a decision. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported. Also migrates data written by older builds: old dossier folder names, task files without `task_key`, dependencies kept only by number | `sb doctor --fix` |
+| ↳ `--fix` | Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported. Also migrates data written by older builds: old dossier folder names, task files without `task_key`, dependencies kept only by number | `sb doctor --fix` |
 
 Run `sb init` once per machine. After linking a checkout, use `sb guide onboarding` to inspect it and save initial context. `sb doctor` exits with code 2 when findings remain.
 
@@ -139,7 +139,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | Command or parameter | Description | Example |
 |---|---|---|
 | `sb task` | Manage tasks, claims and unattended handoffs | `sb task list` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task --repo sample-project list` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task --repo sample-project list` |
 | `sb task add` | Create a task | `sb task add "Fix the login redirect"` |
 | ↳ `<TITLE>` | Short task title (required) | `sb task add "Fix the login redirect"` |
 | ↳ `--body <BODY>` | Task scope, inputs and acceptance criteria | `sb task add "Fix the login redirect" --body "Preserve the requested return URL"` |
@@ -147,38 +147,38 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--needs-user` | A person must act or decide | `sb task add "Fix the login redirect" --needs-user` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated) | `sb task add "Fix the login redirect" --blocked-by 3,5` |
 | ↳ `--accept <COMMAND>` | A command that must exit 0 before an unattended run marks the task done | `sb task add "Fix the login redirect" --accept "cargo test"` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task add "Fix the login redirect" --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task add "Fix the login redirect" --repo sample-project` |
 | `sb task list` | List open tasks (--all includes done ones) | `sb task list` |
 | ↳ `--all` | Include completed tasks | `sb task list --all` |
 | ↳ `--json` | Print tasks as machine-readable JSON | `sb task list --json` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task list --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task list --repo sample-project` |
 | `sb task ready` | List tasks with confirmed interviews that are unblocked and free to start | `sb task ready` |
 | ↳ `--json` | Print ready tasks as machine-readable JSON | `sb task ready --json` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task ready --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task ready --repo sample-project` |
 | `sb task claim` | Take a ready task for a while (the lease runs out after --minutes) | `sb task claim 7 --by docs-agent` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task claim 7 --by docs-agent` |
 | ↳ `--by <BY>` | Who takes it (an agent or a person) (required) | `sb task claim 7 --by docs-agent` |
 | ↳ `--minutes <MINUTES>` | Minutes before the task claim expires (default: 30) | `sb task claim 7 --by docs-agent --minutes 15` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task claim 7 --by docs-agent --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task claim 7 --by docs-agent --repo sample-project` |
 | `sb task release` | Give a claimed task back | `sb task release 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task release 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task release 7 --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task release 7 --repo sample-project` |
 | `sb task show` | Show one task | `sb task show 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task show 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task show 7 --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task show 7 --repo sample-project` |
 | `sb task done` | Mark a task done | `sb task done 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task done 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task done 7 --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task done 7 --repo sample-project` |
 | `sb task archive` | Move old done tasks and old decisions to the archive (still searchable) | `sb task archive --older-than 90` |
 | ↳ `--older-than <DAYS>` | Archive done tasks and decisions last touched more than this many days ago (required) | `sb task archive --older-than 90` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task archive --repo sample-project --older-than 90` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task archive --repo sample-project --older-than 90` |
 | `sb prepare` | List the tasks waiting for input and how an agent interviews the owner to prepare them | `sb prepare` |
 | ↳ `<ID>` | Show one task instead of the whole queue | `sb prepare 7` |
 | ↳ `--json` | Print the queue as JSON | `sb prepare --json` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb prepare --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb prepare --repo sample-project` |
 | `sb task prepare` | Interview the owner and prepare a task for unattended work | `sb task prepare 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task prepare 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task prepare 7 --repo sample-project` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task prepare 7 --repo sample-project` |
 | `sb task set` | Change a task | `sb task set 7 --status blocked` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task set 7 --status blocked` |
 | ↳ `--status <STATUS>` | todo, doing, blocked or done | `sb task set 7 --status blocked` |
@@ -188,7 +188,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--body <BODY>` | Replace the task description and acceptance criteria | `sb task set 7 --body "Preserve the requested return URL"` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated; empty clears) | `sb task set 7 --blocked-by 3,5` |
 | ↳ `--accept <COMMAND>` | The acceptance command (empty clears) | `sb task set 7 --accept "cargo test"` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one) | `sb task set 7 --repo sample-project --status blocked` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task set 7 --repo sample-project --status blocked` |
 
 Use `sb prepare` to list tasks with incomplete interviews or open questions. An agent uses its structured question tool and saves the owner's answers with MCP `prepare_task`. Use `sb task prepare 7` to interview in a terminal. Confirm `ready` when every answer and authorization is settled, `hold` when anything is outstanding, or `cancel` to discard the interview. Use the `chat` guide to work through confirmed tasks.
 
@@ -225,8 +225,8 @@ Use `sb prepare` to list tasks with incomplete interviews or open questions. An 
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb check ./sample-project` |
 | ↳ `--history` | Scan every commit of every branch, not only the unpushed ones | `sb check --history` |
 | ↳ `--json` | Print findings as machine-readable JSON | `sb check --json` |
-| ↳ `--install-hook` | Install a Git pre-push hook that runs `sb check` | `sb check --install-hook` |
-| ↳ `--uninstall-hook` | Remove the pre-push hook installed by sb | `sb check --uninstall-hook` |
+| ↳ `--install-hook` | Install a Git pre-push hook that runs `sb check` (`sb add`, `sb start` and `sb doctor --fix` do it by default; an existing shell hook gets a managed block and a `.sb-backup` copy) | `sb check --install-hook` |
+| ↳ `--uninstall-hook` | Remove the pre-push hook installed by sb, or its block from an existing hook | `sb check --uninstall-hook` |
 | `sb import` | Add a repository's AGENTS.md, CLAUDE.md and Cursor rules to its rules | `sb import` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb import ./sample-project` |
 | ↳ `--pack <FILE>` | Import a repository pack (.sbkb) written by `sb export --format sqlite` | `sb import --pack ./team.sbkb` |

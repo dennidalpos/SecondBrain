@@ -139,16 +139,7 @@ fn check_reports_and_silences() {
     assert_eq!(code, 2);
     let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed[0]["rule"], "dossier-text");
-    assert!(
-        sb(&home, &repo, &["check", "--install-hook"])
-            .1
-            .contains("Installed")
-    );
-    assert!(
-        sb(&home, &repo, &["check", "--install-hook"])
-            .1
-            .contains("already installed")
-    );
+    // `sb add` installs the hook by default.
     let hook = repo.join(".git/hooks/pre-push");
     assert!(
         fs::read_to_string(&hook)
@@ -156,14 +147,78 @@ fn check_reports_and_silences() {
             .contains("exec sb check --hook")
     );
     assert!(
+        sb(&home, &repo, &["check", "--install-hook"])
+            .1
+            .contains("already installed")
+    );
+    assert!(
         sb(&home, &repo, &["check", "--uninstall-hook"])
             .1
             .contains("Removed")
     );
-    fs::write(&hook, "#!/bin/sh\necho mine\n").unwrap();
+    assert!(!hook.exists());
+    assert!(
+        sb(&home, &repo, &["check", "--install-hook"])
+            .1
+            .contains("Installed")
+    );
+    assert!(
+        sb(&home, &repo, &["check", "--uninstall-hook"])
+            .1
+            .contains("Removed")
+    );
+
+    // A shell hook written by someone else gets a managed block first, with a backup.
+    let mine = "#!/bin/sh
+echo mine
+";
+    fs::write(&hook, mine).unwrap();
+    let (code, out) = sb(&home, &repo, &["check", "--install-hook"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Added"), "{out}");
+    let merged = fs::read_to_string(&hook).unwrap();
+    assert!(
+        merged.starts_with(
+            "#!/bin/sh
+# >>> sb pre-push >>>
+"
+        ),
+        "{merged}"
+    );
+    assert!(
+        merged.contains("sb check --hook")
+            && merged.ends_with(
+                "echo mine
+"
+            )
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join(".git/hooks/pre-push.sb-backup")).unwrap(),
+        mine
+    );
+    assert!(
+        sb(&home, &repo, &["check", "--install-hook"])
+            .1
+            .contains("already installed")
+    );
+    assert!(
+        sb(&home, &repo, &["check", "--uninstall-hook"])
+            .1
+            .contains("Removed")
+    );
+    assert_eq!(fs::read_to_string(&hook).unwrap(), mine);
+
+    // A hook in another language is left alone.
+    fs::write(
+        &hook,
+        "#!/usr/bin/env node
+console.log('mine')
+",
+    )
+    .unwrap();
     let (code, err) = sb(&home, &repo, &["check", "--install-hook"]);
     assert_eq!(code, 1);
-    assert!(err.contains("not written by sb"));
+    assert!(err.contains("not a shell script"), "{err}");
     assert_eq!(sb(&home, &repo, &["check", "--uninstall-hook"]).0, 1);
 }
 

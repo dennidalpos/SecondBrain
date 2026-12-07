@@ -783,48 +783,237 @@ fn hook_path(root: &Path) -> Result<PathBuf> {
     Ok(if p.is_absolute() { p } else { root.join(p) })
 }
 
-pub(crate) fn hook_status(root: &Path) -> &'static str {
-    match hook_path(root).map(fs::read_to_string) {
-        Ok(Ok(text)) if text.contains(HOOK_MARKER) => "SecondBrain hook installed",
-        Ok(Ok(_)) => "custom hook present",
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            "optional hook not installed"
+/// Where the pre-push hook stands in a checkout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HookState {
+    /// The hook, or a managed block in an existing hook, runs `sb check --hook`.
+    Installed,
+    /// No pre-push hook yet: `install_hook` writes one.
+    Missing,
+    /// A hook not written by sb: `install_hook` adds a managed block and keeps a backup.
+    Foreign,
+    /// A hook inside the working tree (`core.hooksPath` pointing into the repository): it is
+    /// repository content, so sb leaves it alone.
+    InWorkTree,
+    /// A hook written by someone else for an interpreter other than a POSIX shell.
+    OtherInterpreter,
+    /// Git or the file could not be read.
+    Unknown,
+}
+
+pub(crate) fn hook_state(root: &Path) -> HookState {
+    let Ok(path) = hook_path(root) else {
+        return HookState::Unknown;
+    };
+    match fs::read_to_string(&path) {
+        Ok(text) if text.contains(HOOK_MARKER) => HookState::Installed,
+        Ok(_) if hook_in_work_tree(root, &path) => HookState::InWorkTree,
+        Ok(text) if !shell_script(&text) => HookState::OtherInterpreter,
+        Ok(_) => HookState::Foreign,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if hook_in_work_tree(root, &path) {
+                HookState::InWorkTree
+            } else {
+                HookState::Missing
+            }
         }
-        _ => "hook could not be checked",
+        Err(_) => HookState::Unknown,
     }
+}
+
+pub(crate) fn hook_status(root: &Path) -> &'static str {
+    match hook_state(root) {
+        HookState::Installed => "SecondBrain hook installed",
+        HookState::Missing => "hook not installed; `sb start` or `sb doctor --fix` installs it",
+        HookState::Foreign => {
+            "custom hook without `sb check`; `sb start` or `sb doctor --fix` adds it"
+        }
+        HookState::InWorkTree => {
+            "hook folder is inside the repository (core.hooksPath); add `sb check --hook` there yourself"
+        }
+        HookState::OtherInterpreter => {
+            "custom hook is not a shell script; add a call to `sb check --hook` to it yourself"
+        }
+        HookState::Unknown => "hook could not be checked",
+    }
+}
+
+/// Whether a hook runs in a POSIX shell, so a shell block can go into it. A hook without an
+/// interpreter line is run by Git's `sh`.
+fn shell_script(text: &str) -> bool {
+    let Some(line) = text.lines().next().and_then(|l| l.strip_prefix("#!")) else {
+        return true;
+    };
+    let mut words = line.split_whitespace();
+    let base = |w: &str| w.rsplit(['/', '\\']).next().unwrap_or(w).to_string();
+    let mut program = words.next().map(base).unwrap_or_default();
+    if program == "env" {
+        program = words
+            .find(|w| !w.starts_with('-'))
+            .map(base)
+            .unwrap_or_default();
+    }
+    matches!(
+        program.trim_end_matches(".exe"),
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash" | "busybox"
+    )
+}
+
+/// Whether the hook lives in the working tree rather than in the Git folder, as with
+/// `core.hooksPath` set to a tracked folder such as `.husky`.
+fn hook_in_work_tree(root: &Path, hook: &Path) -> bool {
+    let Ok(common) = git(root, &["rev-parse", "--git-common-dir"]) else {
+        return false;
+    };
+    let common = PathBuf::from(common.trim());
+    let common = if common.is_absolute() {
+        common
+    } else {
+        root.join(common)
+    };
+    let real = |p: &Path| {
+        // The hook may not exist yet: resolve its folder instead.
+        let (dir, name) = match (p.parent(), p.file_name()) {
+            (Some(dir), Some(name)) => (dir, Some(name)),
+            _ => (p, None),
+        };
+        fs::canonicalize(dir)
+            .map(|d| name.map_or(d.clone(), |n| d.join(n)))
+            .unwrap_or_else(|_| p.to_path_buf())
+    };
+    let (root, common, hook) = (
+        fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+        fs::canonicalize(&common).unwrap_or(common),
+        real(hook),
+    );
+    hook.starts_with(&root) && !hook.starts_with(&common)
+}
+
+const BLOCK_BEGIN: &str = "# >>> sb pre-push >>>";
+const BLOCK_END: &str = "# <<< sb pre-push <<<";
+
+/// The managed block added to a pre-push hook written by someone else. It reads the pushed
+/// refs, runs `sb check` on them, and hands the same refs on to the rest of the hook.
+fn hook_block(eol: &str) -> String {
+    [
+        BLOCK_BEGIN,
+        HOOK_MARKER,
+        "# Blocks the push when `sb check` reports findings, then hands the refs on to the rest of this hook.",
+        "sb_refs=$(cat)",
+        "printf '%s\\n' \"$sb_refs\" | sb check --hook || exit $?",
+        "exec 0<<SB_REFS",
+        "$sb_refs",
+        "SB_REFS",
+        BLOCK_END,
+        "",
+    ]
+    .join(eol)
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".sb-backup");
+    PathBuf::from(backup)
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> Result<()> {
+    Ok(())
 }
 
 pub fn install_hook(root: &Path) -> Result<String> {
     let path = hook_path(root)?;
-    if let Ok(existing) = fs::read_to_string(&path) {
-        if existing.contains(HOOK_MARKER) {
-            return Ok(format!(
-                "The pre-push hook is already installed: {}\n",
-                path.display()
-            ));
-        }
-        bail!(
-            "{} already exists and was not written by sb; add `sb check --hook` to it yourself",
+    match fs::read_to_string(&path) {
+        Ok(existing) if existing.contains(HOOK_MARKER) => Ok(format!(
+            "The pre-push hook is already installed: {}\n",
             path.display()
-        );
-    }
-    write_atomic(
-        &path,
-        &format!(
-            "#!/bin/sh\n{HOOK_MARKER}\n# Blocks the push when `sb check` reports findings.\nexec sb check --hook\n"
+        )),
+        Ok(_) | Err(_) if hook_in_work_tree(root, &path) => bail!(
+            "{} is inside the repository (core.hooksPath), so sb does not write it; add `sb check --hook` to it yourself",
+            path.display()
         ),
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        Ok(existing) if !shell_script(&existing) => bail!(
+            "{} is not a shell script, so sb does not change it; add a call to `sb check --hook` to it yourself",
+            path.display()
+        ),
+        Ok(existing) => {
+            let backup = backup_path(&path);
+            if !backup.exists() {
+                write_atomic(&backup, &existing)?;
+            }
+            let eol = if existing.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let block = hook_block(eol);
+            // The block goes first, after the interpreter line, so it sees the refs before
+            // the rest of the hook reads them or exits.
+            let updated = match existing.split_once('\n') {
+                Some((first, rest)) if first.starts_with("#!") => {
+                    format!("{first}\n{block}{rest}")
+                }
+                _ if existing.starts_with("#!") => format!("{existing}{eol}{block}"),
+                _ => format!("#!/bin/sh{eol}{block}{existing}"),
+            };
+            write_atomic(&path, &updated)?;
+            make_executable(&path)?;
+            Ok(format!(
+                "Added `sb check --hook` to the existing pre-push hook: {} (backup: {})\n",
+                path.display(),
+                backup.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            write_atomic(
+                &path,
+                &format!(
+                    "#!/bin/sh\n{HOOK_MARKER}\n# Blocks the push when `sb check` reports findings.\nexec sb check --hook\n"
+                ),
+            )?;
+            make_executable(&path)?;
+            Ok(format!("Installed the pre-push hook: {}\n", path.display()))
+        }
+        Err(error) => Err(anyhow!("cannot read {}: {error}", path.display())),
     }
-    Ok(format!("Installed the pre-push hook: {}\n", path.display()))
+}
+
+/// Removes the managed block from a hook that holds other commands.
+fn without_block(text: &str) -> Option<String> {
+    let start = text.find(BLOCK_BEGIN)?;
+    let end = text[start..].find(BLOCK_END)? + start + BLOCK_END.len();
+    let end = match text[end..].strip_prefix("\r\n") {
+        Some(_) => end + 2,
+        None if text[end..].starts_with('\n') => end + 1,
+        None => end,
+    };
+    Some(format!("{}{}", &text[..start], &text[end..]))
 }
 
 pub fn uninstall_hook(root: &Path) -> Result<String> {
     let path = hook_path(root)?;
     match fs::read_to_string(&path) {
+        Ok(text) if text.contains(BLOCK_BEGIN) => {
+            let rest = without_block(&text).ok_or_else(|| {
+                anyhow!(
+                    "{} has an incomplete sb block; remove it by hand",
+                    path.display()
+                )
+            })?;
+            write_atomic(&path, &rest)?;
+            make_executable(&path)?;
+            Ok(format!(
+                "Removed `sb check --hook` from the pre-push hook: {}\n",
+                path.display()
+            ))
+        }
         Ok(text) if text.contains(HOOK_MARKER) => {
             fs::remove_file(&path)?;
             Ok(format!("Removed the pre-push hook: {}\n", path.display()))

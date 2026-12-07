@@ -196,7 +196,7 @@ Review the run branch before merging.
 
 const CHECK: &str = "\
 sb check [--history] [--json]     scan the working tree and unpushed commits (exit 2 on findings)
-sb check --install-hook           Git pre-push hook that blocks a push with findings
+sb check --install-hook           Git pre-push hook that blocks a push with findings (on by default: sb add, sb start, sb doctor --fix)
 sb check --uninstall-hook
 
 Finds secrets, personal data and text copied from the dossier. Silence a reviewed false positive

@@ -212,7 +212,7 @@ fn guide_lists_every_advertised_tool() {
 }
 
 fn repo_prop() -> Value {
-    json!({"type": "string", "description": "Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository."})
+    json!({"type": "string", "description": "Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository."})
 }
 
 fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
@@ -632,7 +632,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             crate::checkpoint::location(cwd, repo),
         ),
         "list_tasks" => {
-            let d = home.resolve_repo(repo, cwd)?;
+            let d = home.resolve_task_repo(repo, cwd)?;
             let filter = args["status"].as_str().unwrap_or("open");
             let mut tasks = d.tasks()?;
             match filter {
@@ -649,7 +649,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             Ok(ops::task_list_text(&tasks))
         }
         "prepare_queue" => {
-            let d = home.resolve_repo(repo, cwd)?;
+            let d = home.resolve_task_repo(repo, cwd)?;
             let tasks = crate::prepare::queue(&d)?;
             if tasks.is_empty() {
                 return Ok("No task is waiting for input.
@@ -659,7 +659,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             Ok(ops::task_list_text(&tasks))
         }
         "prepare_task" => {
-            let d = home.resolve_repo(repo, cwd)?;
+            let d = home.resolve_task_repo(repo, cwd)?;
             let ready = match args["decision"].as_str() {
                 Some("ready") => true,
                 Some("hold") => false,
@@ -697,10 +697,10 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             crate::prepare::save(&d, id_arg()?, &answers, ready, revision.as_deref())
         }
         "get_task" => Ok(ops::task_text(
-            &home.resolve_repo(repo, cwd)?.task(id_arg()?)?,
+            &home.resolve_task_repo(repo, cwd)?.task(id_arg()?)?,
         )),
         "add_task" => {
-            let d = home.resolve_repo(repo, cwd)?;
+            let d = home.resolve_task_repo(repo, cwd)?;
             let t = d.add_task(
                 &str_arg("title")?,
                 args["body"].as_str().unwrap_or_default(),
@@ -710,7 +710,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             Ok(format!("Created {}\n", t.summary()))
         }
         "update_task" => {
-            let d = home.resolve_repo(repo, cwd)?;
+            let d = home.resolve_task_repo(repo, cwd)?;
             let holder = holder_arg()?;
             let text_arg = |name| {
                 if args[name].is_null() {
@@ -783,10 +783,10 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             Ok(out)
         }
         "ready_tasks" => Ok(ops::task_list_text(
-            &home.resolve_repo(repo, cwd)?.ready_tasks()?,
+            &home.resolve_task_repo(repo, cwd)?.ready_tasks()?,
         )),
         "claim_task" => {
-            let d = home.resolve_repo(repo, cwd)?;
+            let d = home.resolve_task_repo(repo, cwd)?;
             let minutes = args["minutes"].as_u64().unwrap_or(30);
             let t = d.claim_task(id_arg()?, &str_arg("by")?, minutes)?;
             let mut out = format!("Claimed {} for {minutes} min\n", t.summary());
@@ -794,7 +794,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             Ok(out)
         }
         "release_task" => {
-            let d = home.resolve_repo(repo, cwd)?;
+            let d = home.resolve_task_repo(repo, cwd)?;
             let t = d.release_task_by(id_arg()?, holder_arg()?)?;
             let mut out = format!("Released {}\n", t.summary());
             crate::checkpoint::after_task(&d, crate::checkpoint::location(cwd, repo), &t, &mut out);

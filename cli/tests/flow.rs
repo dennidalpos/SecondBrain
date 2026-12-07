@@ -381,6 +381,108 @@ fn init_add_tasks_context_unlink() {
 }
 
 #[test]
+fn tasks_of_another_repository_are_refused_inside_a_checkout() {
+    let home = temp("scope-home");
+    let one = git_repo("https://github.com/owner/one.git");
+    let two = git_repo("https://github.com/owner/two.git");
+    sb(&home, &one, &["init"]);
+    sb(&home, &one, &["add", "--no-files"]);
+    sb(&home, &two, &["add", "--no-files"]);
+    sb(&home, &two, &["task", "add", "Two's own task"]);
+
+    // From the checkout of one, tasks of two can be neither read nor changed.
+    for args in [
+        &["task", "add", "Filed in the wrong place", "--repo", "two"][..],
+        &["task", "list", "--repo", "two"],
+        &["task", "done", "1", "--repo", "github.com/owner/two"],
+        &["prepare", "--repo", "two"],
+    ] {
+        let err = sb_err(&home, &one, args);
+        assert!(
+            err.contains("cannot be changed from the checkout of github.com/owner/one"),
+            "{args:?}: {err}"
+        );
+    }
+    let path = two.to_str().unwrap();
+    assert!(sb_err(&home, &one, &["task", "list", "--repo", path]).contains("cannot be changed"));
+    // Naming the checkout's own repository still works.
+    assert!(sb(&home, &one, &["task", "add", "Mine", "--repo", "one"]).contains("Mine"));
+    assert!(sb(&home, &two, &["task", "list"]).contains("Two's own task"));
+    assert!(!sb(&home, &two, &["task", "list"]).contains("wrong place"));
+
+    // Outside any checkout, --repo chooses as before.
+    assert!(sb(&home, &home, &["task", "list", "--repo", "two"]).contains("Two's own task"));
+
+    // MCP: the server inside one refuses task tools for two; elsewhere `repo` decides.
+    let store = Home::resolve(Some(&home)).unwrap();
+    let tool = |cwd: &Path, name: &str, args: serde_json::Value| {
+        let r = mcp::handle(
+            &store,
+            cwd,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}),
+        )
+        .unwrap();
+        (
+            r["result"]["isError"].as_bool().unwrap(),
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        )
+    };
+    for (name, args) in [
+        ("add_task", json!({"repo": "two", "title": "Wrong place"})),
+        ("list_tasks", json!({"repo": "two"})),
+        (
+            "update_task",
+            json!({"repo": "two", "id": 1, "status": "done"}),
+        ),
+        ("claim_task", json!({"repo": "two", "id": 1, "by": "agent"})),
+        ("prepare_queue", json!({"repo": "two"})),
+    ] {
+        let (error, text) = tool(&one, name, args);
+        assert!(
+            error && text.contains("cannot be changed"),
+            "{name}: {text}"
+        );
+    }
+    let (error, text) = tool(&home, "list_tasks", json!({"repo": "two"}));
+    assert!(!error && text.contains("Two's own task"), "{text}");
+}
+
+#[test]
+fn add_installs_the_pre_push_hook_and_doctor_restores_it() {
+    let home = temp("hook-home");
+    let repo = git_repo("https://github.com/owner/hooked.git");
+    sb(&home, &repo, &["init"]);
+    let added = sb(&home, &repo, &["add", "--no-files"]);
+    assert!(added.contains("Installed the pre-push hook"), "{added}");
+    let hook = repo.join(".git/hooks/pre-push");
+    assert!(
+        fs::read_to_string(&hook)
+            .unwrap()
+            .contains("sb check --hook")
+    );
+
+    fs::remove_file(&hook).unwrap();
+    let report = sb_err(&home, &repo, &["doctor"]);
+    assert!(
+        report.contains("no pre-push hook running `sb check`"),
+        "{report}"
+    );
+    let fixed = sb(&home, &repo, &["doctor", "--fix"]);
+    assert!(
+        fixed.contains("no pre-push hook running `sb check`"),
+        "{fixed}"
+    );
+    assert!(
+        fs::read_to_string(&hook)
+            .unwrap()
+            .contains("sb check --hook")
+    );
+}
+
+#[test]
 fn unreadable_dossier_text_is_reported_by_context_and_export() {
     let home = temp("invalid-context");
     let repo = git_repo("https://example.invalid/audit/context.git");

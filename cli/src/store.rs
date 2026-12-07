@@ -462,6 +462,29 @@ impl Home {
         }
     }
 
+    /// The dossier whose tasks a command may read or change. Inside an added checkout that is
+    /// only the checkout's own dossier: naming another repository is refused, so an agent at
+    /// work in one repository cannot file, claim or close tasks of another. Outside any added
+    /// checkout (a client that starts the MCP server elsewhere) `spec` chooses as usual.
+    pub fn resolve_task_repo(&self, spec: Option<&str>, cwd: &Path) -> Result<Dossier> {
+        let target = self.resolve_repo(spec, cwd)?;
+        let Some(root) = git::repo_root(cwd) else {
+            return Ok(target);
+        };
+        let Some(own) = self.find_checkout(&git::identity(&root), &root)? else {
+            return Ok(target);
+        };
+        if own.dir != target.dir {
+            bail!(
+                "tasks of {} cannot be changed from the checkout of {}; run the command inside a checkout of {} instead",
+                target.meta.identity,
+                own.meta.identity,
+                target.meta.identity
+            );
+        }
+        Ok(target)
+    }
+
     fn known(&self) -> String {
         let ids: Vec<String> = self
             .dossiers()

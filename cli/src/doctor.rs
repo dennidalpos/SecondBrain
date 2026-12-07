@@ -533,7 +533,42 @@ fn volume_missing(path: &Path, exists: impl Fn(&Path) -> bool) -> bool {
 }
 
 /// The block in AGENTS.md and the pointer file of a checkout that is linked.
+/// The pre-push hook that runs `sb check`: on by default in every recorded checkout.
+fn pre_push(identity: &str, root: &Path, cx: &mut Ctx) {
+    use crate::check::HookState;
+    let state = crate::check::hook_state(root);
+    match state {
+        HookState::Installed => {}
+        HookState::Missing | HookState::Foreign => {
+            let text = if state == HookState::Missing {
+                format!(
+                    "{} has no pre-push hook running `sb check`; install it",
+                    root.display()
+                )
+            } else {
+                format!(
+                    "the pre-push hook of {} does not run `sb check`; add it (the old hook is kept as pre-push.sb-backup)",
+                    root.display()
+                )
+            };
+            let root = root.to_path_buf();
+            cx.repairable(identity, text, move || {
+                crate::check::install_hook(&root).map(|_| ())
+            });
+        }
+        HookState::InWorkTree | HookState::OtherInterpreter | HookState::Unknown => cx.manual(
+            identity,
+            format!(
+                "pre-push hook of {}: {}",
+                root.display(),
+                crate::check::hook_status(root)
+            ),
+        ),
+    }
+}
+
 fn linked_files(identity: &str, root: &Path, body: &str, cx: &mut Ctx) -> bool {
+    pre_push(identity, root, cx);
     let agents = root.join("AGENTS.md");
     let old = match ops::read_link_file(&agents) {
         Ok(Some(text)) => text,

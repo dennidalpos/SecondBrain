@@ -580,6 +580,11 @@ pub fn link_checkout(
                 result.push_str(&format!("- {message}\n"));
             }
         }
+        // The pre-push hook that runs `sb check` is on by default in every added checkout.
+        match crate::check::install_hook(root_path) {
+            Ok(message) => result.push_str(&format!("- {message}")),
+            Err(error) => result.push_str(&format!("- Pre-push hook not installed: {error:#}\n")),
+        }
         result.push_str(&format!("Dossier: {}\n", dossier.dir.display()));
         if context_is_empty {
             result.push_str("Initial context is empty. Use `sb guide onboarding` or `get_guide` with topic `onboarding` to analyze the checkout and save a starting dossier.\n");

@@ -58,14 +58,14 @@ pub enum Cmd {
     Commands,
     /// Create the SecondBrain folder
     Init,
-    /// Add the current (or given) repository and link its agent files
+    /// Add the current (or given) repository, link its agent files and install the pre-push hook
     Add {
         /// Repository folder (default: the current folder)
         path: Option<PathBuf>,
         /// Files to link: agents, claude, gemini
         #[arg(long, value_delimiter = ',', default_value = "agents,claude,gemini")]
         files: Vec<String>,
-        /// Do not write any file in the repository
+        /// Do not write any file in the working tree (the pre-push hook in the Git folder is still installed)
         #[arg(long)]
         no_files: bool,
     },
@@ -119,7 +119,7 @@ pub enum Cmd {
     },
     /// Manage tasks
     Task {
-        /// Repository (identity, its last part, or a folder; default: the current one)
+        /// Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one)
         #[arg(long, global = true)]
         repo: Option<String>,
         #[command(subcommand)]
@@ -132,7 +132,7 @@ pub enum Cmd {
         /// Print the queue as JSON
         #[arg(long)]
         json: bool,
-        /// Repository (identity, its last part, or a folder; default: the current one)
+        /// Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one)
         #[arg(long)]
         repo: Option<String>,
     },
@@ -177,10 +177,10 @@ pub enum Cmd {
         /// Print findings as machine-readable JSON
         #[arg(long)]
         json: bool,
-        /// Install a Git pre-push hook that runs `sb check`
+        /// Install a Git pre-push hook that runs `sb check` (`sb add`, `sb start` and `sb doctor --fix` do it by default; an existing shell hook gets a managed block and a `.sb-backup` copy)
         #[arg(long, conflicts_with_all = ["uninstall_hook", "hook"])]
         install_hook: bool,
-        /// Remove the pre-push hook installed by sb
+        /// Remove the pre-push hook installed by sb, or its block from an existing hook
         #[arg(long, conflicts_with = "hook")]
         uninstall_hook: bool,
         /// Used by the pre-push hook: reads the pushed refs on standard input
@@ -782,7 +782,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             Ok(format!("Recorded {}\n", d.add_decision(&text)?))
         }
         Cmd::Prepare { id, json, repo } => {
-            let d = home.resolve_repo(repo.as_deref(), cwd)?;
+            let d = home.resolve_task_repo(repo.as_deref(), cwd)?;
             if json {
                 return Ok(serde_json::to_string_pretty(&crate::prepare::queue(&d)?)?
                     + "
@@ -791,7 +791,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             crate::prepare::instructions(&d, id)
         }
         Cmd::Task { repo, cmd } => {
-            let d = home.resolve_repo(repo.as_deref(), cwd)?;
+            let d = home.resolve_task_repo(repo.as_deref(), cwd)?;
             match cmd {
                 TaskCmd::Add {
                     title,
