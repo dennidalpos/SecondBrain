@@ -1336,10 +1336,18 @@ fn start_menus_work_without_a_linked_repository_or_initialized_home() {
     assert!(dashboard.contains("Next: sb init"));
     assert!(!dashboard.contains("bullet lists in the first reply"));
     let help = sb(&home, &directory, &["start", "help"]);
+    let has_row = |text: &str, label: &str, about: &str| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with(label) && line.contains(about))
+    };
+    let run = sb(&home, &directory, &["start", "work", "run"]);
     assert!(
-        sb(&home, &directory, &["start", "work", "run"])
-            .contains("--limit <LIMIT>  Run at most this many tasks")
+        has_row(&run, "--limit <LIMIT>", "Run at most this many tasks"),
+        "{run}"
     );
+    let work = sb(&home, &directory, &["start", "work"]);
+    assert!(work.lines().count() <= 30, "{work}");
+    assert!(!work.contains("--repo"), "{work}");
     for area in ["setup", "work", "rules", "publish", "help"] {
         assert!(help.contains(&format!("sb start {area}")));
         let menu = sb(&home, &directory, &["start", area]);
@@ -1347,13 +1355,25 @@ fn start_menus_work_without_a_linked_repository_or_initialized_home() {
         assert!(menu.contains("Back: sb start"));
     }
     let tasks = sb(&home, &directory, &["start", "work", "task"]);
-    assert!(tasks.contains("sb task add       Create a task"));
+    assert!(has_row(&tasks, "sb task add", "Create a task"), "{tasks}");
     assert!(tasks.contains("sb start work task <subcommand>"));
     let add = sb(&home, &directory, &["start", "work", "task", "add"]);
+    assert!(
+        add.contains("Example: sb task add \"Fix the login redirect\""),
+        "{add}"
+    );
     assert!(add.contains("Usage: sb task add --help"));
     assert!(add.contains("Back: sb start work task"));
-    assert!(add.contains("--body <BODY>  Task scope, inputs and acceptance criteria"));
-    assert!(add.contains("--repo <REPO>  Repository (identity, its last part, or a folder"));
+    assert!(has_row(
+        &add,
+        "--body <BODY>",
+        "Task scope, inputs and acceptance criteria"
+    ));
+    assert!(has_row(
+        &add,
+        "--repo <REPO>",
+        "Repository (identity, its last part, or a folder"
+    ));
     let mcp = sb(&home, &directory, &["start", "publish", "mcp"]);
     assert!(mcp.contains("sb mcp install"));
     assert!(sb_err(&home, &directory, &["start", "rules", "task"]).contains("sb start rules"));
@@ -1885,29 +1905,41 @@ fn commands_lists_every_command() {
         if c.is_hide_set() || c.get_name() == "help" {
             continue;
         }
-        let line = format!("sb {:<9} ", c.get_name());
+        let name = format!("sb {}", c.get_name());
         assert!(
-            screen.contains(&line),
-            "`sb commands` misses `{}`",
-            c.get_name()
+            screen.lines().any(|line| {
+                let line = line.trim_start();
+                line == name || line.starts_with(&format!("{name} "))
+            }),
+            "`sb commands` misses `{name}`"
         );
     }
-    for switch in [
-        "--set",
-        "--fix",
-        "--budget <TOKENS>",
-        "sb task add  Create a task",
-        "<TITLE>  Short task title (required)",
+    for (name, text) in [
+        ("--set", ""),
+        ("--fix", ""),
+        ("--budget <TOKENS>", ""),
+        ("sb task add", "Create a task"),
+        ("<TITLE>", "Short task title (required)"),
     ] {
         assert!(
-            screen.contains(switch),
-            "`sb commands` misses `{switch}`:\n{screen}"
+            screen
+                .lines()
+                .any(|line| line.contains(name) && line.contains(text)),
+            "`sb commands` misses `{name}`:\n{screen}"
         );
     }
-    for line in screen.lines().filter(|line| line.starts_with(' ')) {
-        let (_, example) = line
-            .split_once("  Example: ")
-            .unwrap_or_else(|| panic!("Missing example: {line}"));
+    assert!(
+        screen
+            .lines()
+            .all(|line| line.chars().count() <= 100 || line.trim_start().starts_with("Example: ")),
+        "{screen}"
+    );
+    let examples: Vec<&str> = screen
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("Example: "))
+        .collect();
+    assert!(examples.len() > 40, "{screen}");
+    for example in examples {
         let invocation = example
             .rsplit_once(" | ")
             .map_or(example, |(_, command)| command);

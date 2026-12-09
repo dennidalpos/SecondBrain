@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 
 mod examples;
 
-const COMMON_OPTIONS: &str = "\nCommon options\n  --home <PATH>  Use a different data folder (default: SB_HOME, then the user data folder)  Example: sb --home ./scratch-data init\n  -h, --help     Show command help  Example: sb task add --help\n  -V, --version  Show the installed version  Example: sb --version\n";
+const COMMON_OPTIONS: &str = "\nCommon options\n  --home <PATH>  Use a different data folder (default: SB_HOME, then the user data folder)\n  -h, --help     Show command help, such as sb task add --help\n  -V, --version  Show the installed version\n";
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 pub enum Area {
@@ -145,6 +145,7 @@ fn command_tree() -> clap::Command {
 
 /// Every command with its description, by area.
 pub fn all_commands() -> String {
+    let width = width();
     let mut s = String::new();
     let root = command_tree();
     for (i, group) in GROUPS.iter().enumerate() {
@@ -154,13 +155,30 @@ pub fn all_commands() -> String {
         s.push_str(&format!("{}\n", group.title));
         for (name, about) in group.commands {
             if let Some(cmd) = root.find_subcommand(name) {
-                let example = examples::invocation(&format!("sb {name}"), cmd, None);
-                s.push_str(&format!("  sb {name:<9} {about}  Example: {example}\n"));
-                push_usage(&mut s, &format!("sb {name}"), cmd);
+                let path = format!("sb {name}");
+                let example = examples::invocation(&path, cmd, None);
+                table(
+                    &mut s,
+                    "  ",
+                    &[(path.clone(), format!("{about}\nExample: {example}"))],
+                    width,
+                );
+                push_usage(&mut s, &path, cmd, width);
             }
         }
         if group.area == Area::Help {
-            s.push_str("  sb         Open the start screen  Example: sb\n  sb help    Show help for a command path  Example: sb help task add\n    [COMMAND...]  Command and optional subcommand  Example: sb help task add\n");
+            table(
+                &mut s,
+                "  ",
+                &[
+                    ("sb".into(), "Open the start screen\nExample: sb".into()),
+                    (
+                        "sb help [COMMAND...]".into(),
+                        "Show help for a command path\nExample: sb help task add".into(),
+                    ),
+                ],
+                width,
+            );
         }
     }
     s.push_str(COMMON_OPTIONS);
@@ -169,6 +187,7 @@ pub fn all_commands() -> String {
 
 /// Walk the same command tree used by clap, without running any of its commands.
 pub fn menu(area: Area, path: &[String]) -> Result<String> {
+    let width = width();
     let group = GROUPS
         .iter()
         .find(|group| group.area == area)
@@ -176,22 +195,26 @@ pub fn menu(area: Area, path: &[String]) -> Result<String> {
     let route = group.route();
     let root = command_tree();
     if path.is_empty() {
-        let mut s = format!("{}\n", group.title);
+        let mut s = format!("{} - {}\n", group.title, group.description);
         if area == Area::Help {
             s.push_str("\nAreas\n");
-            for group in GROUPS {
-                s.push_str(&format!("  {:<18} {}\n", group.route(), group.description));
-            }
+            let rows: Vec<_> = GROUPS
+                .iter()
+                .map(|group| (group.route(), group.description.to_string()))
+                .collect();
+            table(&mut s, "  ", &rows, width);
         }
         s.push_str("\nCommands\n");
-        for (name, about) in group.commands {
-            if let Some(cmd) = root.find_subcommand(name) {
-                let example = examples::invocation(&format!("sb {name}"), cmd, None);
-                s.push_str(&format!("  sb {name:<9} {about}  Example: {example}\n"));
-                push_usage(&mut s, &format!("sb {name}"), cmd);
-            }
+        let rows: Vec<_> = group
+            .commands
+            .iter()
+            .filter(|(name, _)| root.find_subcommand(name).is_some())
+            .map(|(name, about)| (format!("sb {name}"), about.to_string()))
+            .collect();
+        table(&mut s, "  ", &rows, width);
+        if area == Area::Help {
+            s.push_str(COMMON_OPTIONS);
         }
-        s.push_str(COMMON_OPTIONS);
         s.push_str(&format!("\nDetails: {route} <command>\nBack: sb start\n"));
         return Ok(s);
     }
@@ -222,28 +245,104 @@ pub fn menu(area: Area, path: &[String]) -> Result<String> {
         cmd.get_about().map(ToString::to_string).unwrap_or_default()
     };
     let example = examples::invocation(&invocation, cmd, None);
-    let mut s = format!("{invocation}  {description}  Example: {example}\n");
-    push_parameters(&mut s, &invocation, cmd, "  ");
+    let mut s = format!("{invocation} - {description}\nExample: {example}\n");
+    let parameters = parameter_rows(cmd, false);
+    if !parameters.is_empty() {
+        s.push_str("\nParameters\n");
+        table(&mut s, "  ", &parameters, width);
+    }
     if visible_subcommands(cmd).next().is_some() {
         s.push_str("\nSubcommands\n");
-        for child in visible_subcommands(cmd) {
-            let name = child.get_name();
-            let about = child
-                .get_about()
-                .map(ToString::to_string)
-                .unwrap_or_default();
-            let child_path = format!("{invocation} {name}");
-            let example = examples::invocation(&child_path, child, None);
-            s.push_str(&format!(
-                "  {invocation} {name:<9} {about}  Example: {example}\n"
-            ));
-            push_parameters(&mut s, &child_path, child, "    ");
-        }
+        let rows: Vec<_> = visible_subcommands(cmd)
+            .map(|child| {
+                let about = child
+                    .get_about()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                (format!("{invocation} {}", child.get_name()), about)
+            })
+            .collect();
+        table(&mut s, "  ", &rows, width);
         s.push_str(&format!("\nDetails: {current} <subcommand>\n"));
     }
-    s.push_str(COMMON_OPTIONS);
     s.push_str(&format!("\nUsage: {invocation} --help\nBack: {parent}\n"));
     Ok(s)
+}
+
+/// Columns for menus: 100, or a narrower `COLUMNS` when printing to a terminal. Output for
+/// MCP, files and pipes stays the same everywhere.
+fn width() -> usize {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return 100;
+    }
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map_or(100, |columns| columns.clamp(60, 100))
+}
+
+/// Rows of `label  text`, the text aligned in one column and wrapped to `width`.
+fn table(out: &mut String, indent: &str, rows: &[(String, String)], width: usize) {
+    const MAX_LABEL: usize = 28;
+    let label_width = rows
+        .iter()
+        .map(|(label, _)| label.chars().count())
+        .filter(|len| *len <= MAX_LABEL)
+        .max()
+        .unwrap_or(0);
+    let text_indent = indent.chars().count() + label_width + 2;
+    let available = width.saturating_sub(text_indent).max(30);
+    let pad = " ".repeat(text_indent);
+    for (label, text) in rows {
+        let lines: Vec<String> = text
+            .split('\n')
+            // An example stays on one line, so it can be copied as it is.
+            .flat_map(|paragraph| {
+                if paragraph.starts_with("Example: ") {
+                    vec![paragraph.to_string()]
+                } else {
+                    wrap(paragraph, available)
+                }
+            })
+            .collect();
+        let len = label.chars().count();
+        if len > label_width {
+            out.push_str(&format!("{indent}{label}\n"));
+            for line in &lines {
+                out.push_str(&format!("{pad}{line}\n"));
+            }
+            continue;
+        }
+        let mut lines = lines.iter();
+        let first = lines.next().map_or("", String::as_str);
+        let gap = " ".repeat(label_width - len + 2);
+        out.push_str(format!("{indent}{label}{gap}{first}").trim_end());
+        out.push('\n');
+        for line in lines {
+            out.push_str(&format!("{pad}{line}\n"));
+        }
+    }
+}
+
+/// Splits text on spaces into lines of at most `width` characters (a longer word stays whole).
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        let needed = line.chars().count() + usize::from(!line.is_empty()) + word.chars().count();
+        if !line.is_empty() && needed > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// " Did you mean 'x'?" for the closest name within a small edit distance, else "".
@@ -275,60 +374,69 @@ fn visible_subcommands(cmd: &clap::Command) -> impl Iterator<Item = &clap::Comma
         .filter(|child| child.get_name() != "help" && !child.is_hide_set())
 }
 
-fn push_parameters(out: &mut String, prefix: &str, cmd: &clap::Command, indent: &str) {
-    for arg in cmd.get_arguments().filter(|arg| {
-        !arg.is_hide_set() && !matches!(arg.get_id().as_str(), "help" | "version" | "home")
-    }) {
-        let mut value = arg
-            .get_value_names()
-            .and_then(|names| names.first())
-            .map_or_else(|| arg.get_id().as_str().to_uppercase(), ToString::to_string);
-        if arg.is_positional()
-            && arg
-                .get_num_args()
-                .is_some_and(|count| count.max_values() > 1)
-        {
-            value.push_str("...");
-        }
-        let label = match arg.get_long() {
-            Some(long) => {
-                let mut label = format!("--{long}");
-                if let Some(short) = arg.get_short() {
-                    label = format!("-{short}, {label}");
-                }
-                if arg.get_action().takes_values() {
-                    label.push_str(&format!(" <{value}>"));
-                }
-                label
+/// One row per visible parameter: its flag or value name, then help, required and default.
+/// `skip_inherited` leaves out options a parent command already lists (global ones).
+fn parameter_rows(cmd: &clap::Command, skip_inherited: bool) -> Vec<(String, String)> {
+    cmd.get_arguments()
+        .filter(|arg| {
+            !arg.is_hide_set()
+                && !matches!(arg.get_id().as_str(), "help" | "version" | "home")
+                && !(skip_inherited && arg.is_global_set())
+        })
+        .map(|arg| (parameter_label(arg), parameter_text(arg)))
+        .collect()
+}
+
+fn parameter_label(arg: &clap::Arg) -> String {
+    let mut value = arg
+        .get_value_names()
+        .and_then(|names| names.first())
+        .map_or_else(|| arg.get_id().as_str().to_uppercase(), ToString::to_string);
+    if arg.is_positional()
+        && arg
+            .get_num_args()
+            .is_some_and(|count| count.max_values() > 1)
+    {
+        value.push_str("...");
+    }
+    match arg.get_long() {
+        Some(long) => {
+            let mut label = format!("--{long}");
+            if let Some(short) = arg.get_short() {
+                label = format!("-{short}, {label}");
             }
-            None => format!("<{value}>"),
-        };
-        let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
-        let required = if arg.is_required_set() {
-            " (required)"
-        } else {
-            ""
-        };
-        let defaults = arg.get_default_values();
-        let default = if arg.get_action().takes_values() && !defaults.is_empty() {
-            let values = defaults
-                .iter()
-                .map(|value| value.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(" (default: {values})")
-        } else {
-            String::new()
-        };
-        let example = examples::invocation(prefix, cmd, Some(arg));
-        out.push_str(&format!(
-            "{indent}{label}  {help}{required}{default}  Example: {example}\n"
-        ));
+            if arg.get_action().takes_values() {
+                label.push_str(&format!(" <{value}>"));
+            }
+            label
+        }
+        None => format!("<{value}>"),
     }
 }
 
-fn push_usage(out: &mut String, prefix: &str, cmd: &clap::Command) {
-    push_parameters(out, prefix, cmd, "    ");
+fn parameter_text(arg: &clap::Arg) -> String {
+    let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+    let required = if arg.is_required_set() {
+        " (required)"
+    } else {
+        ""
+    };
+    let defaults = arg.get_default_values();
+    let default = if arg.get_action().takes_values() && !defaults.is_empty() {
+        let values = defaults
+            .iter()
+            .map(|value| value.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" (default: {values})")
+    } else {
+        String::new()
+    };
+    format!("{help}{required}{default}")
+}
+
+fn push_usage(out: &mut String, prefix: &str, cmd: &clap::Command, width: usize) {
+    table(out, "      ", &parameter_rows(cmd, false), width);
     for child in visible_subcommands(cmd) {
         let about = child
             .get_about()
@@ -336,8 +444,13 @@ fn push_usage(out: &mut String, prefix: &str, cmd: &clap::Command) {
             .unwrap_or_default();
         let child_path = format!("{prefix} {}", child.get_name());
         let example = examples::invocation(&child_path, child, None);
-        out.push_str(&format!("    {child_path}  {about}  Example: {example}\n"));
-        push_parameters(out, &child_path, child, "      ");
+        table(
+            out,
+            "    ",
+            &[(child_path, format!("{about}\nExample: {example}"))],
+            width,
+        );
+        table(out, "        ", &parameter_rows(child, true), width);
     }
 }
 
