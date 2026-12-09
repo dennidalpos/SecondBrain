@@ -764,15 +764,20 @@ pub fn get(d: &Dossier, id: i64) -> Result<Source> {
 }
 
 pub fn line(s: &Source) -> String {
-    let mut line = format!("#{} [{}] {}", s.id, s.para, clip(&s.title, 90));
+    format!("#{} {} {}", s.id, s.para, details(s))
+}
+
+/// Title, tags, task and revision of a source, as lists show them after its number and group.
+fn details(s: &Source) -> String {
+    let mut line = clip(&s.title, 90);
     if !s.tags.is_empty() {
         line.push_str(&format!(" ({})", s.tags.join(", ")));
     }
     if let Some(t) = s.task_id {
-        line.push_str(&format!(" task #{t}"));
+        line.push_str(&format!(" · task #{t}"));
     }
     if s.rev > 1 {
-        line.push_str(&format!(" rev {}", s.rev));
+        line.push_str(&format!(" · rev {}", s.rev));
     }
     line
 }
@@ -806,9 +811,20 @@ pub fn list_text(sources: &[Source]) -> String {
     if sources.is_empty() {
         return "No sources. Add one with `sb kb add`.\n".into();
     }
+    let id_width = sources
+        .iter()
+        .map(|s| s.id.to_string().len())
+        .max()
+        .unwrap_or(1);
+    let para_width = sources.iter().map(|s| s.para.len()).max().unwrap_or(0);
     let mut s = String::new();
     for src in sources {
-        s.push_str(&format!("- {}\n", line(src)));
+        s.push_str(&format!(
+            "#{:<id_width$}  {:<para_width$}  {}\n",
+            src.id,
+            src.para,
+            details(src)
+        ));
     }
     s
 }

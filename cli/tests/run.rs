@@ -284,7 +284,7 @@ fn run_commits_done_work_on_its_own_branch() {
         &mut |l| lines.push(l.to_string()),
     )
     .unwrap();
-    assert!(plan.contains("#1 [todo] P1 Do A") && plan.contains("#3 [todo] P2 Do B"));
+    assert!(plan.contains("#1  todo  P1  Do A") && plan.contains("#3  todo  P2  Do B"));
     assert!(!plan.contains("Needs input"));
 
     let limited = run::run(
@@ -299,7 +299,7 @@ fn run_commits_done_work_on_its_own_branch() {
     )
     .unwrap();
     assert!(limited.starts_with("1 task(s) would run"), "{limited}");
-    assert!(limited.contains("#1 [todo] P1 Do A"), "{limited}");
+    assert!(limited.contains("#1  todo  P1  Do A"), "{limited}");
     assert!(!limited.contains("Do B"), "{limited}");
 
     // A dirty tree is refused.

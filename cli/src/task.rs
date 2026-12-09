@@ -179,12 +179,16 @@ impl Task {
         Ok(())
     }
 
-    /// One line for lists: `#12 [todo] P2 Title (needs you)`.
+    /// One line: `#12 todo P2 Title · needs input`.
     pub fn summary(&self) -> String {
         let priority = self.priority.map(|p| format!(" P{p}")).unwrap_or_default();
-        let needs = if self.needs_user { " (needs you)" } else { "" };
+        let needs = if self.needs_user {
+            " · needs input"
+        } else {
+            ""
+        };
         format!(
-            "#{} [{}]{} {}{}",
+            "#{} {}{} {}{}",
             self.id, self.status, priority, self.title, needs
         )
     }

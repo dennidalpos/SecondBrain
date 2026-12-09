@@ -209,7 +209,7 @@ fn session_recovery_keeps_observed_edits_and_tasks_without_saved_context() {
     let resumed = response["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         resumed.contains("restarted")
-            && resumed.contains("#1 [done]")
+            && resumed.contains("#1 done")
             && resumed.contains("local checkpoint(s)"),
         "{resumed}"
     );
@@ -347,7 +347,7 @@ fn init_add_tasks_context_unlink() {
 
     assert!(
         sb(&home, &repo, &["task", "add", "Write docs", "-p", "2"])
-            .contains("#1 [todo] P2 Write docs")
+            .contains("#1 todo P2 Write docs")
     );
     sb(
         &home,
@@ -367,12 +367,12 @@ fn init_add_tasks_context_unlink() {
     let list = sb(&home, &repo, &["task", "list"]);
     assert_eq!(
         list,
-        "#2 [doing] Ask the client (needs you)\n#1 [todo] P2 Write docs\n"
+        "#2  doing      Ask the client · needs input\n#1  todo   P2  Write docs\n"
     );
     assert!(sb(&home, &repo, &["task", "show", "2"]).contains("Call them."));
     sb(&home, &repo, &["task", "done", "1"]);
     assert!(!sb(&home, &repo, &["task", "list"]).contains("Write docs"));
-    assert!(sb(&home, &repo, &["task", "list", "--all"]).contains("[done] P2 Write docs"));
+    assert!(sb(&home, &repo, &["task", "list", "--all"]).contains("#1  done   P2  Write docs"));
 
     sb(&home, &repo, &["decide", "Use SQLite for local storage"]);
     let ctx = sb(&home, &repo, &["context"]);
@@ -801,7 +801,7 @@ fn mcp_round_trip() {
         "add_task",
         json!({"repo": "mcp", "title": "From chat", "priority": 1}),
     );
-    assert!(!err && text.contains("#1 [todo] P1 From chat"), "{text}");
+    assert!(!err && text.contains("#1 todo P1 From chat"), "{text}");
     confirm_task(&home_dir, &repo, 1);
     let (err, _) = tool(
         5,
@@ -810,7 +810,7 @@ fn mcp_round_trip() {
     );
     assert!(!err);
     let (_, text) = tool(6, "get_context", json!({"repo": "github.com/owner/mcp"}));
-    assert!(text.contains("#1 [doing] P1 From chat"), "{text}");
+    assert!(text.contains("#1 doing P1 From chat"), "{text}");
     let (err, text) = tool(7, "update_task", json!({"repo": "mcp", "id": 1}));
     assert!(err && text.contains("nothing to change"));
     assert_eq!(call(8, "nope", json!({}))["error"]["code"], -32601);
@@ -830,7 +830,7 @@ fn mcp_round_trip() {
     let (_, text) = tool(9, "get_task", json!({"repo":"mcp","id":2}));
     assert!(text.contains("Acceptance command: cargo check"), "{text}");
     let (_, text) = tool(10, "ready_tasks", json!({"repo":"mcp"}));
-    assert!(text.contains("#2 [todo]") && !text.contains("#3"), "{text}");
+    assert!(text.contains("#2  todo") && !text.contains("#3"), "{text}");
     let (err, _) = tool(
         11,
         "claim_task",
@@ -855,7 +855,7 @@ fn mcp_round_trip() {
     );
     assert!(!err);
     let (_, text) = tool(14, "ready_tasks", json!({"repo":"mcp"}));
-    assert!(text.contains("#3 [todo]") && !text.contains("#2"), "{text}");
+    assert!(text.contains("#3  todo") && !text.contains("#2"), "{text}");
 }
 
 #[test]
@@ -1976,9 +1976,9 @@ fn task_graph_ready_claim_and_release() {
     confirm_task(&home, &repo, 2);
 
     let ready = sb(&home, &repo, &["task", "ready"]);
-    assert!(ready.contains("#1 [todo]") && !ready.contains("next") && !ready.contains("human"));
+    assert!(ready.contains("#1  todo") && !ready.contains("next") && !ready.contains("human"));
     let list = sb(&home, &repo, &["task", "list"]);
-    assert!(list.contains("(waits for #1)"), "{list}");
+    assert!(list.contains("· waits for #1"), "{list}");
 
     // A loop and a missing blocker are refused.
     let err = sb_err(&home, &repo, &["task", "set", "1", "--blocked-by", "2"]);
@@ -2802,7 +2802,7 @@ fn kb_stores_searches_and_organizes_sources_without_opening_originals() {
         sb(&home, &repo, &["kb", "show", "1"]).contains("Signed contract, renewal due in March")
     );
     assert!(sb(&home, &repo, &["context"]).contains("## Sources (1: project 0, area 1"));
-    assert!(sb(&home, &repo, &["kb", "list", "--task", "1"]).contains("#1 [area]"));
+    assert!(sb(&home, &repo, &["kb", "list", "--task", "1"]).contains("#1  area"));
     assert!(sb(&home, &repo, &["kb", "list", "--json"]).contains("\"para\": \"area\""));
 
     assert!(
@@ -2826,7 +2826,7 @@ fn kb_stores_searches_and_organizes_sources_without_opening_originals() {
 
     sb(&home, &repo, &["kb", "move", "1", "archive"]);
     assert!(sb(&home, &repo, &["kb", "list", "--para", "area"]).contains("No sources"));
-    assert!(sb(&home, &repo, &["kb", "list", "--para", "archive"]).contains("#1 [archive]"));
+    assert!(sb(&home, &repo, &["kb", "list", "--para", "archive"]).contains("#1  archive"));
     let tagged = sb(
         &home,
         &repo,
@@ -2947,7 +2947,7 @@ fn kb_stores_searches_and_organizes_sources_without_opening_originals() {
         .lines()
         .find(|l| l.contains("Doc"))
         .unwrap()
-        .trim_start_matches("- #")
+        .trim_start_matches('#')
         .split(' ')
         .next()
         .unwrap()
@@ -3002,7 +3002,7 @@ fn mcp_sources_round_trip() {
         json!({"id": 1, "para": "archive", "add_tags": ["done"], "remove_tags": ["beta"]}),
     );
     assert!(
-        !err && text.contains("[archive]") && text.contains("meeting, done"),
+        !err && text.contains("archive") && text.contains("meeting, done"),
         "{text}"
     );
     let (err, text) = tool("list_sources", json!({"para": "archive"}));

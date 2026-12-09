@@ -329,21 +329,46 @@ pub fn task_list_text(tasks: &[Task]) -> String {
     if tasks.is_empty() {
         return "No tasks.\n".into();
     }
+    // Columns: number, status, priority when any task has one, then title and notes.
+    let id_width = tasks
+        .iter()
+        .map(|t| t.id.to_string().len())
+        .max()
+        .unwrap_or(1);
+    let status_width = tasks
+        .iter()
+        .map(|t| t.status.as_str().len())
+        .max()
+        .unwrap_or(4);
+    let priorities = tasks.iter().any(|t| t.priority.is_some());
+    let now = crate::date::now_secs();
     tasks
         .iter()
         .map(|t| {
+            let mut line = format!(
+                "#{:<id_width$}  {:<status_width$}  ",
+                t.id,
+                t.status.as_str()
+            );
+            if priorities {
+                let priority = t.priority.map(|p| format!("P{p}")).unwrap_or_default();
+                line.push_str(&format!("{priority:<2}  "));
+            }
+            line.push_str(&t.title);
+            if t.needs_user {
+                line.push_str(" · needs input");
+            }
             let waits: Vec<String> = t
                 .blocked_by
                 .iter()
                 .filter(|b| tasks.iter().any(|x| x.id == **b && x.is_open()))
                 .map(|b| format!("#{b}"))
                 .collect();
-            let mut line = t.summary();
             if !waits.is_empty() {
-                line.push_str(&format!(" (waits for {})", waits.join(", ")));
+                line.push_str(&format!(" · waits for {}", waits.join(", ")));
             }
-            if let (Some(by), true) = (&t.claimed_by, t.is_claimed(crate::date::now_secs())) {
-                line.push_str(&format!(" (held by {by})"));
+            if let (Some(by), true) = (&t.claimed_by, t.is_claimed(now)) {
+                line.push_str(&format!(" · held by {by}"));
             }
             line.push('\n');
             line
@@ -352,34 +377,42 @@ pub fn task_list_text(tasks: &[Task]) -> String {
 }
 
 pub fn task_text(t: &Task) -> String {
-    let mut s = format!(
-        "{}\ncreated {}, updated {}",
-        t.summary(),
-        t.created,
-        t.updated
-    );
+    let mut rows: Vec<(&str, String)> = vec![
+        ("Created", t.created.clone()),
+        ("Updated", t.updated.clone()),
+    ];
     if let Some(l) = &t.legacy_id {
-        s.push_str(&format!(", v4 id {l}"));
+        rows.push(("v4 id", l.clone()));
     }
-    s.push('\n');
-    s.push_str(&format!(
-        "Interview: {}\nInterview revision: {}\n",
-        if t.interview_ready() {
-            "confirmed"
-        } else {
-            "required before starting"
-        },
-        t.interview_revision()
-    ));
+    if !t.blocked_by.is_empty() {
+        let ids: Vec<String> = t.blocked_by.iter().map(|id| format!("#{id}")).collect();
+        rows.push(("Blocked by", ids.join(", ")));
+    }
+    if let (Some(by), true) = (&t.claimed_by, t.is_claimed(crate::date::now_secs())) {
+        rows.push(("Held by", by.clone()));
+    }
+    let interview = if t.interview_ready() {
+        "confirmed"
+    } else {
+        "required before starting"
+    };
+    rows.push(("Interview", interview.into()));
     if t.interview_ready() {
-        s.push_str(if t.interview_allows_commit() {
-            "Local runner commits authorized: yes\n"
+        let commits = if t.interview_allows_commit() {
+            "authorized"
         } else {
-            "Local runner commits authorized: no\n"
-        });
+            "not authorized"
+        };
+        rows.push(("Runner commits", commits.into()));
     }
     if let Some(accept) = &t.accept {
-        s.push_str(&format!("Acceptance command: {accept}\n"));
+        rows.push(("Acceptance command", accept.clone()));
+    }
+    rows.push(("Interview revision", t.interview_revision()));
+    let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0) + 1;
+    let mut s = format!("{}\n\n", t.summary());
+    for (label, value) in rows {
+        s.push_str(&format!("{:<width$} {value}\n", format!("{label}:")));
     }
     if !t.body.is_empty() {
         s.push('\n');
@@ -394,7 +427,7 @@ pub fn repos_text(home: &Home) -> Result<String> {
     if all.is_empty() {
         return Ok("No repositories yet: run `sb add` inside one.\n".into());
     }
-    let mut s = String::new();
+    let mut rows = Vec::new();
     for d in all {
         let open = d.tasks()?.iter().filter(|t| t.is_open()).count();
         let path = d
@@ -403,7 +436,15 @@ pub fn repos_text(home: &Home) -> Result<String> {
             .first()
             .cloned()
             .unwrap_or_else(|| "no checkout recorded".into());
-        s.push_str(&format!("{}  {} open  {}\n", d.meta.identity, open, path));
+        rows.push((d.meta.identity.clone(), format!("{open} open"), path));
+    }
+    let name_width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+    let open_width = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
+    let mut s = String::new();
+    for (name, open, path) in rows {
+        s.push_str(&format!(
+            "{name:<name_width$}  {open:>open_width$}  {path}\n"
+        ));
     }
     Ok(s)
 }
