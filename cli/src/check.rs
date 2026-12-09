@@ -905,6 +905,9 @@ pub(crate) enum HookState {
     /// A hook inside the working tree (`core.hooksPath` pointing into the repository): it is
     /// repository content, so sb leaves it alone.
     InWorkTree,
+    /// A hook folder outside both the repository's Git folder and its working tree, as with a
+    /// global `core.hooksPath`: other repositories run the same hook, so sb only reports it.
+    Shared,
     /// A hook written by someone else for an interpreter other than a POSIX shell.
     OtherInterpreter,
     /// Git or the file could not be read.
@@ -915,20 +918,20 @@ pub(crate) fn hook_state(root: &Path) -> HookState {
     let Ok(path) = hook_path(root) else {
         return HookState::Unknown;
     };
+    let place = hook_place(root, &path);
     match fs::read_to_string(&path) {
-        Ok(text) if text.contains(HOOK_MARKER) => {
-            if upgraded_hook(&text).is_some() && !hook_in_work_tree(root, &path) {
-                HookState::Outdated
-            } else {
-                HookState::Installed
-            }
-        }
-        Ok(_) if hook_in_work_tree(root, &path) => HookState::InWorkTree,
+        Ok(text) if text.contains(HOOK_MARKER) => match place {
+            HookPlace::GitDir if upgraded_hook(&text).is_some() => HookState::Outdated,
+            HookPlace::Shared if upgraded_hook(&text).is_some() => HookState::Shared,
+            _ => HookState::Installed,
+        },
+        Ok(_) | Err(_) if place == HookPlace::WorkTree => HookState::InWorkTree,
+        Ok(_) if place == HookPlace::Shared => HookState::Shared,
         Ok(text) if !shell_script(&text) => HookState::OtherInterpreter,
         Ok(_) => HookState::Foreign,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if hook_in_work_tree(root, &path) {
-                HookState::InWorkTree
+            if place == HookPlace::Shared {
+                HookState::Shared
             } else {
                 HookState::Missing
             }
@@ -949,6 +952,9 @@ pub(crate) fn hook_status(root: &Path) -> &'static str {
         }
         HookState::InWorkTree => {
             "hook folder is inside the repository (core.hooksPath); add `sb check --hook` there yourself"
+        }
+        HookState::Shared => {
+            "hook folder is outside the repository (core.hooksPath) and may serve other repositories; run `sb check --install-hook` to add `sb check` to it, or add it yourself"
         }
         HookState::OtherInterpreter => {
             "custom hook is not a shell script; add a call to `sb check --hook` to it yourself"
@@ -978,11 +984,20 @@ fn shell_script(text: &str) -> bool {
     )
 }
 
-/// Whether the hook lives in the working tree rather than in the Git folder, as with
-/// `core.hooksPath` set to a tracked folder such as `.husky`.
-fn hook_in_work_tree(root: &Path, hook: &Path) -> bool {
+/// Where a pre-push hook lives, which decides whether sb may write it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HookPlace {
+    /// In the repository's own Git folder (the default `hooks` folder).
+    GitDir,
+    /// In the working tree, as with `core.hooksPath` set to a tracked folder such as `.husky`.
+    WorkTree,
+    /// Anywhere else, as with a global `core.hooksPath`: a folder other repositories may share.
+    Shared,
+}
+
+fn hook_place(root: &Path, hook: &Path) -> HookPlace {
     let Ok(common) = git(root, &["rev-parse", "--git-common-dir"]) else {
-        return false;
+        return HookPlace::GitDir;
     };
     let common = PathBuf::from(common.trim());
     let common = if common.is_absolute() {
@@ -990,22 +1005,39 @@ fn hook_in_work_tree(root: &Path, hook: &Path) -> bool {
     } else {
         root.join(common)
     };
+    // The hook, or even its folder, may not exist yet: resolve the nearest existing ancestor
+    // and keep the rest, so both sides of each comparison have the same form.
     let real = |p: &Path| {
-        // The hook may not exist yet: resolve its folder instead.
-        let (dir, name) = match (p.parent(), p.file_name()) {
-            (Some(dir), Some(name)) => (dir, Some(name)),
-            _ => (p, None),
-        };
-        fs::canonicalize(dir)
-            .map(|d| name.map_or(d.clone(), |n| d.join(n)))
-            .unwrap_or_else(|_| p.to_path_buf())
+        let mut rest = Vec::new();
+        let mut base = p;
+        loop {
+            if let Ok(real) = fs::canonicalize(base) {
+                return rest
+                    .iter()
+                    .rev()
+                    .fold(real, |path: PathBuf, part| path.join(part));
+            }
+            match (base.parent(), base.file_name()) {
+                (Some(parent), Some(name)) => {
+                    rest.push(name.to_os_string());
+                    base = parent;
+                }
+                _ => return p.to_path_buf(),
+            }
+        }
     };
-    let (root, common, hook) = (
-        fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
-        fs::canonicalize(&common).unwrap_or(common),
-        real(hook),
-    );
-    hook.starts_with(&root) && !hook.starts_with(&common)
+    let (root, common, hook) = (real(root), real(&common), real(hook));
+    if hook.starts_with(&common) {
+        HookPlace::GitDir
+    } else if hook.starts_with(&root) {
+        HookPlace::WorkTree
+    } else {
+        HookPlace::Shared
+    }
+}
+
+fn hook_in_work_tree(root: &Path, hook: &Path) -> bool {
+    hook_place(root, hook) == HookPlace::WorkTree
 }
 
 const BLOCK_BEGIN: &str = "# >>> sb pre-push >>>";
@@ -1080,8 +1112,18 @@ fn make_executable(_: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn install_hook(root: &Path) -> Result<String> {
+/// Installs or updates the hook. `shared` allows writing a hook folder outside the repository
+/// (a global `core.hooksPath`), which other repositories run too: only an explicit
+/// `sb check --install-hook` passes it, never the automatic repairs of `sb add`, `sb start` or
+/// `sb doctor --fix`.
+pub fn install_hook(root: &Path, shared: bool) -> Result<String> {
     let path = hook_path(root)?;
+    if !shared && hook_place(root, &path) == HookPlace::Shared {
+        bail!(
+            "{} is outside the repository (core.hooksPath) and may serve other repositories, so sb does not change it on its own; run `sb check --install-hook` to add `sb check` to it, or add it yourself",
+            path.display()
+        );
+    }
     match fs::read_to_string(&path) {
         Ok(existing) if existing.contains(HOOK_MARKER) => match upgraded_hook(&existing) {
             Some(updated) if !hook_in_work_tree(root, &path) => {

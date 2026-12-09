@@ -526,6 +526,49 @@ fn add_installs_the_pre_push_hook_and_doctor_restores_it() {
 }
 
 #[test]
+fn a_hook_folder_outside_the_repository_is_only_reported() {
+    // A core.hooksPath outside the repository (here set locally, as a global one would be) is a
+    // folder other repositories may share: only an explicit --install-hook writes it.
+    let home = temp("shared-hook-home");
+    let shared = temp("shared-hooks");
+    fs::create_dir_all(&shared).unwrap();
+    let repo = git_repo("https://github.com/owner/shared-hook.git");
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["config", "core.hooksPath"])
+        .arg(&shared)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let hook = shared.join("pre-push");
+    sb(&home, &repo, &["init"]);
+    let added = sb(&home, &repo, &["add", "--no-files"]);
+    assert!(
+        added.contains("Pre-push hook not installed")
+            && added.contains("may serve other repositories"),
+        "{added}"
+    );
+    assert!(!hook.exists());
+    let fixed = sb_err(&home, &repo, &["doctor", "--fix"]);
+    assert!(fixed.contains("may serve other repositories"), "{fixed}");
+    assert!(!hook.exists() && !repo.join(".git/hooks/pre-push").exists());
+
+    let installed = sb(&home, &repo, &["check", "--install-hook"]);
+    assert!(
+        installed.contains("Installed the pre-push hook"),
+        "{installed}"
+    );
+    assert!(
+        fs::read_to_string(&hook)
+            .unwrap()
+            .contains("sb check --hook")
+    );
+    let report = sb(&home, &repo, &["doctor"]);
+    assert!(!report.contains("may serve other repositories"), "{report}");
+}
+
+#[test]
 fn unreadable_dossier_text_is_reported_by_context_and_export() {
     let home = temp("invalid-context");
     let repo = git_repo("https://example.invalid/audit/context.git");

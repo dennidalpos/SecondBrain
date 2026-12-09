@@ -558,10 +558,13 @@ fn pre_push(identity: &str, root: &Path, cx: &mut Ctx) {
             };
             let root = root.to_path_buf();
             cx.repairable(identity, text, move || {
-                crate::check::install_hook(&root).map(|_| ())
+                crate::check::install_hook(&root, false).map(|_| ())
             });
         }
-        HookState::InWorkTree | HookState::OtherInterpreter | HookState::Unknown => cx.manual(
+        HookState::InWorkTree
+        | HookState::Shared
+        | HookState::OtherInterpreter
+        | HookState::Unknown => cx.manual(
             identity,
             format!(
                 "pre-push hook of {}: {}",

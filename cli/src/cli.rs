@@ -1255,7 +1255,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 let (root, _) = ops::checkout(&folder)?;
                 let root = PathBuf::from(root);
                 return if install_hook {
-                    check::install_hook(&root)
+                    check::install_hook(&root, true)
                 } else {
                     check::uninstall_hook(&root)
                 };

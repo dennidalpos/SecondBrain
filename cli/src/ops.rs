@@ -622,7 +622,7 @@ pub fn link_checkout(
             }
         }
         // The pre-push hook that runs `sb check` is on by default in every added checkout.
-        match crate::check::install_hook(root_path) {
+        match crate::check::install_hook(root_path, false) {
             Ok(message) => result.push_str(&format!("- {message}")),
             Err(error) => result.push_str(&format!("- Pre-push hook not installed: {error:#}\n")),
         }
