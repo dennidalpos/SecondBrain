@@ -316,3 +316,21 @@ fn ignore_file_is_scanned_except_for_its_fingerprints() {
         "{report}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn working_scan_does_not_follow_symlinks_out_of_the_repository() {
+    let home = temp("symlink-home");
+    let repo = temp("symlink-repo");
+    let outside = temp("symlink-outside");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let addr = ["anna.verdi", "studio-esempio.it"].join("@");
+    let target = outside.join("private.txt");
+    fs::write(&target, format!("write to {addr}\n")).unwrap();
+    std::os::unix::fs::symlink(&target, repo.join("linked.txt")).unwrap();
+    sb(&home, &repo, &["init"]);
+
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("linked.txt"), "{text}");
+}

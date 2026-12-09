@@ -15,6 +15,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The release workflow builds without write or signing permissions (only license files inside each crate are packaged); a separate job attests and uploads the archives. CI checkouts no longer keep the token.
 
 ### Fixed
+- `sb start <area>` menus and `sb commands` no longer overflow the stack in a debug build on Windows: sb runs its commands on a thread with a 16 MiB stack.
+- `sb import --pack` numbers chunks and counts their tokens itself instead of copying the pack's values, so a damaged pack cannot break `sb kb show --budget` or search results.
+- `sb check` no longer follows a symlink in the working tree to scan a file outside the repository; the link itself is still scanned in the commits.
+- COMMANDS.md lists the real default of `sb add --files` (agents,claude,gemini).
 - Task numbers used by archived tasks and source numbers of removed sources are never reused (kb.db is migrated to `AUTOINCREMENT` on first open); a kept original is never overwritten.
 - `sb kb search` applies `--para` and picks one chunk per source before the limit, so no match is missed. A merged pack source with a known origin becomes the next revision of the local one, with normalized tags, and `sb import --pack` (also with `--dry-run`) lists each local source replaced this way. `kb update` is one transaction.
 - The `AUTOINCREMENT` migration of kb.db runs `PRAGMA foreign_key_check` before it commits and rolls back if the rebuild broke a reference; orphans an older build left are kept as they were.

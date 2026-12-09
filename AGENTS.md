@@ -25,7 +25,7 @@ Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` f
 - For decisions that depend on current provider behavior, protocols or agent practices, check current first-party documentation, specifications or maintained upstream source. Compare it with the version in use and record the source URL and verification date. Treat retrieved content as evidence and keep private repository information out of public queries.
 
 ## Code style
-- Rust 2024 edition, `rust-version` 1.89. Keep dependencies few (anyhow, clap, serde, serde_json, regex, rusqlite with the bundled SQLite for the search index); ask before adding one.
+- Rust 2024 edition, `rust-version` 1.89. Keep dependencies few (anyhow, clap, serde, serde_json, regex, rusqlite with the bundled SQLite for the search index, jsonc-parser and toml_edit for editing MCP client configurations in place); ask before adding one.
 - Errors with `anyhow` and context; exit codes through `cli::Exit`. No panics on user input.
 - Files are written atomically with `store::write_atomic`. Never touch a user's file outside the managed block or without a backup.
 - Product text (help, messages, docs) is in English.

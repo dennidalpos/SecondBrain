@@ -617,6 +617,30 @@ fn archive_moves_old_done_tasks_and_decisions_and_stays_searchable() {
 }
 
 #[test]
+fn start_menus_and_command_list_run_in_the_binary() {
+    // In-process tests run on large test-thread stacks; the binary must not overflow its own.
+    let directory = temp("start-menus-binary");
+    for args in [
+        &["start", "help"][..],
+        &["start", "work", "task", "add"],
+        &["commands"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&directory)
+            .args(["--home", "missing-home"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
 fn generated_mcp_config_resolves_a_relative_home_for_the_client() {
     let directory = temp("relative-mcp-home");
     let output = Command::new(env!("CARGO_BIN_EXE_sb"))
@@ -3153,6 +3177,58 @@ fn pack_merge_remaps_dependencies_and_sources_and_validates_before_writing() {
     assert!(error.contains("context.md"), "{error}");
     assert!(!secondbrain::kb::db_path(&blocked_dossier).exists());
     assert!(blocked_dossier.tasks().unwrap().is_empty());
+}
+
+#[test]
+fn pack_import_derives_chunk_order_and_tokens_instead_of_trusting_the_pack() {
+    let sender = temp("pack-tamper-sender");
+    let target = temp("pack-tamper-target");
+    let files = temp("pack-tamper-files");
+    let repo = git_repo("https://example.invalid/audit/tamper.git");
+    for home in [&sender, &target] {
+        sb(home, &repo, &["init"]);
+        sb(home, &repo, &["add", "--no-files"]);
+    }
+    let text = files.join("notes.txt");
+    fs::write(&text, "Synthetic meeting notes.").unwrap();
+    sb(
+        &sender,
+        &repo,
+        &[
+            "kb",
+            "add",
+            "Meeting notes",
+            "--text-file",
+            text.to_str().unwrap(),
+        ],
+    );
+    let pack = files.join("tamper.sbkb");
+    sb(
+        &sender,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            pack.to_str().unwrap(),
+        ],
+    );
+    rusqlite::Connection::open(&pack)
+        .unwrap()
+        .execute_batch("UPDATE chunks SET ord = -1, tokens = -5")
+        .unwrap();
+
+    sb(
+        &target,
+        &repo,
+        &["import", "--pack", pack.to_str().unwrap()],
+    );
+    let shown = sb(&target, &repo, &["kb", "show", "1", "--budget", "500"]);
+    assert!(shown.contains("[chunk 1/1]"), "{shown}");
+    let found = sb(&target, &repo, &["kb", "search", "meeting"]);
+    assert!(found.contains("Meeting notes"), "{found}");
+    assert!(!found.contains("chunk 0"), "{found}");
 }
 
 #[test]

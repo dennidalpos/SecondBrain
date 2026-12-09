@@ -36,7 +36,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | `sb init` | Create the SecondBrain folder | `sb init` |
 | `sb add` | Add the current repository, link its agent files and install the pre-push hook that runs `sb check` | `sb add` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb add ./sample-project` |
-| ↳ `--files <FILES>` | Files to link: agents, claude, gemini (default: agents,claude) | `sb add --files agents,gemini` |
+| ↳ `--files <FILES>` | Files to link: agents, claude, gemini (default: agents,claude,gemini) | `sb add --files agents,gemini` |
 | ↳ `--no-files` | Do not write any file in the working tree (the pre-push hook in the Git folder is still installed) | `sb add --no-files` |
 | `sb unlink` | Remove the SecondBrain block from a repository | `sb unlink` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb unlink ./sample-project` |

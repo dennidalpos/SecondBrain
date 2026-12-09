@@ -525,7 +525,9 @@ fn read_text(path: &Path) -> Option<String> {
     if BINARY_EXTENSIONS.contains(&ext.as_str()) {
         return None;
     }
-    let meta = fs::metadata(path).ok()?;
+    // A symlink is pushed as its target path, not the target's content, which may lie outside
+    // the repository; the commit scan covers the link itself.
+    let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
         return None;
     }

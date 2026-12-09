@@ -858,7 +858,8 @@ pub fn show(d: &Dossier, id: i64, chunk: Option<usize>, budget: Option<usize>) -
     }
     let mut used = tokens(&s);
     for (i, (_, text, cost)) in rows.iter().enumerate() {
-        if budget.is_some_and(|b| used + *cost as usize > b) && i > 0 {
+        let cost = usize::try_from(*cost).unwrap_or(0);
+        if budget.is_some_and(|b| used.saturating_add(cost) > b) && i > 0 {
             s.push_str(&format!(
                 "\n... {} more chunks: `sb kb show {id} --chunk {}`\n",
                 total - i,
@@ -866,7 +867,7 @@ pub fn show(d: &Dossier, id: i64, chunk: Option<usize>, budget: Option<usize>) -
             ));
             return Ok(s);
         }
-        used += *cost as usize;
+        used = used.saturating_add(cost);
         s.push_str(&format!("\n[chunk {}/{total}]\n{text}\n", i + 1));
     }
     Ok(s)
@@ -921,7 +922,7 @@ pub fn search(d: &Dossier, query: &str, para: Option<&str>, limit: usize) -> Res
                 id: r.get(0)?,
                 title: r.get(1)?,
                 para: r.get(2)?,
-                chunk: r.get::<_, i64>(3)? as usize + 1,
+                chunk: usize::try_from(r.get::<_, i64>(3)?).unwrap_or(0) + 1,
                 snippet: one_line(&r.get::<_, String>(4)?),
             })
         })?;
@@ -2462,7 +2463,11 @@ fn import_pack_into(
                     )?;
                 tx.last_insert_rowid()
             };
-            for (ord, text, cost) in pack_chunks(s.id)? {
+            // Order and token counts are derived here, not trusted from the pack: a damaged
+            // pack with negative values would otherwise break budgets and chunk numbers.
+            for (ord, (_, text, _)) in pack_chunks(s.id)?.into_iter().enumerate() {
+                let ord = i64::try_from(ord)?;
+                let cost = i64::try_from(tokens(&text))?;
                 tx.execute(
                     "INSERT INTO chunks (source_id, ord, text, tokens) VALUES (?1, ?2, ?3, ?4)",
                     params![id, ord, text, cost],
