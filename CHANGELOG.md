@@ -15,6 +15,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The release workflow builds without write or signing permissions (only license files inside each crate are packaged); a separate job attests and uploads the archives. CI checkouts no longer keep the token.
 
 ### Fixed
+- sb no longer panics when a reader closes the pipe early, as in `sb commands | head`.
 - `sb start <area>` menus and `sb commands` no longer overflow the stack in a debug build on Windows: sb runs its commands on a thread with a 16 MiB stack.
 - `sb import --pack` numbers chunks and counts their tokens itself instead of copying the pack's values, so a damaged pack cannot break `sb kb show --budget` or search results.
 - `sb check` no longer follows a symlink in the working tree to scan a file outside the repository; the link itself is still scanned in the commits.
@@ -47,6 +48,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The lookup of a local dossier by its name without the folder fingerprint; such a dossier is still found through its recorded checkout path.
 
 ### Added
+- `sb completions <SHELL>` prints a completion script for bash, zsh, fish, PowerShell or Elvish (new dependency: clap_complete, from the clap project).
 - In a terminal, sb colors headings, task states, examples and errors; output to pipes, files and MCP stays plain. `NO_COLOR` or `SB_COLOR=never` turns colors off, `SB_COLOR=always` keeps them in a pipe. No new dependency.
 - `sb run --sandbox` runs Claude Code, Codex or Gemini CLI inside its own OS sandbox (network off unless `--sandbox-allow-domain` allows a domain for Claude Code) and stops when the agent has none on this platform, such as Claude Code on native Windows. The acceptance command and sb's Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network Git transports. The run also stops when the environment (`GEMINI_SANDBOX=false`, `SANDBOX`) or the checkout's Claude settings (`sandbox.excludedCommands`) would switch the sandbox off.
 - `sb run --isolated-accept` runs each acceptance check in a temporary Git worktree holding exactly the candidate tree, and holds the task if the checkout changed while the check ran.

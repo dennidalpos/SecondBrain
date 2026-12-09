@@ -3999,3 +3999,16 @@ fn agent_skill_copies_are_identical() {
         assert_eq!(f(&a), f(&b), "skill {n:?} differs between the two copies");
     }
 }
+
+#[test]
+fn completions_cover_every_shell_without_a_home() {
+    let directory = temp("completions");
+    let home = directory.join("missing-home");
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let script = sb(&home, &directory, &["completions", shell]);
+        assert!(script.contains("sb"), "{shell}");
+        assert!(script.contains("prepare"), "{shell}: {script}");
+    }
+    assert!(!home.exists());
+    assert!(parse_err(&["completions", "cmd"]).contains("powershell"));
+}

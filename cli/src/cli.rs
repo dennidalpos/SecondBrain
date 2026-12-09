@@ -57,6 +57,12 @@ pub enum Cmd {
     },
     /// List every command with its parameters and descriptions
     Commands,
+    /// Print a shell completion script for bash, zsh, fish, powershell or elvish
+    Completions {
+        /// The shell to complete in
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// Create the SecondBrain folder
     Init,
     /// Add the current (or given) repository, link its agent files and install the pre-push hook
@@ -738,6 +744,12 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
         cli.home.is_some() || std::env::var_os("SB_HOME").is_some_and(|v| !v.is_empty());
     let cmd = match cli.cmd {
         Some(Cmd::Commands) => return Ok(start::all_commands()),
+        Some(Cmd::Completions { shell }) => {
+            use clap::CommandFactory;
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "sb", &mut script);
+            return Ok(String::from_utf8(script)?);
+        }
         Some(Cmd::Start {
             area: Some(area),
             path,
@@ -777,7 +789,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
     };
     let home = Home::resolve(cli.home.as_deref())?;
     match cmd {
-        Cmd::Commands | Cmd::Start { .. } => unreachable!("handled before resolving the home"),
+        Cmd::Commands | Cmd::Completions { .. } | Cmd::Start { .. } => {
+            unreachable!("handled before resolving the home")
+        }
         Cmd::Init => {
             let done = home.init()?;
             let mut s = format!("SecondBrain is ready at {}\n", home.root.display());

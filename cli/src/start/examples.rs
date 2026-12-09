@@ -81,6 +81,7 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "text") => "\"Use SQLite for search because it works offline\"",
         (_, "query") => "\"login redirect\"",
         (_, "topic") => "chat",
+        (_, "shell") => "powershell",
         (_, "file") => "./SKILL.md",
         (_, "agent_file") => "./agent-profile/AGENTS.md",
         (_, "agent") => "codex",

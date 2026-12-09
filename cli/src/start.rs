@@ -133,6 +133,7 @@ const GROUPS: &[Group] = &[
             ("start", "Show the start screen: status and the next step"),
             ("commands", "List every command with its parameters"),
             ("guide", "Explain commands and workflows"),
+            ("completions", "Print a shell completion script"),
         ],
     },
 ];

@@ -52,10 +52,16 @@ fn print_out(out: &str) {
     } else {
         out
     };
-    if !out.is_empty() {
-        print!("{out}");
-        if !out.ends_with('\n') {
-            println!();
-        }
+    if out.is_empty() {
+        return;
     }
+    // A reader that stops early (`sb commands | head`) closes the pipe: stop quietly instead
+    // of panicking.
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    let newline = if out.ends_with('\n') { "" } else { "\n" };
+    let _ = stdout
+        .write_all(out.as_bytes())
+        .and_then(|()| stdout.write_all(newline.as_bytes()))
+        .and_then(|()| stdout.flush());
 }
