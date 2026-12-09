@@ -1,0 +1,40 @@
+# Reviewed findings of `sb check --history`: fingerprint, then the reason.
+# All of them are in history that is already public; it is not rewritten.
+
+58b875469fb58bd6  # commit message in published history: contact address of an upstream dependency
+485ca066576e46dd  # commit message in published history: subject names an internal task
+f79b59d2eba98261  # commit message in published history: subject names an internal task
+6138dc0f20aedbd8  # commit message in published history: subject names an internal task
+87a5f6c238e13f40  # commit message in published history: subject names an internal task
+cc73b76b81965844  # contact address printed in a public authoritative-source transcript, removed from the tree
+2c5e2e9e21a914fe  # contact address printed in a public authoritative-source transcript, removed from the tree
+04136ef3ad8e7f71  # contact address printed in a public authoritative-source transcript, removed from the tree
+5b46158d80247e98  # contact address printed in a public authoritative-source transcript, removed from the tree
+96e958db13c17bdf  # contact address printed in a public authoritative-source transcript, removed from the tree
+5544738ffd0816d9  # contact address printed in a public authoritative-source transcript, removed from the tree
+f2658af31f709530  # contact address printed in a public authoritative-source transcript, removed from the tree
+ae1513c6685e29f3  # contact address printed in a public authoritative-source transcript, removed from the tree
+1cc8375aa997a121  # contact address printed in a public authoritative-source transcript, removed from the tree
+580d47b885796104  # contact address printed in a public authoritative-source transcript, removed from the tree
+57de3c252550d1be  # contact address printed in a public authoritative-source transcript, removed from the tree
+81420fff5c2bb141  # contact address printed in a public authoritative-source transcript, removed from the tree
+1b25d8023828d339  # contact address printed in a public authoritative-source transcript, removed from the tree
+22a9825f0aab92e3  # contact address printed in a public authoritative-source transcript, removed from the tree
+8f0a695b4409b62b  # contact address printed in a public authoritative-source transcript, removed from the tree
+03e1a79886cb9697  # contact address printed in a public authoritative-source transcript, removed from the tree
+83687ecb52cf408c  # contact address printed in a public authoritative-source transcript, removed from the tree
+a453a72b35ed4f46  # contact address printed in a public authoritative-source transcript, removed from the tree
+2777d817b808fa19  # contact address printed in a public authoritative-source transcript, removed from the tree
+777507ed5b89c470  # contact address printed in a public authoritative-source transcript, removed from the tree
+5b7f9d6304bed727  # contact address printed in a public authoritative-source transcript, removed from the tree
+7e00341cbbaaf611  # contact address printed in a public authoritative-source transcript, removed from the tree
+14edae8304299338  # contact address printed in a public authoritative-source transcript, removed from the tree
+ae8caf03d5e159cb  # contact address printed in a public authoritative-source transcript, removed from the tree
+a5b8c61e735e4659  # contact address printed in a public authoritative-source transcript, removed from the tree
+b3afff0371db14fc  # contact address printed in a public authoritative-source transcript, removed from the tree
+54dca5688fef6e36  # contact address printed in a public authoritative-source transcript, removed from the tree
+9c5adbf8ae0b7bc9  # contact address printed in a public authoritative-source transcript, removed from the tree
+a4bbabbd92bdaff1  # contact address printed in a public authoritative-source transcript, removed from the tree
+34937558d3b74f1b  # contact address printed in a public authoritative-source transcript, removed from the tree
+b6d4cefed9850f13  # contact address printed in a public authoritative-source transcript, removed from the tree
+04e6ecbb06b4a5ff  # contact address printed in a public authoritative-source transcript, removed from the tree
