@@ -198,7 +198,8 @@ pub fn menu(area: Area, path: &[String]) -> Result<String> {
 
     let first = &path[0];
     let Some((_, about)) = group.commands.iter().find(|(name, _)| name == first) else {
-        bail!("'{first}' is not in {}. See {route}.", group.title);
+        let hint = did_you_mean(first, group.commands.iter().map(|(name, _)| *name));
+        bail!("'{first}' is not in {}.{hint} See {route}.", group.title);
     };
     let mut cmd = root.find_subcommand(first).expect("listed command");
     let mut parent = route.clone();
@@ -206,7 +207,8 @@ pub fn menu(area: Area, path: &[String]) -> Result<String> {
     let mut invocation = format!("sb {first}");
     for name in &path[1..] {
         let Some(child) = visible_subcommands(cmd).find(|child| child.get_name() == name) else {
-            bail!("'{name}' is not a subcommand of '{invocation}'. See {current}.");
+            let hint = did_you_mean(name, visible_subcommands(cmd).map(clap::Command::get_name));
+            bail!("'{name}' is not a subcommand of '{invocation}'.{hint} See {current}.");
         };
         cmd = child;
         parent = current.clone();
@@ -242,6 +244,30 @@ pub fn menu(area: Area, path: &[String]) -> Result<String> {
     s.push_str(COMMON_OPTIONS);
     s.push_str(&format!("\nUsage: {invocation} --help\nBack: {parent}\n"));
     Ok(s)
+}
+
+/// " Did you mean 'x'?" for the closest name within a small edit distance, else "".
+fn did_you_mean<'a>(typed: &str, names: impl Iterator<Item = &'a str>) -> String {
+    names
+        .map(|name| (edit_distance(typed, name), name))
+        .filter(|(distance, name)| *distance <= name.chars().count().div_ceil(3))
+        .min_by_key(|(distance, _)| *distance)
+        .map_or_else(String::new, |(_, name)| format!(" Did you mean '{name}'?"))
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let replaced = previous + usize::from(ca != *cb);
+            previous = row[j + 1];
+            row[j + 1] = replaced.min(row[j] + 1).min(previous + 1);
+        }
+    }
+    row[b.len()]
 }
 
 fn visible_subcommands(cmd: &clap::Command) -> impl Iterator<Item = &clap::Command> {

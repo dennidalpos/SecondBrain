@@ -56,6 +56,16 @@ fn sb(home: &Path, cwd: &Path, args: &[&str]) -> String {
     run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap()
 }
 
+/// The error clap reports for arguments it refuses before any command runs.
+fn parse_err(args: &[&str]) -> String {
+    let mut argv = vec!["sb"];
+    argv.extend_from_slice(args);
+    match Cli::try_parse_from(argv) {
+        Ok(_) => panic!("{args:?} parsed"),
+        Err(error) => error.to_string(),
+    }
+}
+
 fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
     let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
     argv.extend_from_slice(args);
@@ -1006,7 +1016,9 @@ fn guide_topics() {
     assert!(sb(&home, &home, &["guide", "skills"]).contains("sb skill add"));
     assert!(sb(&home, &home, &["guide", "chat"]).contains("Refresh eligibility after each task"));
     assert!(sb(&home, &home, &["guide", "onboarding"]).contains("sb context --set --if-empty"));
-    assert!(sb_err(&home, &home, &["guide", "nope"]).contains("unknown topic"));
+    let error = parse_err(&["guide", "onbording"]);
+    assert!(error.contains("invalid value 'onbording'"), "{error}");
+    assert!(error.contains("'onboarding'"), "{error}");
 }
 
 #[test]
@@ -1349,6 +1361,8 @@ fn start_menus_work_without_a_linked_repository_or_initialized_home() {
         sb_err(&home, &directory, &["start", "work", "task", "missing"])
             .contains("sb start work task")
     );
+    assert!(sb_err(&home, &directory, &["start", "work", "tsak"]).contains("Did you mean 'task'?"));
+    assert!(!sb_err(&home, &directory, &["start", "work", "xyz"]).contains("Did you mean"));
     assert!(!home.exists());
 }
 
@@ -2511,7 +2525,9 @@ fn import_reads_instruction_files_once_and_export_writes_plain_formats() {
     let err = sb_err(&home, &repo, &["export", "--out", inside.to_str().unwrap()]);
     assert!(err.contains("inside a Git repository"), "{err}");
     assert!(!inside.exists());
-    assert!(sb_err(&home, &repo, &["export", "--format", "xml"]).contains("unknown format"));
+    assert!(
+        parse_err(&["export", "--format", "xml"]).contains("[possible values: md, json, sqlite]")
+    );
 }
 
 #[test]
@@ -2586,12 +2602,11 @@ fn cli_and_mcp_reject_invalid_task_changes_without_writing() {
     );
     let initial = d.task(2).unwrap();
 
-    let error = sb_err(
-        &home_path,
-        &repo,
-        &["task", "set", "2", "--blocked-by", "", "--status", "bad"],
+    let error = parse_err(&["task", "set", "2", "--blocked-by", "", "--status", "bad"]);
+    assert!(
+        error.contains("[possible values: todo, doing, blocked, done]"),
+        "{error}"
     );
-    assert!(error.contains("unknown status"), "{error}");
     assert_eq!(d.task(2).unwrap(), initial);
 
     let response = mcp::handle(
@@ -2773,20 +2788,8 @@ fn kb_stores_searches_and_organizes_sources_without_opening_originals() {
         .contains("already stored as source #1")
     );
     assert!(
-        sb_err(
-            &home,
-            &repo,
-            &[
-                "kb",
-                "add",
-                "Bad",
-                "--text-file",
-                extract.to_str().unwrap(),
-                "--para",
-                "inbox"
-            ]
-        )
-        .contains("para must be")
+        parse_err(&["kb", "add", "Bad", "--para", "inbox"])
+            .contains("[possible values: project, area, resource, archive]")
     );
 
     sb(&home, &repo, &["kb", "move", "1", "archive"]);

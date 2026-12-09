@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 #[derive(Parser)]
 #[command(
     name = "sb",
+    bin_name = "sb",
     version,
     about = "Private project context, decisions and tasks for coding agents"
 )]
@@ -63,7 +64,7 @@ pub enum Cmd {
         /// Repository folder (default: the current folder)
         path: Option<PathBuf>,
         /// Files to link: agents, claude, gemini
-        #[arg(long, value_delimiter = ',', default_value = "agents,claude,gemini")]
+        #[arg(long, value_delimiter = ',', default_value = "agents,claude,gemini", value_parser = values::files(), ignore_case = true, hide_possible_values = true)]
         files: Vec<String>,
         /// Do not write any file in the working tree (the pre-push hook in the Git folder is still installed)
         #[arg(long)]
@@ -165,6 +166,7 @@ pub enum Cmd {
     /// Explain the commands and workflows
     Guide {
         /// overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp (default: overview)
+        #[arg(value_parser = values::topic(), ignore_case = true, hide_possible_values = true)]
         topic: Option<String>,
     },
     /// Scan what a push would publish for secrets, personal data and dossier text (exit 2 on findings)
@@ -190,7 +192,7 @@ pub enum Cmd {
     /// Work through the open tasks unattended on an sb/run-* branch
     Run {
         /// claude, codex or gemini (asked when omitted)
-        #[arg(long)]
+        #[arg(long, value_parser = values::agent(), ignore_case = true, hide_possible_values = true)]
         agent: Option<String>,
         /// Any other agent: a command that reads the prompt on standard input
         #[arg(long, conflicts_with = "agent")]
@@ -277,7 +279,7 @@ pub enum Cmd {
         #[arg(long, conflicts_with = "repo")]
         all: bool,
         /// md, json or sqlite (a .sbkb pack with the sources, context, decisions, tasks and rules; needs --out)
-        #[arg(long, default_value = "md")]
+        #[arg(long, default_value = "md", value_parser = values::export_format(), ignore_case = true, hide_possible_values = true)]
         format: String,
         /// Write to a file instead of standard output (not inside a Git repository)
         #[arg(long, value_name = "FILE")]
@@ -300,7 +302,7 @@ pub enum KbCmd {
         #[arg(long, value_name = "FILE")]
         text_file: Option<PathBuf>,
         /// file, web, note, chat, connector or media (default: file with --original, else note)
-        #[arg(long)]
+        #[arg(long, value_parser = values::kind(), ignore_case = true, hide_possible_values = true)]
         kind: Option<String>,
         /// Where the text came from (URL, connector item or path); the same origin makes a new revision
         #[arg(long)]
@@ -309,7 +311,7 @@ pub enum KbCmd {
         #[arg(long, value_name = "FILE")]
         original: Option<PathBuf>,
         /// project, area, resource or archive (default: project with --task, else resource)
-        #[arg(long)]
+        #[arg(long, value_parser = values::para(), ignore_case = true, hide_possible_values = true)]
         para: Option<String>,
         /// Tags, comma separated
         #[arg(long, value_delimiter = ',')]
@@ -327,7 +329,7 @@ pub enum KbCmd {
     /// List the current sources
     List {
         /// Only this PARA group: project, area, resource or archive
-        #[arg(long)]
+        #[arg(long, value_parser = values::para(), ignore_case = true, hide_possible_values = true)]
         para: Option<String>,
         /// Only sources with this tag
         #[arg(long)]
@@ -354,8 +356,8 @@ pub enum KbCmd {
     Search {
         /// Words to search for
         query: String,
-        /// Only this PARA group
-        #[arg(long)]
+        /// Only this PARA group: project, area, resource or archive
+        #[arg(long, value_parser = values::para(), ignore_case = true, hide_possible_values = true)]
         para: Option<String>,
         /// Show at most this many sources
         #[arg(long, default_value_t = 20)]
@@ -366,6 +368,7 @@ pub enum KbCmd {
         /// Source number
         id: i64,
         /// project, area, resource or archive
+        #[arg(value_parser = values::para(), ignore_case = true, hide_possible_values = true)]
         para: String,
     },
     /// Add or remove tags on a source
@@ -395,7 +398,7 @@ pub enum KbCmd {
     /// Write one Markdown file per source (with front matter) into an empty folder outside Git
     Export {
         /// Only md is supported
-        #[arg(long, default_value = "md")]
+        #[arg(long, default_value = "md", value_parser = values::kb_format(), ignore_case = true, hide_possible_values = true)]
         format: String,
         /// The folder to write
         #[arg(long, value_name = "DIR")]
@@ -408,13 +411,13 @@ pub enum McpCmd {
     /// Add `sb mcp` to a client's configuration (asked when --client is omitted)
     Install {
         /// claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin or gemini
-        #[arg(long)]
+        #[arg(long, value_parser = values::client(), ignore_case = true, hide_possible_values = true)]
         client: Option<String>,
     },
     /// Point an existing first-party MCP registration at this executable
     Align {
         /// codex, claude-desktop, claude-code or gemini
-        #[arg(long)]
+        #[arg(long, value_parser = values::align_client(), ignore_case = true, hide_possible_values = true)]
         client: String,
         /// Check the existing registration without writing
         #[arg(long)]
@@ -423,13 +426,13 @@ pub enum McpCmd {
     /// Remove `sb mcp` from a client's configuration
     Uninstall {
         /// Client ID (see sb mcp clients)
-        #[arg(long)]
+        #[arg(long, value_parser = values::client(), ignore_case = true, hide_possible_values = true)]
         client: Option<String>,
     },
     /// Print the entry to add by hand, and the file it goes in
     Config {
         /// Client ID (see sb mcp clients)
-        #[arg(long)]
+        #[arg(long, value_parser = values::client(), ignore_case = true, hide_possible_values = true)]
         client: Option<String>,
     },
     /// List the supported clients and their configuration files
@@ -515,7 +518,7 @@ pub enum TaskCmd {
         /// Task number in the repository
         id: u32,
         /// todo, doing, blocked or done
-        #[arg(long)]
+        #[arg(long, value_parser = values::status(), ignore_case = true, hide_possible_values = true)]
         status: Option<String>,
         /// Replace the task title
         #[arg(long)]
@@ -661,6 +664,72 @@ fn launch_for(home: &Home, custom_home: bool) -> Result<mcp_install::Launch> {
         None
     };
     Ok(mcp_install::Launch { command, sb_home })
+}
+
+/// Accepted values for options kept as text, so clap lists them in errors and suggests the
+/// closest one. Each list comes from the module that interprets the value.
+mod values {
+    use clap::builder::{PossibleValue, PossibleValuesParser};
+
+    fn names(list: &[&'static str]) -> PossibleValuesParser {
+        PossibleValuesParser::new(list.iter().map(|name| PossibleValue::new(*name)))
+    }
+
+    pub fn status() -> PossibleValuesParser {
+        PossibleValuesParser::new([
+            PossibleValue::new("todo").alias("open"),
+            PossibleValue::new("doing").aliases(["in_progress", "in-progress"]),
+            PossibleValue::new("blocked"),
+            PossibleValue::new("done").alias("closed"),
+        ])
+    }
+
+    pub fn para() -> PossibleValuesParser {
+        names(crate::kb::PARAS)
+    }
+
+    pub fn kind() -> PossibleValuesParser {
+        names(crate::kb::KINDS)
+    }
+
+    pub fn files() -> PossibleValuesParser {
+        names(&["agents", "claude", "gemini"])
+    }
+
+    pub fn topic() -> PossibleValuesParser {
+        names(crate::guide::TOPICS)
+    }
+
+    pub fn agent() -> PossibleValuesParser {
+        names(crate::run::KNOWN_AGENTS)
+    }
+
+    pub fn export_format() -> PossibleValuesParser {
+        PossibleValuesParser::new([
+            PossibleValue::new("md").alias("markdown"),
+            PossibleValue::new("json"),
+            PossibleValue::new("sqlite"),
+        ])
+    }
+
+    pub fn kb_format() -> PossibleValuesParser {
+        PossibleValuesParser::new([PossibleValue::new("md").alias("markdown")])
+    }
+
+    pub fn client() -> PossibleValuesParser {
+        PossibleValuesParser::new(crate::mcp_install::CLIENTS.iter().map(|client| {
+            let value = PossibleValue::new(client.id);
+            if client.id == "copilot" {
+                value.alias("vscode")
+            } else {
+                value
+            }
+        }))
+    }
+
+    pub fn align_client() -> PossibleValuesParser {
+        names(crate::mcp_install::ALIGN_CLIENTS)
+    }
 }
 
 /// Runs a command and returns what to print.
@@ -1106,12 +1175,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 KbCmd::Rm { id } => kb::remove(&home, &d, id),
                 KbCmd::Stats => kb::stats(&home, &d),
                 KbCmd::Compact { dry_run } => Ok(kb::compact(&d, dry_run)?.text()),
-                KbCmd::Export { format, out } => {
-                    if !format.eq_ignore_ascii_case("md")
-                        && !format.eq_ignore_ascii_case("markdown")
-                    {
-                        bail!("unknown format '{format}' (use md)");
-                    }
+                KbCmd::Export { format: _, out } => {
                     let out = cwd.join(out);
                     portable::ensure_outside_repo(&home, &out)?;
                     kb::export_md(&d, &out)

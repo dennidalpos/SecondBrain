@@ -599,6 +599,9 @@ fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
 }
 
 /// Repoints one existing first-party registration, leaving args, env and other tools intact.
+/// Clients whose existing registration `align` can repoint.
+pub const ALIGN_CLIENTS: &[&str] = &["codex", "claude-desktop", "claude-code", "gemini"];
+
 pub fn align(client: &Client, dirs: &Dirs, command: &str, check: bool) -> Result<String> {
     let path = match client.id {
         "claude-code" => claude_user_config(dirs),

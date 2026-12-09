@@ -235,6 +235,22 @@ release_task, prepare_queue, prepare_task, add_decision, set_context, search, ad
 search_sources, update_source, get_guide, get_rules, set_repo_rules, list_skills, get_skill.
 ";
 
+/// Topics `text` knows, in the order they are listed.
+pub const TOPICS: &[&str] = &[
+    "overview",
+    "commands",
+    "onboarding",
+    "tasks",
+    "prepare",
+    "chat",
+    "sources",
+    "rules",
+    "skills",
+    "run",
+    "check",
+    "mcp",
+];
+
 /// The guide text for a topic, or the overview when none is given.
 pub fn text(topic: Option<&str>) -> Result<String, String> {
     let t = match topic.map(|t| t.trim().to_lowercase()).as_deref() {
