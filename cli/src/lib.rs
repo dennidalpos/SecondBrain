@@ -22,5 +22,6 @@ pub mod run;
 pub mod skills;
 pub mod start;
 pub mod store;
+pub mod style;
 pub mod sync;
 pub mod task;

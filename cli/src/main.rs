@@ -1,5 +1,6 @@
 use clap::Parser;
 use secondbrain::cli::{Cli, Exit, run};
+use secondbrain::style;
 
 /// Stack for the command thread. Building the full clap command tree (start menus,
 /// `sb commands`) needs more than the 1 MiB main-thread stack Windows gives a debug build.
@@ -31,7 +32,12 @@ fn real_main() -> i32 {
                 exit.code
             }
             None => {
-                eprintln!("sb: {e:#}");
+                let text = format!("sb: {e:#}");
+                if style::enabled(true) {
+                    eprintln!("{}", style::error(&text));
+                } else {
+                    eprintln!("{text}");
+                }
                 1
             }
         },
@@ -39,6 +45,13 @@ fn real_main() -> i32 {
 }
 
 fn print_out(out: &str) {
+    let painted;
+    let out = if !out.is_empty() && style::enabled(false) {
+        painted = style::paint(out);
+        painted.as_str()
+    } else {
+        out
+    };
     if !out.is_empty() {
         print!("{out}");
         if !out.ends_with('\n') {

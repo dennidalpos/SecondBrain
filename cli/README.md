@@ -88,6 +88,8 @@ Use `sb start --details` for paths, executable and directive versions, MCP regis
 
 Use `sb start help` to browse command areas and `sb start work task add` for task creation syntax and examples.
 
+In a terminal, sb colors headings, task states and examples. Output to a pipe, a file or an MCP client is plain text. Set `NO_COLOR` (any value) or `SB_COLOR=never` to turn colors off, or `SB_COLOR=always` to keep them when piping to a pager such as `less -R`.
+
 ## Rules and skills
 
 - **General rules** (`rules.md`) apply to every repository. `sb rules set --general` replaces them from standard input, and `sb rules sync` copies them into the managed block of every linked `AGENTS.md`.

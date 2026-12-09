@@ -47,6 +47,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The lookup of a local dossier by its name without the folder fingerprint; such a dossier is still found through its recorded checkout path.
 
 ### Added
+- In a terminal, sb colors headings, task states, examples and errors; output to pipes, files and MCP stays plain. `NO_COLOR` or `SB_COLOR=never` turns colors off, `SB_COLOR=always` keeps them in a pipe. No new dependency.
 - `sb run --sandbox` runs Claude Code, Codex or Gemini CLI inside its own OS sandbox (network off unless `--sandbox-allow-domain` allows a domain for Claude Code) and stops when the agent has none on this platform, such as Claude Code on native Windows. The acceptance command and sb's Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network Git transports. The run also stops when the environment (`GEMINI_SANDBOX=false`, `SANDBOX`) or the checkout's Claude settings (`sandbox.excludedCommands`) would switch the sandbox off.
 - `sb run --isolated-accept` runs each acceptance check in a temporary Git worktree holding exactly the candidate tree, and holds the task if the checkout changed while the check ran.
 - A `.sbkb` import that ends abruptly is finished on the next sb command: an `import-journal.json` written before the dossier files change, with a token stored in the same SQLite transaction, tells whether to keep the import or restore the previous files.
