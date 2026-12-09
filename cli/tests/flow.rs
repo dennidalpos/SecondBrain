@@ -75,6 +75,39 @@ fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
     )
 }
 
+#[test]
+fn sb_color_controls_clap_help_and_parse_errors() {
+    let run = |color: &str, arg: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .arg(arg)
+            .env("SB_COLOR", color)
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), text)
+    };
+    let (code, text) = run("always", "--no-such-flag");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains('\x1b'), "{text}");
+    let (code, text) = run("never", "--no-such-flag");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("--no-such-flag") && !text.contains('\x1b'),
+        "{text}"
+    );
+    let (code, text) = run("always", "--help");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains('\x1b'), "{text}");
+    let (_, text) = run("never", "--help");
+    assert!(text.contains("Usage") && !text.contains('\x1b'), "{text}");
+}
+
 fn confirm_task(home: &Path, repo: &Path, id: u32) {
     let store = Home {
         root: home.to_path_buf(),

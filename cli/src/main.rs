@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use secondbrain::cli::{Cli, Exit, run};
 use secondbrain::style;
 
@@ -18,8 +18,19 @@ fn main() {
     std::process::exit(code);
 }
 
+/// Parses the command line like `Cli::parse`, with clap's help and errors following
+/// `SB_COLOR` as sb's own output does.
+fn parse_cli() -> Cli {
+    let mut command = Cli::command();
+    if let Some(choice) = style::clap_color() {
+        command = command.color(choice);
+    }
+    let mut matches = command.get_matches_mut();
+    Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.format(&mut command).exit())
+}
+
 fn real_main() -> i32 {
-    let cli = Cli::parse();
+    let cli = parse_cli();
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     match run(cli, &cwd) {
         Ok(out) => {

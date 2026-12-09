@@ -2,7 +2,8 @@
 //! output step colors it, so MCP answers, files, pipes and tests never contain escape codes.
 //!
 //! Colors are on when the stream is a terminal, `NO_COLOR` is not set and `TERM` is not
-//! `dumb`. `SB_COLOR=always` or `SB_COLOR=never` overrides that.
+//! `dumb`. `SB_COLOR=always` or `SB_COLOR=never` overrides that, also for clap's help and
+//! parse errors.
 
 use std::io::IsTerminal;
 
@@ -46,6 +47,16 @@ pub fn enabled(stderr: bool) -> bool {
         && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
         && !std::env::var("TERM").is_ok_and(|term| term == "dumb")
         && enable_virtual_terminal(stderr)
+}
+
+/// The color choice for clap's own help and parse errors: `SB_COLOR` when it is `always` or
+/// `never`, otherwise `None`, so clap keeps its own detection (terminal, `NO_COLOR`).
+pub fn clap_color() -> Option<clap::ColorChoice> {
+    match std::env::var("SB_COLOR").ok().as_deref() {
+        Some("always") => Some(clap::ColorChoice::Always),
+        Some("never") => Some(clap::ColorChoice::Never),
+        _ => None,
+    }
 }
 
 /// Colors plain command output line by line.

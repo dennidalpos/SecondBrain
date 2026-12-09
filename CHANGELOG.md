@@ -16,6 +16,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The release workflow builds without write or signing permissions (only license files inside each crate are packaged); a separate job attests and uploads the archives. CI checkouts no longer keep the token.
 
 ### Fixed
+- `SB_COLOR=never` and `SB_COLOR=always` also apply to `--help` and argument errors, which followed only `NO_COLOR` before.
 - sb no longer panics when a reader closes the pipe early, as in `sb commands | head`.
 - `sb start <area>` menus and `sb commands` no longer overflow the stack in a debug build on Windows: sb runs its commands on a thread with a 16 MiB stack.
 - `sb import --pack` numbers chunks and counts their tokens itself instead of copying the pack's values, so a damaged pack cannot break `sb kb show --budget` or search results.

@@ -88,7 +88,7 @@ Use `sb start --details` for paths, executable and directive versions, MCP regis
 
 Use `sb start help` to browse command areas and `sb start work task add` for task creation syntax and examples.
 
-In a terminal, sb colors headings, task states and examples. Output to a pipe, a file or an MCP client is plain text. Set `NO_COLOR` (any value) or `SB_COLOR=never` to turn colors off, or `SB_COLOR=always` to keep them when piping to a pager such as `less -R`.
+In a terminal, sb colors headings, task states and examples. Output to a pipe, a file or an MCP client is plain text. Set `NO_COLOR` (any value) or `SB_COLOR=never` to turn colors off, or `SB_COLOR=always` to keep them when piping to a pager such as `less -R`. `SB_COLOR` applies to `--help` and argument errors too.
 
 `sb completions <SHELL>` prints a completion script for bash, zsh, fish, powershell or elvish. For PowerShell, add `sb completions powershell | Out-String | Invoke-Expression` to your profile; for bash, `source <(sb completions bash)` in `~/.bashrc`.
 
