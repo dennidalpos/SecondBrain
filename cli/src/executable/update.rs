@@ -31,7 +31,14 @@ fn installation(running: &Path) -> Option<PathBuf> {
     (first == running.canonicalize().ok()?).then_some(first)
 }
 
-fn candidates(root: &Path, installed: &Build, rejected: &[String]) -> Vec<(Build, Vec<u8>)> {
+/// Newer builds in the checkout's target folders, newest first; with `source`, only builds of
+/// that source identity.
+fn candidates(
+    root: &Path,
+    installed: &Build,
+    rejected: &[String],
+    source: Option<&str>,
+) -> Vec<(Build, Vec<u8>)> {
     // A Git remote URL or a build marker alone does not grant trust.
     // Keep symlinks and junctions outside the designated build paths out of the update.
     let mut builds: Vec<_> = ["release", "debug"]
@@ -47,12 +54,62 @@ fn candidates(root: &Path, installed: &Build, rejected: &[String]) -> Vec<(Build
             let bytes = executable_bytes(&path)?;
             let build = Build::in_bytes(&bytes)?;
             // A build that already failed to start was rolled back; do not try it again.
-            (build.newer_than(installed) && !rejected.contains(&build.id()))
-                .then_some((build, bytes))
+            (build.newer_than(installed)
+                && !rejected.contains(&build.id())
+                && source.is_none_or(|source| build.source == source))
+            .then_some((build, bytes))
         })
         .collect();
     builds.sort_by(|(left, _), (right, _)| right.compare(left));
     builds
+}
+
+/// Why the trusted checkout may not supply a build now: the files a build is made from (`cli/`
+/// and the bundled skills) have uncommitted changes, or Git cannot confirm that they have none.
+/// A build from such a tree carries code nobody has committed or reviewed yet.
+fn uncommitted(root: &Path) -> Option<String> {
+    let output = crate::git::command()
+        .arg("-C")
+        .arg(root)
+        .args([
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            "cli",
+            ".claude/skills",
+            ":(exclude)cli/target",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let changes = output
+                .stdout
+                .split(|&b| b == b'\n')
+                .filter(|l| !l.is_empty())
+                .count();
+            (changes > 0).then(|| {
+                format!(
+                    "{} has {changes} uncommitted change(s) under cli/ or .claude/skills/",
+                    root.display()
+                )
+            })
+        }
+        _ => Some(format!(
+            "Git cannot confirm that {} has no uncommitted changes",
+            root.display()
+        )),
+    }
+}
+
+/// What the dashboard command shows after the update step.
+pub(crate) enum Started {
+    /// The complete screen: an updated build's dashboard, or a message about the trust setting.
+    Shown(String),
+    /// Show this build's dashboard, after `note` (possibly empty).
+    Dashboard { note: String },
 }
 
 struct Staged {
@@ -142,9 +199,10 @@ fn prepare(
     root: &Path,
     installed: &Build,
     rejected: &[String],
+    source: &str,
 ) -> Result<Option<(Staged, Build, PathBuf)>> {
     let mut failure = None;
-    for (build, bytes) in candidates(root, installed, rejected) {
+    for (build, bytes) in candidates(root, installed, rejected, Some(source)) {
         let token = unique_token();
         let suffix = env::consts::EXE_SUFFIX;
         let staged = stage(
@@ -245,16 +303,19 @@ pub(crate) fn start(
     details: bool,
     requested: Option<&Path>,
     forget: bool,
-) -> Result<Option<String>> {
+) -> Result<Started> {
+    let dashboard = || Started::Dashboard {
+        note: String::new(),
+    };
     let Some(exe) = installation(running) else {
         ensure!(
             requested.is_none() && !forget,
             "configure updates using the first native sb on PATH"
         );
-        return Ok(None);
+        return Ok(dashboard());
     };
     if requested.is_none() && !forget && consent::get(&exe)?.is_none() {
-        return Ok(None);
+        return Ok(dashboard());
     }
     let lock = OpenOptions::new()
         .write(true)
@@ -265,7 +326,7 @@ pub(crate) fn start(
     lock.lock().context("locking the installation")?;
     if forget {
         consent::forget(&exe)?;
-        return Ok(Some(format!(
+        return Ok(Started::Shown(format!(
             "Disabled automatic updates for {}.\n",
             running.display()
         )));
@@ -285,17 +346,73 @@ pub(crate) fn start(
     } else if let Some(root) = consent::get(&exe)? {
         root
     } else {
-        return Ok(None);
+        return Ok(dashboard());
     };
     let embedded = Build::in_bytes(MARKER.as_bytes()).expect("valid embedded build marker");
     let installed =
         file_build(&exe).context("the installed executable has no valid build marker")?;
     let mut rejected = consent::rejected(&exe)?;
+    let trusted = || {
+        requested.map(|_| {
+            format!(
+                "Trusted local builds from {} for {}. Run sb start to check for updates.\n",
+                root.display(),
+                running.display()
+            )
+        })
+    };
+    // Install only builds of committed source: a newer build waits while the checkout has
+    // uncommitted changes, and a build of other source (made before the changes were discarded,
+    // or before the last checkout) is never installed.
+    let newer = candidates(&root, &installed, &rejected, None);
+    let mut source = String::new();
+    let reason = if newer.is_empty() {
+        None
+    } else if let Some(reason) = uncommitted(&root) {
+        Some(reason)
+    } else {
+        match crate::source_id::source_id(&root.join("cli")) {
+            Ok(id) if newer.iter().any(|(build, _)| build.source == id) => {
+                source = id;
+                None
+            }
+            Ok(id) => Some(format!(
+                "no newer build in {} was made from its committed source (source {id})",
+                root.display()
+            )),
+            Err(error) => Some(format!(
+                "the source files of {} cannot be read ({error})",
+                root.display()
+            )),
+        }
+    };
+    drop(newer);
+    if let Some(reason) = reason {
+        let note = format!(
+            "Update skipped: {reason}. Commit or discard uncommitted changes, rebuild, and run sb start again.\n\n"
+        );
+        if installed != embedded {
+            // The installed build shows the same note above its own dashboard.
+            return Ok(Started::Shown(launch(
+                &exe,
+                cwd,
+                home,
+                details,
+                &lock,
+                String::new(),
+                None,
+            )??));
+        }
+        return Ok(match trusted() {
+            Some(trusted) => Started::Shown(format!("{trusted}{note}")),
+            None => Started::Dashboard { note },
+        });
+    }
     // Notes about builds that failed to start in this run, shown once another one starts.
     let mut skipped = String::new();
     let mut failure: Option<anyhow::Error> = None;
     loop {
-        let prepared = match prepare(&exe, &root, &installed, &rejected) {
+        let prepared = match prepare(&exe, &root, &installed, &rejected, &source) {
             Ok(prepared) => prepared,
             Err(error) => return Err(failure.unwrap_or(error)),
         };
@@ -304,15 +421,17 @@ pub(crate) fn start(
                 return Err(failure);
             }
             if installed == embedded {
-                return Ok(requested.map(|_| {
-                    format!(
-                        "Trusted local builds from {} for {}. Run sb start to check for updates.\n",
-                        root.display(),
-                        running.display()
-                    )
-                }));
+                return Ok(trusted().map_or_else(dashboard, Started::Shown));
             }
-            return launch(&exe, cwd, home, details, &lock, String::new(), None)?.map(Some);
+            return Ok(Started::Shown(launch(
+                &exe,
+                cwd,
+                home,
+                details,
+                &lock,
+                String::new(),
+                None,
+            )??));
         };
         replace(&exe, &staged.path, &backup)?;
         let message = format!(
@@ -330,7 +449,7 @@ pub(crate) fn start(
             message,
             Some((&build, &backup)),
         )? {
-            Ok(out) => return Ok(Some(out)),
+            Ok(out) => return Ok(Started::Shown(out)),
             Err(error) => {
                 // The previous build is back in place. Remember this one so neither this nor
                 // a later start launches it again, and try the next eligible build.

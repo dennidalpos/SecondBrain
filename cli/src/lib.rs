@@ -20,6 +20,7 @@ pub mod portable;
 mod prepare;
 pub mod run;
 pub mod skills;
+pub mod source_id;
 pub mod start;
 pub mod store;
 pub mod style;

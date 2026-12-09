@@ -259,6 +259,15 @@ mod tests {
     use super::compare_versions;
 
     #[test]
+    fn the_build_marker_names_the_source_the_updater_computes() {
+        // build.rs and the updater share source_id, so a fresh build matches its own tree.
+        let build = super::Build::in_bytes(super::MARKER.as_bytes()).unwrap();
+        let tree =
+            crate::source_id::source_id(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(build.source, tree);
+    }
+
+    #[test]
     fn first_stable_release_supersedes_the_original_prerelease() {
         assert!(compare_versions("1.0.0", "5.0.0-alpha.1").is_gt());
         assert!(compare_versions("5.0.0-alpha.1", "1.0.0").is_lt());

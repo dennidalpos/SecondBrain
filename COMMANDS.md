@@ -10,7 +10,7 @@ Each row shows a command or parameter, a short description and an example. Inden
 |---|---|---|
 | `sb start` | Apply an available trusted local update, refresh managed files and show status, or browse command menus | `sb start` |
 | ↳ `--details` | Show full local diagnostics and executable information | `sb start --details` |
-| ↳ `--update-from <CHECKOUT>` | Trust this local source checkout for automatic updates of this PATH installation | `sb start --update-from example` |
+| ↳ `--update-from <CHECKOUT>` | Trust this local source checkout for automatic updates of this PATH installation; builds wait while its source has uncommitted changes | `sb start --update-from example` |
 | ↳ `--forget-update-source` | Revoke this user's automatic update consent for the PATH installation | `sb start --forget-update-source` |
 | ↳ `<AREA>` | Command area to browse | `sb start work` |
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |

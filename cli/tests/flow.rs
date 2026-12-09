@@ -1689,6 +1689,33 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     let target = root.join("cli/target/debug");
     fs::create_dir_all(&target).unwrap();
     fs::write(root.join("cli/Cargo.toml"), "").unwrap();
+    // The updater installs only builds of committed source, so the checkout is a clean Git tree.
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    fs::write(root.join(".gitignore"), "cli/target/\n").unwrap();
+    // The files a build's source identity covers; fixture builds carry the identity of this tree.
+    fs::create_dir_all(root.join("cli/src")).unwrap();
+    fs::create_dir_all(root.join(".claude/skills/demo")).unwrap();
+    for (file, text) in [
+        ("cli/build.rs", "fn main() {}\n"),
+        ("cli/Cargo.lock", ""),
+        ("cli/src/main.rs", "fn main() {}\n"),
+        (".claude/skills/demo/SKILL.md", "demo\n"),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "checkout"]);
+    let id = secondbrain::source_id::source_id(&root.join("cli")).unwrap();
     let home = root.join("test home");
     let profile = root.join("test profile");
     fs::create_dir(&profile).unwrap();
@@ -1759,7 +1786,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     };
     compile(
         &candidate,
-        &fixture("99999999999999999999", "feedfeedfeedfeed", "fail-start"),
+        &fixture("99999999999999999999", &id, "fail-start"),
     );
     let good = fs::read(&candidate).unwrap();
     fs::write(
@@ -1817,6 +1844,48 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         "{screen}"
     );
     reinstall();
+
+    // Uncommitted source next to a newer build holds the update back, untracked files included;
+    // files outside cli/ and the bundled skills do not.
+    fs::create_dir_all(root.join("cli/src")).unwrap();
+    let draft = root.join("cli/src/draft.rs");
+    fs::write(&draft, "").unwrap();
+    for args in [&[][..], &["--update-from", "."][..]] {
+        let screen = start(args);
+        assert!(
+            screen.contains("Update skipped:") && screen.contains("1 uncommitted change(s)"),
+            "{screen}"
+        );
+        assert!(!screen.contains("Updated SecondBrain"), "{screen}");
+        assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
+    }
+    fs::remove_file(&draft).unwrap();
+    fs::write(root.join("notes.txt"), "").unwrap();
+    let screen = start(&[]);
+    assert!(screen.contains("Updated SecondBrain"), "{screen}");
+    reinstall();
+
+    // A clean tree is not enough: a build of other source (made before changes were discarded)
+    // is not installed either.
+    let kept = fs::read(&candidate).unwrap();
+    fs::remove_file(&candidate).unwrap();
+    compile(
+        &candidate,
+        &fixture("99999999999999999999", "beefbeefbeefbeef", "fail-start"),
+    );
+    let screen = start(&[]);
+    assert!(
+        screen.contains("Update skipped: no newer build") && screen.contains(&id),
+        "{screen}"
+    );
+    assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
+    fs::remove_file(&candidate).unwrap();
+    fs::write(&candidate, kept).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     #[cfg(windows)]
     {
@@ -1886,17 +1955,17 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     reinstall();
     compile(
         &release_exe,
-        &fixture("100000000000000000000", "beefbeefbeefbeef", "fail-release"),
+        &fixture("100000000000000000000", &id, "fail-release"),
     );
     let fail_release = root.join("fail-release");
     fs::write(&fail_release, "").unwrap();
     let screen = start(&[]);
     assert!(
-        screen.contains("Skipped SecondBrain 77.0.0 (source beefbeefbeefbeef)"),
+        screen.contains(&format!("Skipped SecondBrain 77.0.0 (source {id})")),
         "{screen}"
     );
     assert!(
-        screen.contains("Updated SecondBrain") && screen.contains("(source feedfeedfeedfeed)"),
+        screen.contains("Updated SecondBrain") && screen.contains(&format!("(source {id})")),
         "{screen}"
     );
     assert!(screen.contains("dashboard from"), "{screen}");

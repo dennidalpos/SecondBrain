@@ -42,7 +42,7 @@ pub enum Cmd {
         /// Show full local diagnostics and executable information
         #[arg(long, conflicts_with = "area")]
         details: bool,
-        /// Trust this local source checkout for automatic updates of this PATH installation
+        /// Trust this local source checkout for automatic updates of this PATH installation; builds wait while its source has uncommitted changes
         #[arg(long, value_name = "CHECKOUT", conflicts_with = "area")]
         update_from: Option<PathBuf>,
         /// Revoke this user's automatic update consent for the PATH installation
@@ -792,9 +792,13 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 source.as_deref(),
                 forget,
             );
+            use crate::executable::update::Started;
             return match update {
-                Ok(Some(out)) => Ok(out),
-                Ok(None) => Ok(start::text(&home, cwd, &launch, details)),
+                Ok(Started::Shown(out)) => Ok(out),
+                Ok(Started::Dashboard { note }) => Ok(format!(
+                    "{note}{}",
+                    start::text(&home, cwd, &launch, details)
+                )),
                 Err(error) if source.is_none() && !forget => Ok(format!(
                     "SecondBrain update failed: {error:#}\n\n{}",
                     start::text(&home, cwd, &launch, details)
