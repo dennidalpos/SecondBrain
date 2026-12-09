@@ -194,6 +194,9 @@ pub enum Cmd {
         /// Used by the pre-push hook: reads the pushed refs on standard input
         #[arg(long, hide = true)]
         hook: bool,
+        /// Used by the pre-push hook: the remote (or URL) being pushed to
+        #[arg(long, hide = true, requires = "hook")]
+        remote: Option<String>,
     },
     /// Work through open tasks unattended on an sb/run-* branch, with automatic review and correction rounds
     Run {
@@ -625,7 +628,14 @@ impl std::fmt::Display for Exit {
 
 impl std::error::Error for Exit {}
 
-fn check(home: &Home, folder: &Path, history: bool, json: bool, hook: bool) -> Result<String> {
+/// `hook` is set when the pre-push hook runs the check, with the remote it pushes to.
+fn check(
+    home: &Home,
+    folder: &Path,
+    history: bool,
+    json: bool,
+    hook: Option<Option<String>>,
+) -> Result<String> {
     let (root, identity) = ops::checkout(folder)?;
     let root = PathBuf::from(root);
     let dossier = if home.is_initialized() {
@@ -633,10 +643,13 @@ fn check(home: &Home, folder: &Path, history: bool, json: bool, hook: bool) -> R
     } else {
         None
     };
-    let range = if hook {
+    let range = if let Some(remote) = &hook {
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
-        check::Range::Revs(check::hook_revs(&input))
+        check::Range::Push {
+            revs: check::hook_revs(&input),
+            remote: remote.clone(),
+        }
     } else if history {
         check::Range::History
     } else {
@@ -651,7 +664,7 @@ fn check(home: &Home, folder: &Path, history: bool, json: bool, hook: bool) -> R
     if report.findings.is_empty() {
         Ok(text)
     } else {
-        let text = if hook {
+        let text = if hook.is_some() {
             format!("{text}Push blocked by `sb check`.\n")
         } else {
             text
@@ -1231,6 +1244,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             install_hook,
             uninstall_hook,
             hook,
+            remote,
         } => {
             let folder = path.unwrap_or_else(|| cwd.to_path_buf());
             if install_hook || uninstall_hook {
@@ -1242,7 +1256,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     check::uninstall_hook(&root)
                 };
             }
-            check(&home, &folder, history, json, hook)
+            check(&home, &folder, history, json, hook.then_some(remote))
         }
         Cmd::Run {
             agent,

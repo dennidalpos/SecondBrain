@@ -260,22 +260,116 @@ fn checks_commit_messages_merge_results_and_new_ref_destination() {
     let head = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["update-ref", "refs/remotes/unrelated/main", &head]);
     assert_eq!(sb(&home, &repo, &["check"]).0, 0);
-    let mut hook = Command::new(env!("CARGO_BIN_EXE_sb"))
-        .current_dir(&repo)
-        .args(["--home", home.to_str().unwrap(), "check", "--hook"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(
-        hook.stdin.take().unwrap(),
-        "refs/heads/main {head} refs/heads/new {}",
-        "0".repeat(40)
+    let hook = |remote: Option<&str>, line: String| {
+        let mut args = vec!["--home", home.to_str().unwrap(), "check", "--hook"];
+        if let Some(remote) = remote {
+            args.extend(["--remote", remote]);
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&repo)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), text)
+    };
+    let zero = "0".repeat(40);
+    let new_branch = |tip: &str| format!("refs/heads/main {tip} refs/heads/new {zero}");
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/o/public.git",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "private",
+            "https://example.invalid/o/private.git",
+        ],
+    );
+    git(&repo, &["update-ref", "refs/remotes/private/main", &head]);
+
+    // Only the destination's refs count as already pushed: history that only the private
+    // remote (or a stray ref) holds is still scanned on a push to origin.
+    let (code, text) = hook(Some("origin"), new_branch(&head));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains(name), "{text}");
+    // Without a remote (a hook from an older build) or with a URL, the whole local side.
+    let (code, text) = hook(None, new_branch(&head));
+    assert_eq!(code, Some(2), "{text}");
+    let (code, text) = hook(
+        Some("https://example.invalid/o/public.git"),
+        new_branch(&head),
+    );
+    assert_eq!(code, Some(2), "{text}");
+    // A destination that already holds the history: a new branch there scans nothing.
+    let (code, text) = hook(Some("private"), new_branch(&head));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("0 commit(s)"), "{text}");
+
+    // Once origin holds the history, a new commit on top is the only one scanned.
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    let address = ["anna.verdi", "studio-esempio.it"].join("@");
+    git(
+        &repo,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            &format!("Ask {address}"),
+        ],
+    );
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+    let (code, text) = hook(Some("origin"), new_branch(&tip));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("1 commit(s)"), "{text}");
+    assert!(!text.contains(name), "{text}");
+    // A remote tip unknown here falls back to the same local side.
+    let missing = "1".repeat(40);
+    let (code, text) = hook(
+        Some("origin"),
+        format!("refs/heads/main {tip} refs/heads/main {missing}"),
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("1 commit(s)"), "{text}");
+
+    // A hook written by an older build is updated in place to pass the remote.
+    let path = repo.join(".git/hooks/pre-push");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "#!/bin/sh\n# Installed by `sb check --install-hook`.\n# Blocks the push when `sb check` reports findings.\nexec sb check --hook\n",
     )
     .unwrap();
-    let output = hook.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{:?}", output);
+    let (code, out) = sb(&home, &repo, &["check", "--install-hook"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Updated"), "{out}");
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(
+        updated.ends_with("exec sb check --hook --remote \"$1\"\n"),
+        "{updated}"
+    );
+    assert!(
+        sb(&home, &repo, &["check", "--install-hook"])
+            .1
+            .contains("already installed")
+    );
 }
 
 #[test]

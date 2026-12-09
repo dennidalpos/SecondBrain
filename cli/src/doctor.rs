@@ -539,10 +539,15 @@ fn pre_push(identity: &str, root: &Path, cx: &mut Ctx) {
     let state = crate::check::hook_state(root);
     match state {
         HookState::Installed => {}
-        HookState::Missing | HookState::Foreign => {
+        HookState::Missing | HookState::Foreign | HookState::Outdated => {
             let text = if state == HookState::Missing {
                 format!(
                     "{} has no pre-push hook running `sb check`; install it",
+                    root.display()
+                )
+            } else if state == HookState::Outdated {
+                format!(
+                    "the pre-push hook of {} does not pass the destination remote to `sb check`, so new branches are scanned through their whole history; update it",
                     root.display()
                 )
             } else {

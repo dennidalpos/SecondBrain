@@ -564,22 +564,100 @@ fn scan_working(root: &Path, scope: &Scope, out: &mut Vec<Finding>) -> Result<us
     Ok(scanned)
 }
 
-/// Scan commit messages and Git blobs, including changes introduced by merges.
+/// One `git cat-file --batch` process that answers blob requests in turn, so a scan does not
+/// start a Git process per blob.
+struct BlobReader {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl BlobReader {
+    fn start(root: &Path) -> Result<Self> {
+        use std::process::Stdio;
+        let mut child = crate::git::command()
+            .arg("--no-replace-objects")
+            .arg("-C")
+            .arg(root)
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("running git cat-file --batch")?;
+        let input = child.stdin.take().context("git cat-file has no input")?;
+        let output = child.stdout.take().context("git cat-file has no output")?;
+        Ok(Self {
+            child,
+            input,
+            output: std::io::BufReader::new(output),
+        })
+    }
+
+    fn blob(&mut self, object: &str) -> Result<Vec<u8>> {
+        use std::io::{BufRead, Write};
+        writeln!(self.input, "{object}").context("writing to git cat-file")?;
+        self.input.flush().context("writing to git cat-file")?;
+        let mut header = String::new();
+        self.output
+            .read_line(&mut header)
+            .context("reading from git cat-file")?;
+        let mut parts = header.split_ascii_whitespace();
+        let (Some(_), Some(kind), Some(size)) = (parts.next(), parts.next(), parts.next()) else {
+            bail!(
+                "git cat-file could not read object {object}: {}",
+                header.trim()
+            );
+        };
+        if kind != "blob" {
+            bail!("git object {object} is a {kind}, not a blob");
+        }
+        let size: usize = size.parse().context("git cat-file object size")?;
+        // The content, then one line feed.
+        let mut content = vec![0; size + 1];
+        self.output
+            .read_exact(&mut content)
+            .context("reading from git cat-file")?;
+        content.pop();
+        Ok(content)
+    }
+}
+
+impl Drop for BlobReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Scan commit messages and Git blobs, including changes introduced by merges. One `git log`
+/// lists the commits with their messages and one `git cat-file --batch` reads the blobs; only
+/// the list of changed files is asked per commit.
 pub(crate) fn scan_git_commits(
     root: &Path,
     revs: &[&str],
     scope: &Scope,
     out: &mut Vec<Finding>,
 ) -> Result<usize> {
-    let mut args = vec!["rev-list"];
+    let mut args = vec![
+        "-c",
+        "log.showSignature=false",
+        "log",
+        "-z",
+        "--format=%H%n%B",
+    ];
     args.extend_from_slice(revs);
-    let commits = git(root, &args)?;
+    args.push("--");
+    let log = git_bytes(root, &args)?;
     let mut count = 0;
     let mut seen = HashSet::new();
-    for commit in commits.lines() {
+    let mut blobs: Option<BlobReader> = None;
+    for record in log.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        let (commit, message) = record.split_once('\n').unwrap_or((&record, ""));
+        let commit = commit.trim();
         count += 1;
-        let message = git_bytes(root, &["show", "-s", "--format=%B", commit])?;
-        for (line, content) in String::from_utf8_lossy(&message).lines().enumerate() {
+        for (line, content) in message.lines().enumerate() {
             out.extend(scan_line(
                 "<commit message>",
                 line + 1,
@@ -614,7 +692,11 @@ pub(crate) fn scan_git_commits(
                 continue;
             }
             let name = String::from_utf8_lossy(name);
-            let blob = git_bytes(root, &["cat-file", "blob", object])?;
+            let reader = match &mut blobs {
+                Some(reader) => reader,
+                None => blobs.insert(BlobReader::start(root)?),
+            };
+            let blob = reader.blob(object)?;
             if blob.iter().take(8192).any(|byte| *byte == 0) {
                 continue;
             }
@@ -647,8 +729,11 @@ pub enum Range {
     Unpushed,
     /// Every commit of every ref.
     History,
-    /// Explicit git log arguments (from a pre-push hook).
-    Revs(Vec<String>),
+    /// The refs a pre-push hook received and the remote (name or URL) it pushes to.
+    Push {
+        revs: Vec<String>,
+        remote: Option<String>,
+    },
 }
 
 pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Report> {
@@ -674,24 +759,31 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
             }
         }
         Range::History => vec!["--all".into()],
-        Range::Revs(r) => r.clone(),
+        Range::Push { revs, .. } => revs.clone(),
     };
     let commits = if revs.is_empty() {
         0
-    } else if matches!(range, Range::Revs(_)) {
+    } else if let Range::Push { remote, .. } = range {
+        // Remote-tracking refs of the remote being pushed to hold commits it already has.
+        // Other remotes are not trusted: a commit only on a private remote is still scanned.
+        let known = remote
+            .as_deref()
+            .and_then(|remote| destination_refs(root, remote));
         let mut count = 0;
         for rev in &revs {
-            // A remote tip might not exist locally. Scan the complete local side in that case.
-            let revision = if let Some((base, head)) = rev.split_once("..") {
-                if git(root, &["cat-file", "-e", base]).is_ok() {
-                    rev.as_str()
-                } else {
-                    head
-                }
-            } else {
-                rev.as_str()
+            // A new branch, or a remote tip that does not exist locally: scan the local side
+            // back to what the destination already holds, or all of it when that is unknown.
+            let local_side = match rev.split_once("..") {
+                Some((base, head)) if git(root, &["cat-file", "-e", base]).is_err() => Some(head),
+                Some(_) => None,
+                None => Some(rev.as_str()),
             };
-            count += scan_git_commits(root, &[revision], &scope, &mut raw)?;
+            let args = match (local_side, &known) {
+                (Some(head), Some(known)) => vec![head, "--not", known.as_str()],
+                (Some(head), None) => vec![head],
+                (None, _) => vec![rev.as_str()],
+            };
+            count += scan_git_commits(root, &args, &scope, &mut raw)?;
         }
         count
     } else {
@@ -758,6 +850,19 @@ fn is_zero_oid(oid: &str) -> bool {
     oid == ZERO_SHA || oid.len() == 64 && oid.bytes().all(|b| b == b'0')
 }
 
+/// The `--remotes=<name>/*` argument for a configured remote, or `None` for a URL, an unknown
+/// name or one with glob characters.
+fn destination_refs(root: &Path, remote: &str) -> Option<String> {
+    if remote.is_empty() || remote.contains(['*', '?', '[', '\\']) {
+        return None;
+    }
+    let configured = git(root, &["remote"]).ok()?;
+    configured
+        .lines()
+        .any(|name| name == remote)
+        .then(|| format!("--remotes={remote}/*"))
+}
+
 /// Revision arguments for the refs a pre-push hook receives on standard input.
 pub fn hook_revs(stdin: &str) -> Vec<String> {
     let mut revs = Vec::new();
@@ -790,6 +895,9 @@ fn hook_path(root: &Path) -> Result<PathBuf> {
 pub(crate) enum HookState {
     /// The hook, or a managed block in an existing hook, runs `sb check --hook`.
     Installed,
+    /// Installed by an older build that does not pass the destination remote, so new branches
+    /// are scanned through their whole history: `install_hook` updates it.
+    Outdated,
     /// No pre-push hook yet: `install_hook` writes one.
     Missing,
     /// A hook not written by sb: `install_hook` adds a managed block and keeps a backup.
@@ -808,7 +916,13 @@ pub(crate) fn hook_state(root: &Path) -> HookState {
         return HookState::Unknown;
     };
     match fs::read_to_string(&path) {
-        Ok(text) if text.contains(HOOK_MARKER) => HookState::Installed,
+        Ok(text) if text.contains(HOOK_MARKER) => {
+            if upgraded_hook(&text).is_some() && !hook_in_work_tree(root, &path) {
+                HookState::Outdated
+            } else {
+                HookState::Installed
+            }
+        }
         Ok(_) if hook_in_work_tree(root, &path) => HookState::InWorkTree,
         Ok(text) if !shell_script(&text) => HookState::OtherInterpreter,
         Ok(_) => HookState::Foreign,
@@ -826,6 +940,9 @@ pub(crate) fn hook_state(root: &Path) -> HookState {
 pub(crate) fn hook_status(root: &Path) -> &'static str {
     match hook_state(root) {
         HookState::Installed => "SecondBrain hook installed",
+        HookState::Outdated => {
+            "SecondBrain hook from an older build; `sb start` or `sb doctor --fix` updates it"
+        }
         HookState::Missing => "hook not installed; `sb start` or `sb doctor --fix` installs it",
         HookState::Foreign => {
             "custom hook without `sb check`; `sb start` or `sb doctor --fix` adds it"
@@ -893,6 +1010,39 @@ fn hook_in_work_tree(root: &Path, hook: &Path) -> bool {
 
 const BLOCK_BEGIN: &str = "# >>> sb pre-push >>>";
 const BLOCK_END: &str = "# <<< sb pre-push <<<";
+/// The hook lines that run the check. `$1` is the remote (or URL) Git pushes to.
+const HOOK_EXEC: &str = "exec sb check --hook --remote \"$1\"";
+const HOOK_PIPE: &str = "printf '%s\\n' \"$sb_refs\" | sb check --hook --remote \"$1\" || exit $?";
+/// The same lines as builds before `--remote` wrote them.
+const OLD_HOOK_EXEC: &str = "exec sb check --hook";
+const OLD_HOOK_PIPE: &str = "printf '%s\\n' \"$sb_refs\" | sb check --hook || exit $?";
+
+/// Replaces the check lines an older build wrote with the current ones. `None` when no such
+/// line is there.
+fn upgraded_hook(text: &str) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len() + 32);
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let end = &line[body.len()..];
+        let new = match body.trim() {
+            OLD_HOOK_EXEC => Some(HOOK_EXEC),
+            OLD_HOOK_PIPE => Some(HOOK_PIPE),
+            _ => None,
+        };
+        match new {
+            Some(new) => {
+                let indent = &body[..body.len() - body.trim_start().len()];
+                out.push_str(indent);
+                out.push_str(new);
+                out.push_str(end);
+                changed = true;
+            }
+            None => out.push_str(line),
+        }
+    }
+    changed.then_some(out)
+}
 
 /// The managed block added to a pre-push hook written by someone else. It reads the pushed
 /// refs, runs `sb check` on them, and hands the same refs on to the rest of the hook.
@@ -902,7 +1052,7 @@ fn hook_block(eol: &str) -> String {
         HOOK_MARKER,
         "# Blocks the push when `sb check` reports findings, then hands the refs on to the rest of this hook.",
         "sb_refs=$(cat)",
-        "printf '%s\\n' \"$sb_refs\" | sb check --hook || exit $?",
+        HOOK_PIPE,
         "exec 0<<SB_REFS",
         "$sb_refs",
         "SB_REFS",
@@ -933,10 +1083,20 @@ fn make_executable(_: &Path) -> Result<()> {
 pub fn install_hook(root: &Path) -> Result<String> {
     let path = hook_path(root)?;
     match fs::read_to_string(&path) {
-        Ok(existing) if existing.contains(HOOK_MARKER) => Ok(format!(
-            "The pre-push hook is already installed: {}\n",
-            path.display()
-        )),
+        Ok(existing) if existing.contains(HOOK_MARKER) => match upgraded_hook(&existing) {
+            Some(updated) if !hook_in_work_tree(root, &path) => {
+                write_atomic(&path, &updated)?;
+                make_executable(&path)?;
+                Ok(format!(
+                    "Updated the pre-push hook to pass the destination remote to `sb check`: {}\n",
+                    path.display()
+                ))
+            }
+            _ => Ok(format!(
+                "The pre-push hook is already installed: {}\n",
+                path.display()
+            )),
+        },
         Ok(_) | Err(_) if hook_in_work_tree(root, &path) => bail!(
             "{} is inside the repository (core.hooksPath), so sb does not write it; add `sb check --hook` to it yourself",
             path.display()
@@ -977,7 +1137,7 @@ pub fn install_hook(root: &Path) -> Result<String> {
             write_atomic(
                 &path,
                 &format!(
-                    "#!/bin/sh\n{HOOK_MARKER}\n# Blocks the push when `sb check` reports findings.\nexec sb check --hook\n"
+                    "#!/bin/sh\n{HOOK_MARKER}\n# Blocks the push when `sb check` reports findings.\n{HOOK_EXEC}\n"
                 ),
             )?;
             make_executable(&path)?;
@@ -1282,6 +1442,22 @@ mod tests {
         assert_eq!(
             on("Dockerfile", &j(&["COPY . /ho", "me/mario/app"])),
             ["home-path"]
+        );
+    }
+
+    #[test]
+    fn older_hook_lines_are_upgraded_once() {
+        let old_block = format!(
+            "#!/bin/sh\r\n{BLOCK_BEGIN}\r\n{HOOK_MARKER}\r\nsb_refs=$(cat)\r\n{OLD_HOOK_PIPE}\r\n{BLOCK_END}\r\necho mine\r\n"
+        );
+        let updated = upgraded_hook(&old_block).unwrap();
+        assert_eq!(updated, old_block.replace(OLD_HOOK_PIPE, HOOK_PIPE));
+        assert!(upgraded_hook(&updated).is_none());
+        assert_eq!(upgraded_hook(&hook_block("\n")), None);
+        let old_file = format!("#!/bin/sh\n{HOOK_MARKER}\n{OLD_HOOK_EXEC}\n");
+        assert_eq!(
+            upgraded_hook(&old_file).unwrap(),
+            format!("#!/bin/sh\n{HOOK_MARKER}\n{HOOK_EXEC}\n")
         );
     }
 
