@@ -1,20 +1,29 @@
 # SecondBrain command reference
 
-Each row shows a command or parameter, a short description and an example. Indented rows belong to the command above. Replace sample paths, repository names, URLs and task IDs before running an example. See the [user guide](cli/README.md) for workflows.
+Each row shows a command or parameter, a short description and an example. Indented rows belong to the command above. Replace sample paths, repository names, URLs and task IDs before running an example. See the [user guide](cli/README.md) for workflows. Options shared by every subcommand, such as `--repo` of `sb task` and `sb kb`, are listed once under the parent command. The tables between `sb:commands` markers are generated from sb's own command definitions; edit the help text in `cli/src/cli.rs` and run `SB_BLESS=1 cargo test --test flow commands_md` in `cli/`.
 
 ## Help and navigation
 
+<!-- sb:commands start commands guide completions -->
+
 | Command or parameter | Description | Example |
 |---|---|---|
-| `sb start` | Apply an available trusted local update, refresh managed files and show status | `sb start` |
+| `sb start` | Apply an available trusted local update, refresh managed files and show status, or browse command menus | `sb start` |
 | ↳ `--details` | Show full local diagnostics and executable information | `sb start --details` |
-| ↳ `--update-from <CHECKOUT>` | Trust a local checkout for automatic updates to this PATH installation | `sb start --update-from .` |
+| ↳ `--update-from <CHECKOUT>` | Trust this local source checkout for automatic updates of this PATH installation | `sb start --update-from example` |
 | ↳ `--forget-update-source` | Revoke this user's automatic update consent for the PATH installation | `sb start --forget-update-source` |
 | ↳ `<AREA>` | Command area to browse | `sb start work` |
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |
-| `sb commands` | List every command with its parameters | `sb commands` |
-| `sb guide` | Explain commands and workflows | `sb guide onboarding` |
+| `sb commands` | List every command with its parameters and descriptions | `sb commands` |
+| `sb guide` | Explain the commands and workflows | `sb guide onboarding` |
 | ↳ `<TOPIC>` | overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp (default: overview) | `sb guide chat` |
+| `sb completions` | Print a shell completion script for bash, zsh, fish, powershell or elvish | `sb completions powershell` |
+| ↳ `<SHELL>` | The shell to complete in (required) | `sb completions powershell` |
+
+<!-- sb:end -->
+
+| Command or parameter | Description | Example |
+|---|---|---|
 | `sb` | Open the start screen | `sb` |
 | `sb help` | Show help for a command path | `sb help task add` |
 | ↳ `[COMMAND...]` | Command and optional subcommand | `sb help task add` |
@@ -31,14 +40,16 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 
 ## Setup
 
+<!-- sb:commands init add unlink relink forget repos doctor -->
+
 | Command or parameter | Description | Example |
 |---|---|---|
 | `sb init` | Create the SecondBrain folder | `sb init` |
-| `sb add` | Add the current repository, link its agent files and install the pre-push hook that runs `sb check` | `sb add` |
+| `sb add` | Add the current (or given) repository, link its agent files and install the pre-push hook that runs `sb check` | `sb add` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb add ./sample-project` |
 | ↳ `--files <FILES>` | Files to link: agents, claude, gemini (default: agents,claude,gemini) | `sb add --files agents,gemini` |
 | ↳ `--no-files` | Do not write any file in the working tree (the pre-push hook in the Git folder is still installed) | `sb add --no-files` |
-| `sb unlink` | Remove the SecondBrain block from a repository | `sb unlink` |
+| `sb unlink` | Remove the SecondBrain block and pointer files from a repository (the dossier stays) | `sb unlink` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb unlink ./sample-project` |
 | `sb relink` | Point a dossier at the folder it moved to, or at a checkout whose GitHub remote is gone | `sb relink sample-project` |
 | ↳ `<REPO>` | Identity or name of the dossier, as listed by `sb repos` (required) | `sb relink sample-project` |
@@ -47,16 +58,20 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `<REPO>` | Identity or name of the dossier, as listed by `sb repos` (required) | `sb forget sample-project` |
 | ↳ `--dry-run` | Show what would be deleted and change nothing | `sb forget sample-project --dry-run` |
 | `sb repos` | List the repositories | `sb repos` |
-| `sb doctor` | Find and repair drifted folders, links and MCP registrations | `sb doctor` |
+| `sb doctor` | Find what drifted (folders, links, blocks, MCP registrations); --fix repairs the safe ones (exit 2 if problems remain) | `sb doctor` |
 | ↳ `--fix` | Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported. Also migrates data written by older builds: old dossier folder names, task files without `task_key`, dependencies kept only by number | `sb doctor --fix` |
+
+<!-- sb:end -->
 
 Run `sb init` once per machine. After linking a checkout, use `sb guide onboarding` to inspect it and save initial context. `sb doctor` exits with code 2 when findings remain.
 
 ## Context and work
 
+<!-- sb:commands context decide search run -->
+
 | Command or parameter | Description | Example |
 |---|---|---|
-| `sb context` | Show notes, tasks and Git recovery. Saves an automatic local checkpoint. | `sb context` |
+| `sb context` | Show repository notes, tasks and Git recovery, or replace notes with --set (reads stdin) | `sb context` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb context --repo sample-project` |
 | ↳ `--set` | Replace the context with non-blank text read from standard input | `echo "The API starts in src/main.rs" \| sb context --set` |
 | ↳ `--if-empty` | Save initial context only if the dossier still has none (requires --set) | `echo "The API starts in src/main.rs" \| sb context --set --if-empty` |
@@ -68,7 +83,7 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | `sb search` | Search context, decisions, tasks and sources | `sb search "login redirect"` |
 | ↳ `<QUERY>` | Words to search for in the dossiers (required) | `sb search "login redirect"` |
 | ↳ `--repo <REPO>` | Limit the search to one repository (default: all) | `sb search "login redirect" --repo sample-project` |
-| `sb run` | Work through open tasks with automatic review and correction rounds | `sb run --dry-run` |
+| `sb run` | Work through open tasks unattended on an sb/run-* branch, with automatic review and correction rounds | `sb run --dry-run` |
 | ↳ `--agent <AGENT>` | claude, codex or gemini (asked when omitted) | `sb run --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--agent-cmd <AGENT_CMD>` | Any other agent: a command that reads the prompt on standard input | `sb run --agent-cmd ./my-agent --limit 1` |
 | ↳ `--task <TASK>` | Run only this task | `sb run --task 7 --agent codex --model gpt-6.2-sol` |
@@ -76,33 +91,37 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--all` | Run every ready task | `sb run --all --agent codex --model gpt-6.2-sol` |
 | ↳ `--model <MODEL>` | Model for a known agent, or "default" for the provider's own (asked for in a terminal, required otherwise) | `sb run --model gpt-6.2-sol --agent codex --limit 1` |
 | ↳ `--effort <EFFORT>` | Effort level for Claude or Codex: low, medium, high, xhigh or max | `sb run --effort high --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--timeout <TIMEOUT>` | Timeout in minutes for each agent invocation or acceptance check (default 30) | `sb run --timeout 45 --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--rounds <ROUNDS>` | Maximum implementation rounds from 1 to 10 (default 2 for built-in agents). Use 0 for a single pass without review (default for custom commands). | `sb run --rounds 3 --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters and wrappers (such as sh, bash, cmd, pwsh, python, perl, ruby, node, npx, bun, env, xargs, sudo, nohup, timeout, find, awk), which only this flag allows; `git` from a task is limited to `git status`, `git diff`, `git log` and `git show`, and `--allow-cmd git` allows all of git. The list limits only the agent's own shell, not the acceptance command or Git hooks that sb runs itself, and it is best effort: a build tool such as cargo or npm can still run code | `sb run --allow-cmd cargo --agent claude --model sonnet --limit 1` |
-| ↳ `--isolated-accept` | Run each acceptance check in a temporary Git worktree that holds exactly the candidate tree, so edits made in the checkout while it runs cannot affect the result. Ignored files (dependencies, build output, `.env`) are not there, so the check starts from a clean tree | `sb run --isolated-accept --agent claude --model sonnet --task 12` |
-| ↳ `--sandbox` | Run the agent inside its own OS sandbox: Claude Code with Seatbelt (macOS) or bubblewrap (Linux, WSL2) and no network unless allowed, Codex in workspace-write with network access off, Gemini CLI with sandbox-exec, Docker or Podman. The run stops if the agent has no sandbox here (Claude Code on native Windows, a custom `--agent-cmd`). The acceptance command and sb's own Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network Git transports; Git hooks still run, and credentials stored in files stay readable. It also stops when `GEMINI_SANDBOX=false` or `SANDBOX` would switch off the Gemini sandbox, or the checkout's Claude settings list `sandbox.excludedCommands` | `sb run --sandbox --agent codex --model gpt-6.2-sol --task 12` |
-| ↳ `--sandbox-allow-domain <DOMAIN>` | Domain the Claude Code sandbox may reach (repeatable, requires `--sandbox`); Codex and Gemini CLI keep their own network profile | `sb run --sandbox --sandbox-allow-domain crates.io --agent claude --model sonnet` |
+| ↳ `--timeout <TIMEOUT>` | Timeout in minutes for each agent invocation or acceptance check (default: 30) | `sb run --timeout 45 --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--rounds <ROUNDS>` | Maximum implementation rounds from 1 to 10 (default 2 for built-in agents). Use 0 for a single pass without review (default for custom commands) | `sb run --rounds 3 --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters and wrappers (such as sh, bash, cmd, pwsh, python, perl, ruby, node, npx, bun, env, xargs, sudo, nohup, timeout, find, awk), which only this flag allows; git from a task is limited to git status, git diff, git log and git show, and `--allow-cmd git` allows all of git. The list limits only the agent's own shell, not the acceptance command or Git hooks that sb runs itself, and it is best effort: a build tool such as cargo or npm can still run code | `sb run --allow-cmd example --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--isolated-accept` | Run each acceptance check in a temporary Git worktree that holds exactly the candidate tree, so edits made in the checkout while it runs cannot affect the result. Ignored files (dependencies, build output, .env) are not there, so the check starts from a clean tree | `sb run --isolated-accept --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--sandbox` | Run the agent inside its own OS sandbox: Claude Code with Seatbelt (macOS) or bubblewrap (Linux, WSL2) and no network unless allowed, Codex in workspace-write with network access off, Gemini CLI with sandbox-exec, Docker or Podman. The run stops if the agent has no sandbox here (Claude Code on native Windows, a custom --agent-cmd). The acceptance command and sb's own Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network Git transports; Git hooks still run, and credentials stored in files stay readable. It also stops when GEMINI_SANDBOX=false or SANDBOX would switch off the Gemini sandbox, or the checkout's Claude settings list sandbox.excludedCommands | `sb run --sandbox --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--sandbox-allow-domain <DOMAIN>` | Domain the Claude Code sandbox may reach, such as crates.io (repeatable, requires --sandbox); without it the sandbox has no network. Codex and Gemini CLI keep their own network profile | `sb run --sandbox --sandbox-allow-domain crates.io --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--dry-run` | List the tasks that would run and the programs each may run (and any left out), then stop | `sb run --dry-run` |
+
+<!-- sb:end -->
 
 Without a terminal, a built-in agent needs a model and one of `--task`, `--limit` or `--all`. Custom agent commands manage their own model. [Unattended runs](cli/README.md#unattended-runs)
 
 ### Sources
 
+<!-- sb:commands kb -->
+
 | Command or parameter | Description | Example |
 |---|---|---|
 | `sb kb` | Sources: extracted text of documents, notes and media kept per repository (PARA) | `sb kb list` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb kb --repo sample-project list` |
-| `sb kb add` | Store extracted text as a source (reads standard input unless --text-file is given) | `echo "# Extracted text" | sb kb add "Supplier contract 2026"` |
-| ↳ `<TITLE>` | Short source title (required) | `echo "# Extracted text" | sb kb add "Supplier contract 2026"` |
+| `sb kb add` | Store extracted text as a source (reads standard input unless --text-file is given) | `echo "# Extracted text" \| sb kb add "Supplier contract 2026"` |
+| ↳ `<TITLE>` | Short source title (required) | `echo "# Extracted text" \| sb kb add "Supplier contract 2026"` |
 | ↳ `--text-file <FILE>` | Read the extracted text from this file instead of standard input | `sb kb add "Supplier contract 2026" --text-file ./extract.md` |
-| ↳ `--kind <KIND>` | file, web, note, chat, connector or media (default: file with --original, else note) | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --kind file` |
-| ↳ `--origin <ORIGIN>` | Where the text came from (URL, connector item or path); the same origin makes a new revision | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --origin https://example.invalid/contract` |
-| ↳ `--original <FILE>` | Copy this original file into the folder that only you read; sb never opens it afterwards | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --original ./contract.pdf` |
-| ↳ `--para <PARA>` | project, area, resource or archive (default: project with --task, else resource) | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --para archive` |
-| ↳ `--tag <TAG>` | Tags, comma separated | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --tag contract,2026` |
-| ↳ `--task <TASK>` | Task this source belongs to | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --task 7` |
-| ↳ `--summary <SUMMARY>` | Three to five lines that say what the source holds | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --summary "Signed supplier contract; renewal due in March"` |
-| ↳ `--allow-sensitive` | Keep the text although it looks like it holds secrets or personal data | `echo "# Extracted text" | sb kb add "Supplier contract 2026" --allow-sensitive` |
+| ↳ `--kind <KIND>` | file, web, note, chat, connector or media (default: file with --original, else note) | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --kind file` |
+| ↳ `--origin <ORIGIN>` | Where the text came from (URL, connector item or path); the same origin makes a new revision | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --origin https://example.invalid/contract` |
+| ↳ `--original <FILE>` | Copy this original file into the folder that only you read; sb never opens it afterwards | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --original ./contract.pdf` |
+| ↳ `--para <PARA>` | project, area, resource or archive (default: project with --task, else resource) | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --para archive` |
+| ↳ `--tag <TAG>` | Tags, comma separated | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --tag contract,2026` |
+| ↳ `--task <TASK>` | Task this source belongs to | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --task 7` |
+| ↳ `--summary <SUMMARY>` | Three to five lines that say what the source holds | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --summary "Signed supplier contract; renewal due in March"` |
+| ↳ `--allow-sensitive` | Keep the text although it looks like it holds secrets or personal data | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --allow-sensitive` |
 | `sb kb list` | List the current sources | `sb kb list` |
 | ↳ `--para <PARA>` | Only this PARA group: project, area, resource or archive | `sb kb list --para archive` |
 | ↳ `--tag <TAG>` | Only sources with this tag | `sb kb list --tag contract,2026` |
@@ -114,13 +133,13 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | ↳ `--budget <TOKENS>` | Keep the output within about this many tokens | `sb kb show 7 --budget 500` |
 | `sb kb search` | Search the sources (ranked, with a snippet); archived sources rank lower | `sb kb search "login redirect"` |
 | ↳ `<QUERY>` | Words to search for (required) | `sb kb search "login redirect"` |
-| ↳ `--para <PARA>` | Only this PARA group | `sb kb search "login redirect" --para archive` |
+| ↳ `--para <PARA>` | Only this PARA group: project, area, resource or archive | `sb kb search "login redirect" --para archive` |
 | ↳ `--limit <LIMIT>` | Show at most this many sources (default: 20) | `sb kb search "login redirect" --limit 3` |
 | `sb kb move` | Move a source to another PARA group | `sb kb move 7 archive` |
 | ↳ `<ID>` | Source number (required) | `sb kb move 7 archive` |
 | ↳ `<PARA>` | project, area, resource or archive (required) | `sb kb move 7 archive` |
-| `sb kb tag` | Add or remove tags on a source | `sb kb tag 7 --add contract,2026` |
-| ↳ `<ID>` | Source number (required) | `sb kb tag 7 --add contract,2026` |
+| `sb kb tag` | Add or remove tags on a source | `sb kb tag 7` |
+| ↳ `<ID>` | Source number (required) | `sb kb tag 7` |
 | ↳ `--add <ADD>` | Tags to add, comma separated | `sb kb tag 7 --add contract,2026` |
 | ↳ `--remove <REMOVE>` | Tags to remove, comma separated | `sb kb tag 7 --remove contract,2026` |
 | `sb kb rm` | Delete a source and its chunks (the original file is never deleted) | `sb kb rm 7` |
@@ -129,12 +148,16 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | `sb kb compact` | Drop superseded revisions and duplicate chunks, strip repeated headers and blobs, then vacuum | `sb kb compact --dry-run` |
 | ↳ `--dry-run` | Show what would be removed without changing anything | `sb kb compact --dry-run` |
 | `sb kb export` | Write one Markdown file per source (with front matter) into an empty folder outside Git | `sb kb export --out ../sample-sources` |
-| ↳ `--format <FORMAT>` | Output format; only `md` is supported (default `md`) | `sb kb export --format md --out ../sample-sources` |
-| ↳ `--out <DIR>` | The folder to write (required; empty and outside Git) | `sb kb export --out ../sample-sources` |
+| ↳ `--format <FORMAT>` | Only md is supported (default: md) | `sb kb export --format md --out ../sample-sources` |
+| ↳ `--out <DIR>` | The folder to write (empty and outside Git) (required) | `sb kb export --out ../sample-sources` |
+
+<!-- sb:end -->
 
 The caller extracts the text (an agent in a desktop app, a plugin or connector, or a person); sb stores it as chunks in `kb.db` inside the repository's dossier, searchable with SQLite FTS5. `--original` copies the file once into `originals/<dossier>/` in the data folder (or `SB_ORIGINALS`, which must be outside any Git repository); it is stored as `<id>-<name>` (or `<id>-<n>-<name>` when that name is taken), an existing original is never overwritten, source numbers are never reused, sb never opens it again, and neither `kb.db` nor `originals/` is synchronized by `sb sync`. A text that looks like a secret or personal data is refused unless `--allow-sensitive` is given. Read `sb guide sources` for the workflow.
 
 ### Tasks
+
+<!-- sb:commands task prepare -->
 
 | Command or parameter | Description | Example |
 |---|---|---|
@@ -147,38 +170,25 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--needs-user` | A person must act or decide | `sb task add "Fix the login redirect" --needs-user` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated) | `sb task add "Fix the login redirect" --blocked-by 3,5` |
 | ↳ `--accept <COMMAND>` | A command that must exit 0 before an unattended run marks the task done | `sb task add "Fix the login redirect" --accept "cargo test"` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task add "Fix the login redirect" --repo sample-project` |
 | `sb task list` | List open tasks (--all includes done ones) | `sb task list` |
 | ↳ `--all` | Include completed tasks | `sb task list --all` |
 | ↳ `--json` | Print tasks as machine-readable JSON | `sb task list --json` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task list --repo sample-project` |
-| `sb task ready` | List tasks with confirmed interviews that are unblocked and free to start | `sb task ready` |
+| `sb task ready` | List the tasks that can start now: todo, unblocked, free, not waiting on a person | `sb task ready` |
 | ↳ `--json` | Print ready tasks as machine-readable JSON | `sb task ready --json` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task ready --repo sample-project` |
 | `sb task claim` | Take a ready task for a while (the lease runs out after --minutes) | `sb task claim 7 --by docs-agent` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task claim 7 --by docs-agent` |
 | ↳ `--by <BY>` | Who takes it (an agent or a person) (required) | `sb task claim 7 --by docs-agent` |
 | ↳ `--minutes <MINUTES>` | Minutes before the task claim expires (default: 30) | `sb task claim 7 --by docs-agent --minutes 15` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task claim 7 --by docs-agent --repo sample-project` |
 | `sb task release` | Give a claimed task back | `sb task release 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task release 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task release 7 --repo sample-project` |
 | `sb task show` | Show one task | `sb task show 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task show 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task show 7 --repo sample-project` |
 | `sb task done` | Mark a task done | `sb task done 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task done 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task done 7 --repo sample-project` |
 | `sb task archive` | Move old done tasks and old decisions to the archive (still searchable) | `sb task archive --older-than 90` |
 | ↳ `--older-than <DAYS>` | Archive done tasks and decisions last touched more than this many days ago (required) | `sb task archive --older-than 90` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task archive --repo sample-project --older-than 90` |
-| `sb prepare` | List the tasks waiting for input and how an agent interviews the owner to prepare them | `sb prepare` |
-| ↳ `<ID>` | Show one task instead of the whole queue | `sb prepare 7` |
-| ↳ `--json` | Print the queue as JSON | `sb prepare --json` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb prepare --repo sample-project` |
 | `sb task prepare` | Interview the owner and prepare a task for unattended work | `sb task prepare 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task prepare 7` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task prepare 7 --repo sample-project` |
 | `sb task set` | Change a task | `sb task set 7 --status blocked` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task set 7 --status blocked` |
 | ↳ `--status <STATUS>` | todo, doing, blocked or done | `sb task set 7 --status blocked` |
@@ -188,11 +198,18 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--body <BODY>` | Replace the task description and acceptance criteria | `sb task set 7 --body "Preserve the requested return URL"` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated; empty clears) | `sb task set 7 --blocked-by 3,5` |
 | ↳ `--accept <COMMAND>` | The acceptance command (empty clears) | `sb task set 7 --accept "cargo test"` |
-| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb task set 7 --repo sample-project --status blocked` |
+| `sb prepare` | List the tasks waiting for input and how an agent interviews the owner to prepare them | `sb prepare` |
+| ↳ `<ID>` | Show one task instead of the whole queue | `sb prepare 7` |
+| ↳ `--json` | Print the queue as JSON | `sb prepare --json` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb prepare --repo sample-project` |
+
+<!-- sb:end -->
 
 Use `sb prepare` to list tasks with incomplete interviews or open questions. An agent uses its structured question tool and saves the owner's answers with MCP `prepare_task`. Use `sb task prepare 7` to interview in a terminal. Confirm `ready` when every answer and authorization is settled, `hold` when anything is outstanding, or `cancel` to discard the interview. Use the `chat` guide to work through confirmed tasks.
 
 ## Rules and skills
+
+<!-- sb:commands rules skill -->
 
 | Command or parameter | Description | Example |
 |---|---|---|
@@ -205,54 +222,62 @@ Use `sb prepare` to list tasks with incomplete interviews or open questions. An 
 | `sb rules sync` | Refresh managed instructions in linked repositories or explicit agent files | `sb rules sync` |
 | ↳ `--agent-file <FILE>` | Global agent instructions file (repeat to select more files) | `sb rules sync --agent-file ./agent-profile/AGENTS.md` |
 | ↳ `--check` | Check the selected files without writing (exit 2 if any differ) | `sb rules sync --check --agent-file ./agent-profile/AGENTS.md` |
-| `sb skill` | Skills kept in SecondBrain: list, show, add, update, remove | `sb skill list` |
+| `sb skill` | Skills kept in SecondBrain, read by agents on demand: list, show, add, update, remove | `sb skill list` |
 | `sb skill list` | List the skills | `sb skill list` |
 | `sb skill show` | Print a skill | `sb skill show review-checklist` |
 | ↳ `<NAME>` | Skill name (required) | `sb skill show review-checklist` |
-| `sb skill add` | Store or replace a skill (text from --file or standard input); the skills shipped with sb are refreshed by `sb skill update` and cannot be replaced | `sb skill add my-review --file ./SKILL.md` |
-| ↳ `<NAME>` | Skill name (required) | `sb skill add my-review --file ./SKILL.md` |
-| ↳ `--file <FILE>` | Source Markdown file (default: read standard input) | `sb skill add my-review --file ./SKILL.md` |
+| `sb skill add` | Store or replace a skill (text from --file or standard input); the skills shipped with sb are refreshed by `sb skill update` and cannot be replaced | `sb skill add review-checklist --file ./SKILL.md` |
+| ↳ `<NAME>` | Skill name (required) | `sb skill add review-checklist --file ./SKILL.md` |
+| ↳ `--file <FILE>` | Source Markdown file (default: read standard input) | `sb skill add review-checklist --file ./SKILL.md` |
 | `sb skill update` | Install or refresh the skills shipped with sb | `sb skill update` |
 | ↳ `--check` | Only report outdated skills, change nothing | `sb skill update --check` |
-| `sb skill remove` | Remove a skill you added; the skills shipped with sb cannot be removed | `sb skill remove my-review` |
-| ↳ `<NAME>` | Skill name (required) | `sb skill remove my-review` |
+| `sb skill remove` | Remove a skill you added; the skills shipped with sb are kept and cannot be removed | `sb skill remove review-checklist` |
+| ↳ `<NAME>` | Skill name (required) | `sb skill remove review-checklist` |
+
+<!-- sb:end -->
 
 ## Publication and data transfer
 
+<!-- sb:commands check import export sync -->
+
 | Command or parameter | Description | Example |
 |---|---|---|
-| `sb check` | Scan a push for secrets, personal data and dossier text | `sb check` |
+| `sb check` | Scan what a push would publish for secrets, personal data and dossier text (exit 2 on findings) | `sb check` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb check ./sample-project` |
 | ↳ `--history` | Scan every commit of every branch, not only the unpushed ones | `sb check --history` |
 | ↳ `--json` | Print findings as machine-readable JSON | `sb check --json` |
 | ↳ `--install-hook` | Install a Git pre-push hook that runs `sb check` (`sb add`, `sb start` and `sb doctor --fix` do it by default; an existing shell hook gets a managed block and a `.sb-backup` copy) | `sb check --install-hook` |
 | ↳ `--uninstall-hook` | Remove the pre-push hook installed by sb, or its block from an existing hook | `sb check --uninstall-hook` |
-| `sb import` | Add a repository's AGENTS.md, CLAUDE.md and Cursor rules to its rules | `sb import` |
+| `sb import` | Add what a repository's AGENTS.md, CLAUDE.md, GEMINI.md, Cursor and Copilot files say to its rules (reads only) | `sb import` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb import ./sample-project` |
 | ↳ `--pack <FILE>` | Import a repository pack (.sbkb) written by `sb export --format sqlite` | `sb import --pack ./team.sbkb` |
-| ↳ `--repo <REPO>` | With `--pack`: the repository to import into (must match the pack's identity) | `sb import --repo sample-project --pack ./team.sbkb` |
-| ↳ `--merge` | With `--pack`: add what is missing and keep the local text (default); a pack source whose origin is already here becomes its newest revision, and the report lists each local source it replaces | `sb import --merge --pack ./team.sbkb` |
-| ↳ `--replace` | With `--pack`: make the dossier equal to the pack, after a backup in `<home>/backups` | `sb import --replace --pack ./team.sbkb` |
+| ↳ `--repo <REPO>` | With --pack: the repository to import into (must match the pack's identity) | `sb import --repo sample-project --pack ./team.sbkb` |
+| ↳ `--merge` | With --pack: add what is missing and keep the local text (default); a pack source whose origin is already here becomes its newest revision, and the report lists each local source it replaces | `sb import --merge --pack ./team.sbkb` |
+| ↳ `--replace` | With --pack: make the dossier equal to the pack, after a backup in <home>/backups | `sb import --replace --pack ./team.sbkb` |
 | ↳ `--dry-run` | Show what would be imported | `sb import --dry-run` |
-| `sb export` | Write a dossier as Markdown or JSON, or one repository as a pack | `sb export` |
+| `sb export` | Write a dossier (or every dossier) as Markdown or JSON, or one repository as a pack (sqlite) | `sb export` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb export --repo sample-project` |
 | ↳ `--all` | Export every repository | `sb export --all` |
-| ↳ `--format <FORMAT>` | md, json or sqlite (a .sbkb pack with sources, context, decisions, tasks and rules; needs `--out`) (default: md) | `sb export --format json` |
+| ↳ `--format <FORMAT>` | md, json or sqlite (a .sbkb pack with the sources, context, decisions, tasks and rules; needs --out) (default: md) | `sb export --format json` |
 | ↳ `--out <FILE>` | Write to a new file instead of standard output (not inside a Git repository; an existing file is refused) | `sb export --out ../sample-dossier.md` |
-| `sb sync` | Keep the data folder in a private Git remote, scanned for secrets | `sb sync` |
+| `sb sync` | Keep the data folder in a private Git remote and in step between machines (scans for secrets first) | `sb sync` |
 | ↳ `--remote <URL>` | The private remote to use the first time (origin) | `sb sync --remote https://example.invalid/my-private-dossier.git` |
 | ↳ `--no-push` | Commit and merge, but do not push | `sb sync --no-push` |
+
+<!-- sb:end -->
 
 The publication scan includes unpublished commit messages and changed Git blobs. A finding yields exit code 2. `sb import` requires a linked repository. `sb sync --no-push` can still fetch, commit and update the local data folder. [Publication check](cli/README.md#publication-check)
 
 ## MCP
 
+<!-- sb:commands mcp -->
+
 | Command or parameter | Description | Example |
 |---|---|---|
-| `sb mcp` | Run the MCP server or register it with a client | `sb mcp` |
+| `sb mcp` | Run the MCP server on standard input and output, or register it with a client | `sb mcp` |
 | `sb mcp install` | Add `sb mcp` to a client's configuration (asked when --client is omitted) | `sb mcp install --client codex` |
-| ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client vscode` |
-| `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client gemini --check` |
+| ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client codex` |
+| `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client codex` |
 | ↳ `--client <CLIENT>` | codex, claude-desktop, claude-code or gemini (required) | `sb mcp align --client codex` |
 | ↳ `--check` | Check the existing registration without writing | `sb mcp align --client codex --check` |
 | `sb mcp uninstall` | Remove `sb mcp` from a client's configuration | `sb mcp uninstall --client codex` |
@@ -260,6 +285,8 @@ The publication scan includes unpublished commit messages and changed Git blobs.
 | `sb mcp config` | Print the entry to add by hand, and the file it goes in | `sb mcp config --client codex` |
 | ↳ `--client <CLIENT>` | Client ID (see sb mcp clients) | `sb mcp config --client codex` |
 | `sb mcp clients` | List the supported clients and their configuration files | `sb mcp clients` |
+
+<!-- sb:end -->
 
 Supply `--client` when running without a terminal. Use `sb mcp clients` for supported IDs and configuration paths. [Client setup](cli/README.md#mcp)
 

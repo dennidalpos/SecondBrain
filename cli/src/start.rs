@@ -378,14 +378,94 @@ fn visible_subcommands(cmd: &clap::Command) -> impl Iterator<Item = &clap::Comma
 /// One row per visible parameter: its flag or value name, then help, required and default.
 /// `skip_inherited` leaves out options a parent command already lists (global ones).
 fn parameter_rows(cmd: &clap::Command, skip_inherited: bool) -> Vec<(String, String)> {
-    cmd.get_arguments()
-        .filter(|arg| {
-            !arg.is_hide_set()
-                && !matches!(arg.get_id().as_str(), "help" | "version" | "home")
-                && !(skip_inherited && arg.is_global_set())
-        })
+    visible_parameters(cmd, skip_inherited)
         .map(|arg| (parameter_label(arg), parameter_text(arg)))
         .collect()
+}
+
+fn visible_parameters(
+    cmd: &clap::Command,
+    skip_inherited: bool,
+) -> impl Iterator<Item = &clap::Arg> {
+    cmd.get_arguments().filter(move |arg| {
+        !arg.is_hide_set()
+            && !matches!(arg.get_id().as_str(), "help" | "version" | "home")
+            && !(skip_inherited && arg.is_global_set())
+    })
+}
+
+const REFERENCE_BEGIN: &str = "<!-- sb:commands ";
+const REFERENCE_END: &str = "<!-- sb:end -->";
+
+/// Rewrites the generated tables of COMMANDS.md. Each block starts with
+/// `<!-- sb:commands NAME... -->` and ends with `<!-- sb:end -->`; text outside the blocks is
+/// kept as written.
+pub fn update_reference(doc: &str) -> Result<String> {
+    let root = command_tree();
+    let mut out = String::with_capacity(doc.len());
+    let mut rest = doc;
+    while let Some(start) = rest.find(REFERENCE_BEGIN) {
+        let open_end = rest[start..]
+            .find("-->")
+            .map(|i| start + i + 3)
+            .ok_or_else(|| anyhow::anyhow!("unclosed {REFERENCE_BEGIN} marker"))?;
+        let names = rest[start + REFERENCE_BEGIN.len()..open_end - 3].trim();
+        let close = rest[open_end..]
+            .find(REFERENCE_END)
+            .map(|i| open_end + i)
+            .ok_or_else(|| anyhow::anyhow!("block '{names}' has no {REFERENCE_END}"))?;
+        out.push_str(&rest[..open_end]);
+        out.push_str("\n\n| Command or parameter | Description | Example |\n|---|---|---|\n");
+        for name in names.split_whitespace() {
+            let Some(cmd) = root.find_subcommand(name) else {
+                bail!("COMMANDS.md names an unknown command '{name}'");
+            };
+            push_reference(&mut out, &format!("sb {name}"), cmd, false);
+        }
+        out.push('\n');
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Commands that `update_reference` would place, in the order the blocks name them.
+pub fn reference_commands(doc: &str) -> Vec<String> {
+    doc.match_indices(REFERENCE_BEGIN)
+        .filter_map(|(at, _)| {
+            let names = &doc[at + REFERENCE_BEGIN.len()..];
+            names.find("-->").map(|end| names[..end].to_string())
+        })
+        .flat_map(|names| {
+            names
+                .split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn push_reference(out: &mut String, path: &str, cmd: &clap::Command, inherited: bool) {
+    let cell = |text: &str| text.replace('|', "\\|");
+    let about = cmd.get_about().map(ToString::to_string).unwrap_or_default();
+    let example = examples::invocation(path, cmd, None);
+    out.push_str(&format!(
+        "| `{path}` | {} | `{}` |\n",
+        cell(&about),
+        cell(&example)
+    ));
+    for arg in visible_parameters(cmd, inherited) {
+        let example = examples::invocation(path, cmd, Some(arg));
+        out.push_str(&format!(
+            "| ↳ `{}` | {} | `{}` |\n",
+            parameter_label(arg),
+            cell(&parameter_text(arg)),
+            cell(&example)
+        ));
+    }
+    for child in visible_subcommands(cmd) {
+        push_reference(out, &format!("{path} {}", child.get_name()), child, true);
+    }
 }
 
 fn parameter_label(arg: &clap::Arg) -> String {

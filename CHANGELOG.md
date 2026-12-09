@@ -35,6 +35,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The updater reads executables up to 256 MiB, so a Linux debug build with its debug information is still recognized.
 
 ### Changed
+- The command tables of COMMANDS.md are generated from sb's own command definitions and a test fails when they drift; the richer descriptions that only the document had (`doctor --fix`, `run --sandbox`, `run --allow-cmd`, `import --merge`, `export --out` and others) are now in `--help` too.
 - Task lines read `#12 todo P2 Title · needs input` (the same words as the start screen), in the CLI and through MCP. `sb task list`, `sb task ready`, `sb run --dry-run`, `sb kb list` and `sb repos` align their columns; `sb task show` puts dates, blockers, holder, interview and acceptance command in an aligned block under the title. JSON output is unchanged.
 - `sb start <area>` lists only its commands (`sb start work`: 13 lines instead of 140); a command page shows one example and its parameters in an aligned column; `sb commands` gives one example per command. Menus fit 100 columns (or a narrower terminal) and wrap long descriptions.
 - Options with a fixed set of values (`--status`, `--para`, `--kind`, `--format`, `--client`, `--agent`, `--files` and the guide topic) are checked by the parser: an invalid value lists the accepted ones and suggests the closest. Usage lines say `sb` instead of `sb.exe`, and an unknown name in `sb start <area>` menus suggests the closest command.

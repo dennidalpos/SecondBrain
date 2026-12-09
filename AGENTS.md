@@ -16,6 +16,8 @@ Run from `cli/` before every commit:
 - `cargo clippy --locked --all-targets -- -D warnings`
 - `cargo test --locked`
 
+After changing command or parameter help in `cli/src/cli.rs`, refresh the generated tables of COMMANDS.md with `SB_BLESS=1 cargo test --locked --test flow commands_md` (the test fails while they differ).
+
 Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security.
 
 ## Agent workflow

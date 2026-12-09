@@ -37,7 +37,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Check recorded checkouts, repair managed files and browse command menus
+    /// Apply an available trusted local update, refresh managed files and show status, or browse command menus
     Start {
         /// Show full local diagnostics and executable information
         #[arg(long, conflicts_with = "area")]
@@ -45,7 +45,7 @@ pub enum Cmd {
         /// Trust this local source checkout for automatic updates of this PATH installation
         #[arg(long, value_name = "CHECKOUT", conflicts_with = "area")]
         update_from: Option<PathBuf>,
-        /// Remove the trusted update checkout for this PATH installation
+        /// Revoke this user's automatic update consent for the PATH installation
         #[arg(long, conflicts_with_all = ["area", "update_from"])]
         forget_update_source: bool,
         /// Command area to browse
@@ -65,7 +65,7 @@ pub enum Cmd {
     },
     /// Create the SecondBrain folder
     Init,
-    /// Add the current (or given) repository, link its agent files and install the pre-push hook
+    /// Add the current (or given) repository, link its agent files and install the pre-push hook that runs `sb check`
     Add {
         /// Repository folder (default: the current folder)
         path: Option<PathBuf>,
@@ -124,7 +124,7 @@ pub enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Manage tasks
+    /// Manage tasks, claims and unattended handoffs
     Task {
         /// Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one)
         #[arg(long, global = true)]
@@ -143,7 +143,7 @@ pub enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Search context, decisions and tasks
+    /// Search context, decisions, tasks and sources
     Search {
         /// Words to search for in the dossiers
         query: String,
@@ -159,12 +159,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: KbCmd,
     },
-    /// General and repository rules
+    /// General and repository rules: show, set, sync
     Rules {
         #[command(subcommand)]
         cmd: RulesCmd,
     },
-    /// Skills kept in SecondBrain, read by agents on demand
+    /// Skills kept in SecondBrain, read by agents on demand: list, show, add, update, remove
     Skill {
         #[command(subcommand)]
         cmd: SkillCmd,
@@ -195,7 +195,7 @@ pub enum Cmd {
         #[arg(long, hide = true)]
         hook: bool,
     },
-    /// Work through the open tasks unattended on an sb/run-* branch
+    /// Work through open tasks unattended on an sb/run-* branch, with automatic review and correction rounds
     Run {
         /// claude, codex or gemini (asked when omitted)
         #[arg(long, value_parser = values::agent(), ignore_case = true, hide_possible_values = true)]
@@ -221,28 +221,32 @@ pub enum Cmd {
         /// Timeout in minutes for each agent invocation or acceptance check
         #[arg(long, default_value_t = 30)]
         timeout: u64,
-        /// Maximum implementation rounds per task (2 for built-in agents, 0 to disable review and retries)
+        /// Maximum implementation rounds from 1 to 10 (default 2 for built-in agents). Use 0 for a single pass without review (default for custom commands)
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
         rounds: Option<u8>,
-        /// Program Claude Code or Gemini CLI may run without asking, such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters and wrappers (sh, bash, cmd, pwsh, python, perl, node, npx, env, xargs, sudo, find, awk, ...), which only this flag allows; git from a task is limited to status, diff, log and show. Best effort: build tools such as cargo or npm can still run code
+        /// Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters and wrappers (such as sh, bash, cmd, pwsh, python, perl, ruby, node, npx, bun, env, xargs, sudo, nohup, timeout, find, awk), which only this flag allows; git from a task is limited to git status, git diff, git log and git show, and `--allow-cmd git` allows all of git. The list limits only the agent's own shell, not the acceptance command or Git hooks that sb runs itself, and it is best effort: a build tool such as cargo or npm can still run code
         #[arg(long = "allow-cmd")]
         allow_cmd: Vec<String>,
         /// Run each acceptance check in a temporary Git worktree that holds exactly the candidate tree, so edits made in the checkout while it runs cannot affect the result. Ignored files (dependencies, build output, .env) are not there, so the check starts from a clean tree
         #[arg(long)]
         isolated_accept: bool,
-        /// Run the agent inside its own OS sandbox (Claude Code: Seatbelt on macOS, bubblewrap on Linux and WSL2, never on native Windows; Codex: its workspace-write sandbox with network access off; Gemini CLI: sandbox-exec, Docker or Podman). The run stops if the agent has no sandbox here. The acceptance command and sb's own Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network transports
+        /// Run the agent inside its own OS sandbox: Claude Code with Seatbelt (macOS) or bubblewrap (Linux, WSL2) and no network unless allowed, Codex in workspace-write with network access off, Gemini CLI with sandbox-exec, Docker or Podman. The run stops if the agent has no sandbox here (Claude Code on native Windows, a custom --agent-cmd). The acceptance command and sb's own Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network Git transports; Git hooks still run, and credentials stored in files stay readable. It also stops when GEMINI_SANDBOX=false or SANDBOX would switch off the Gemini sandbox, or the checkout's Claude settings list sandbox.excludedCommands
         #[arg(long)]
         sandbox: bool,
-        /// Domain the Claude Code sandbox may reach, such as crates.io (repeatable; requires --sandbox). Without it the sandbox has no network
-        #[arg(long = "sandbox-allow-domain", requires = "sandbox")]
+        /// Domain the Claude Code sandbox may reach, such as crates.io (repeatable, requires --sandbox); without it the sandbox has no network. Codex and Gemini CLI keep their own network profile
+        #[arg(
+            long = "sandbox-allow-domain",
+            value_name = "DOMAIN",
+            requires = "sandbox"
+        )]
         sandbox_allow_domain: Vec<String>,
-        /// List the tasks that would run and the programs each may run, then stop
+        /// List the tasks that would run and the programs each may run (and any left out), then stop
         #[arg(long)]
         dry_run: bool,
     },
     /// Find what drifted (folders, links, blocks, MCP registrations); --fix repairs the safe ones (exit 2 if problems remain)
     Doctor {
-        /// Repair what can be repaired without a decision
+        /// Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported. Also migrates data written by older builds: old dossier folder names, task files without `task_key`, dependencies kept only by number
         #[arg(long)]
         fix: bool,
     },
@@ -266,7 +270,7 @@ pub enum Cmd {
         /// With --pack: the repository to import into (must match the pack's identity)
         #[arg(long, requires = "pack")]
         repo: Option<String>,
-        /// With --pack: add what is missing and keep the local text (default)
+        /// With --pack: add what is missing and keep the local text (default); a pack source whose origin is already here becomes its newest revision, and the report lists each local source it replaces
         #[arg(long, requires = "pack", conflicts_with = "replace")]
         merge: bool,
         /// With --pack: make the dossier equal to the pack, after a backup in <home>/backups
@@ -287,7 +291,7 @@ pub enum Cmd {
         /// md, json or sqlite (a .sbkb pack with the sources, context, decisions, tasks and rules; needs --out)
         #[arg(long, default_value = "md", value_parser = values::export_format(), ignore_case = true, hide_possible_values = true)]
         format: String,
-        /// Write to a file instead of standard output (not inside a Git repository)
+        /// Write to a new file instead of standard output (not inside a Git repository; an existing file is refused)
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
@@ -406,7 +410,7 @@ pub enum KbCmd {
         /// Only md is supported
         #[arg(long, default_value = "md", value_parser = values::kb_format(), ignore_case = true, hide_possible_values = true)]
         format: String,
-        /// The folder to write
+        /// The folder to write (empty and outside Git)
         #[arg(long, value_name = "DIR")]
         out: PathBuf,
     },
@@ -416,11 +420,11 @@ pub enum KbCmd {
 pub enum McpCmd {
     /// Add `sb mcp` to a client's configuration (asked when --client is omitted)
     Install {
-        /// claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin or gemini
+        /// claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini
         #[arg(long, value_parser = values::client(), ignore_case = true, hide_possible_values = true)]
         client: Option<String>,
     },
-    /// Point an existing first-party MCP registration at this executable
+    /// Repoint an existing Codex, Claude or Gemini registration to the running executable
     Align {
         /// codex, claude-desktop, claude-code or gemini
         #[arg(long, value_parser = values::align_client(), ignore_case = true, hide_possible_values = true)]

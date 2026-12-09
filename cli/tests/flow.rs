@@ -4012,3 +4012,54 @@ fn completions_cover_every_shell_without_a_home() {
     assert!(!home.exists());
     assert!(parse_err(&["completions", "cmd"]).contains("powershell"));
 }
+
+/// COMMANDS.md tables come from the command tree. Run with SB_BLESS=1 to rewrite them.
+#[test]
+fn commands_md_matches_the_command_tree() {
+    use clap::CommandFactory;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../COMMANDS.md");
+    let doc = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let expected = secondbrain::start::update_reference(&doc).unwrap();
+    if std::env::var_os("SB_BLESS").is_some() {
+        fs::write(&path, &expected).unwrap();
+        return;
+    }
+    let placed = secondbrain::start::reference_commands(&doc);
+    for c in Cli::command().get_subcommands() {
+        if !c.is_hide_set() && c.get_name() != "help" {
+            assert!(
+                placed.iter().any(|name| name == c.get_name()),
+                "COMMANDS.md has no block for `sb {}`",
+                c.get_name()
+            );
+        }
+    }
+    let tools = mcp::handle(
+        &Home {
+            root: temp("commands-md-home"),
+        },
+        Path::new("."),
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .unwrap();
+    for tool in tools["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            doc.contains(&format!("| `{name}` |")),
+            "COMMANDS.md lists no MCP tool `{name}`"
+        );
+    }
+    if doc != expected {
+        let first = doc
+            .lines()
+            .zip(expected.lines())
+            .position(|(a, b)| a != b)
+            .unwrap_or(0);
+        panic!(
+            "COMMANDS.md is out of date (first difference at line {}): run `SB_BLESS=1 cargo test --test flow commands_md`\n  now:      {:?}\n  expected: {:?}",
+            first + 1,
+            doc.lines().nth(first),
+            expected.lines().nth(first)
+        );
+    }
+}
