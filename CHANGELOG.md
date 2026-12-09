@@ -37,6 +37,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The updater reads executables up to 256 MiB, so a Linux debug build with its debug information is still recognized.
 
 ### Changed
+- The MCP tools table of COMMANDS.md is generated from the tool schemas too (examples stay in a small map in mcp.rs, checked against each tool's parameters), and every MCP parameter now has a description for clients.
 - The command tables of COMMANDS.md are generated from sb's own command definitions and a test fails when they drift; the richer descriptions that only the document had (`doctor --fix`, `run --sandbox`, `run --allow-cmd`, `import --merge`, `export --out` and others) are now in `--help` too.
 - Task lines read `#12 todo P2 Title · needs input` (the same words as the start screen), in the CLI and through MCP. `sb task list`, `sb task ready`, `sb run --dry-run`, `sb kb list` and `sb repos` align their columns; `sb task show` puts dates, blockers, holder, interview and acceptance command in an aligned block under the title. JSON output is unchanged.
 - `sb start <area>` lists only its commands (`sb start work`: 13 lines instead of 140); a command page shows one example and its parameters in an aligned column; `sb commands` gives one example per command. Menus fit 100 columns (or a narrower terminal) and wrap long descriptions.

@@ -254,14 +254,14 @@ fn tools() -> Vec<Value> {
             "List a repository's tasks; open ones unless status is given.",
             json!({
                 "repo": repo_prop(),
-                "status": {"type": "string", "enum": ["open", "all", "todo", "doing", "blocked", "done"]}
+                "status": {"type": "string", "description": "Which tasks; open by default.", "enum": ["open", "all", "todo", "doing", "blocked", "done"]}
             }),
             &[],
         ),
         tool(
             "get_task",
             "Show one task with its full description.",
-            json!({"repo": repo_prop(), "id": {"type": "integer"}}),
+            json!({"repo": repo_prop(), "id": {"type": "integer", "description": "Task number."}}),
             &["id"],
         ),
         tool(
@@ -269,9 +269,9 @@ fn tools() -> Vec<Value> {
             "Create a task.",
             json!({
                 "repo": repo_prop(),
-                "title": {"type": "string"},
+                "title": {"type": "string", "description": "Task title."},
                 "body": {"type": "string", "description": "Markdown description and acceptance criteria."},
-                "priority": {"type": "integer", "minimum": 1, "maximum": 4, "description": "1 is the highest."},
+                "priority": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Priority from 1 (highest) to 4."},
                 "needs_user": {"type": "boolean", "description": "True when a person must act or decide."}
             }),
             &["title"],
@@ -287,7 +287,7 @@ fn tools() -> Vec<Value> {
             "Take a ready task so no other agent works on it; the claim expires after `minutes`. Fails if the task is not ready.",
             json!({
                 "repo": repo_prop(),
-                "id": {"type": "integer"},
+                "id": {"type": "integer", "description": "Task number."},
                 "by": {"type": "string", "description": "Who claims it, for example the agent name."},
                 "minutes": {"type": "integer", "minimum": 1, "description": "Lease length; 30 by default."}
             }),
@@ -304,13 +304,13 @@ fn tools() -> Vec<Value> {
             "Change a task's status, title, priority, needs_user flag or body.",
             json!({
                 "repo": repo_prop(),
-                "id": {"type": "integer"},
+                "id": {"type": "integer", "description": "Task number."},
                 "by": {"type": "string", "description": "If set, update only if this holder still owns the active claim."},
-                "status": {"type": "string", "enum": ["todo", "doing", "blocked", "done"]},
-                "title": {"type": "string"},
-                "priority": {"type": "integer", "minimum": 1, "maximum": 4},
-                "needs_user": {"type": "boolean"},
-                "body": {"type": "string"},
+                "status": {"type": "string", "description": "New status.", "enum": ["todo", "doing", "blocked", "done"]},
+                "title": {"type": "string", "description": "New title."},
+                "priority": {"type": "integer", "minimum": 1, "maximum": 4, "description": "New priority from 1 (highest) to 4."},
+                "needs_user": {"type": "boolean", "description": "True when a person must act or decide."},
+                "body": {"type": "string", "description": "New Markdown description and acceptance criteria."},
                 "blocked_by": {"type": "array", "items": {"type": "integer"}, "description": "Ids of tasks that must be done first; an empty list clears."}
             }),
             &["id"],
@@ -326,10 +326,10 @@ fn tools() -> Vec<Value> {
             "Save a task handoff. Ready requires explicit answers for every category, owner confirmation, and the interview revision from get_task. Use hold for unresolved questions. The acceptance command cannot be set here.",
             json!({
                 "repo": repo_prop(),
-                "id": {"type": "integer"},
+                "id": {"type": "integer", "description": "Task number."},
                 "scope": {"type": "string", "description": "Files or areas in scope (required)."},
                 "acceptance": {"type": "string", "description": "Result and acceptance criteria (required)."},
-                "checks": {"type": "string"},
+                "checks": {"type": "string", "description": "Checks to run before the task counts as done."},
                 "commands": {"type": "string", "description": "Programs the agent may run without asking, comma separated."},
                 "inputs": {"type": "string", "description": "Inputs or access needed; note what is missing."},
                 "decisions": {"type": "string", "description": "Decisions or constraints; note open ones."},
@@ -344,7 +344,7 @@ fn tools() -> Vec<Value> {
         tool(
             "add_decision",
             "Record a durable decision as one dated line.",
-            json!({"repo": repo_prop(), "text": {"type": "string"}}),
+            json!({"repo": repo_prop(), "text": {"type": "string", "description": "The decision and its reason on one line."}}),
             &["text"],
         ),
         tool(
@@ -368,7 +368,7 @@ fn tools() -> Vec<Value> {
         tool(
             "set_repo_rules",
             "Replace the repository's own rules (kept in the private dossier, not in the repository).",
-            json!({"repo": repo_prop(), "text": {"type": "string"}}),
+            json!({"repo": repo_prop(), "text": {"type": "string", "description": "Markdown rules that replace the repository's own rules."}}),
             &["text"],
         ),
         tool(
@@ -380,13 +380,13 @@ fn tools() -> Vec<Value> {
         tool(
             "get_skill",
             "Read a skill before doing the kind of work it covers.",
-            json!({"name": {"type": "string"}}),
+            json!({"name": {"type": "string", "description": "Skill name, as list_skills shows it."}}),
             &["name"],
         ),
         tool(
             "search",
             "Search context, decisions, tasks and sources; all repositories unless repo is given.",
-            json!({"query": {"type": "string"}, "repo": repo_prop()}),
+            json!({"query": {"type": "string", "description": "Search terms."}, "repo": repo_prop()}),
             &["query"],
         ),
         tool(
@@ -396,11 +396,11 @@ fn tools() -> Vec<Value> {
                 "repo": repo_prop(),
                 "title": {"type": "string", "description": "Short title."},
                 "text": {"type": "string", "description": "Extracted text in Markdown (headings, tables as Markdown, transcripts with timestamps). At most 2 MiB."},
-                "kind": {"type": "string", "enum": ["file", "web", "note", "chat", "connector", "media"]},
+                "kind": {"type": "string", "description": "What the source is.", "enum": ["file", "web", "note", "chat", "connector", "media"]},
                 "origin": {"type": "string", "description": "URL, connector item or path the text came from. The same origin again makes a new revision."},
                 "original_path": {"type": "string", "description": "Absolute path of the original file on the machine running sb mcp; it is copied once and never opened again."},
                 "para": {"type": "string", "enum": ["project", "area", "resource", "archive"], "description": "project: tied to a goal or task; area: ongoing responsibility; resource: reference; archive: inactive. Defaults to project with task_id, else resource."},
-                "tags": {"type": "array", "items": {"type": "string"}},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags for the source."},
                 "summary": {"type": "string", "description": "Three to five lines on what the source holds."},
                 "task_id": {"type": "integer", "description": "Task this source belongs to."},
                 "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep text that looks like secrets or personal data."}
@@ -412,9 +412,9 @@ fn tools() -> Vec<Value> {
             "List the repository's current sources, newest first, archive last.",
             json!({
                 "repo": repo_prop(),
-                "para": {"type": "string", "enum": ["project", "area", "resource", "archive"]},
-                "tag": {"type": "string"},
-                "task_id": {"type": "integer"}
+                "para": {"type": "string", "enum": ["project", "area", "resource", "archive"], "description": "Only sources in this PARA group."},
+                "tag": {"type": "string", "description": "Only sources with this tag."},
+                "task_id": {"type": "integer", "description": "Only sources of this task."}
             }),
             &[],
         ),
@@ -423,9 +423,9 @@ fn tools() -> Vec<Value> {
             "Read one source with its summary and chunks. Pass chunk to read a single chunk or budget (tokens) to keep the answer small.",
             json!({
                 "repo": repo_prop(),
-                "id": {"type": "integer"},
-                "chunk": {"type": "integer", "minimum": 1},
-                "budget": {"type": "integer", "minimum": 1}
+                "id": {"type": "integer", "description": "Source number."},
+                "chunk": {"type": "integer", "minimum": 1, "description": "Read only this chunk (1-based)."},
+                "budget": {"type": "integer", "minimum": 1, "description": "Approximate token limit for the answer."}
             }),
             &["id"],
         ),
@@ -434,9 +434,9 @@ fn tools() -> Vec<Value> {
             "Search the repository's sources (ranked, with snippets); archived sources rank lower.",
             json!({
                 "repo": repo_prop(),
-                "query": {"type": "string"},
-                "para": {"type": "string", "enum": ["project", "area", "resource", "archive"]},
-                "limit": {"type": "integer", "minimum": 1}
+                "query": {"type": "string", "description": "Search terms."},
+                "para": {"type": "string", "enum": ["project", "area", "resource", "archive"], "description": "Only sources in this PARA group."},
+                "limit": {"type": "integer", "minimum": 1, "description": "Show at most this many sources (default 20)."}
             }),
             &["query"],
         ),
@@ -445,17 +445,328 @@ fn tools() -> Vec<Value> {
             "Reorganize a source: change its PARA group, title, summary, tags or task. The text and the original stay as they are.",
             json!({
                 "repo": repo_prop(),
-                "id": {"type": "integer"},
-                "title": {"type": "string"},
-                "para": {"type": "string", "enum": ["project", "area", "resource", "archive"]},
-                "summary": {"type": "string"},
-                "add_tags": {"type": "array", "items": {"type": "string"}},
-                "remove_tags": {"type": "array", "items": {"type": "string"}},
-                "task_id": {"type": "integer", "description": "0 clears the link."}
+                "id": {"type": "integer", "description": "Source number."},
+                "title": {"type": "string", "description": "New title."},
+                "para": {"type": "string", "enum": ["project", "area", "resource", "archive"], "description": "New PARA group."},
+                "summary": {"type": "string", "description": "New summary."},
+                "add_tags": {"type": "array", "items": {"type": "string"}, "description": "Tags to add."},
+                "remove_tags": {"type": "array", "items": {"type": "string"}, "description": "Tags to remove."},
+                "task_id": {"type": "integer", "description": "Task this source belongs to; 0 clears the link."}
             }),
             &["id"],
         ),
     ]
+}
+
+/// JSON arguments shown in the MCP tools table of COMMANDS.md, keyed by `tool` or
+/// `tool.parameter`. A parameter without its own entry uses the tool's example when that
+/// example already passes it. Descriptions come from `tools()`; only examples are kept here.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("list_repos", "{}"),
+    ("link_repo", r#"{"path": "/work/sample-project"}"#),
+    (
+        "link_repo.link_agent_files",
+        r#"{"path": "/work/sample-project", "link_agent_files": true}"#,
+    ),
+    ("get_context", r#"{"repo": "sample-project"}"#),
+    (
+        "get_context.budget",
+        r#"{"repo": "sample-project", "budget": 500}"#,
+    ),
+    ("list_tasks", r#"{"repo": "sample-project"}"#),
+    (
+        "list_tasks.status",
+        r#"{"repo": "sample-project", "status": "open"}"#,
+    ),
+    ("get_task", r#"{"id": 7, "repo": "sample-project"}"#),
+    (
+        "add_task",
+        r#"{"title": "Fix the login redirect", "repo": "sample-project"}"#,
+    ),
+    (
+        "add_task.body",
+        r#"{"title": "Fix the login redirect", "body": "Preserve the requested return URL"}"#,
+    ),
+    (
+        "add_task.priority",
+        r#"{"title": "Fix the login redirect", "priority": 2}"#,
+    ),
+    (
+        "add_task.needs_user",
+        r#"{"title": "Fix the login redirect", "needs_user": true}"#,
+    ),
+    ("ready_tasks", r#"{"repo": "sample-project"}"#),
+    (
+        "claim_task",
+        r#"{"id": 7, "by": "docs-agent", "repo": "sample-project"}"#,
+    ),
+    (
+        "claim_task.minutes",
+        r#"{"id": 7, "by": "docs-agent", "minutes": 15}"#,
+    ),
+    ("release_task", r#"{"id": 7, "repo": "sample-project"}"#),
+    ("release_task.by", r#"{"id": 7, "by": "docs-agent"}"#),
+    (
+        "update_task",
+        r#"{"id": 7, "repo": "sample-project", "status": "done"}"#,
+    ),
+    (
+        "update_task.by",
+        r#"{"id": 7, "status": "done", "by": "docs-agent"}"#,
+    ),
+    (
+        "update_task.title",
+        r#"{"id": 7, "title": "Fix the login redirect"}"#,
+    ),
+    ("update_task.priority", r#"{"id": 7, "priority": 2}"#),
+    ("update_task.needs_user", r#"{"id": 7, "needs_user": true}"#),
+    (
+        "update_task.body",
+        r#"{"id": 7, "body": "Preserve the requested return URL"}"#,
+    ),
+    (
+        "update_task.blocked_by",
+        r#"{"id": 7, "blocked_by": [3, 5]}"#,
+    ),
+    ("prepare_queue", r#"{"repo": "sample-project"}"#),
+    (
+        "prepare_task",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}"#,
+    ),
+    (
+        "prepare_task.repo",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "repo": "sample-project"}"#,
+    ),
+    (
+        "prepare_task.checks",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "checks": "cargo test"}"#,
+    ),
+    (
+        "prepare_task.commands",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "commands": "cargo, git"}"#,
+    ),
+    (
+        "prepare_task.inputs",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing"}"#,
+    ),
+    (
+        "prepare_task.decisions",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "decisions": "keep the public API"}"#,
+    ),
+    (
+        "prepare_task.authorizations",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "authorizations": "push approved"}"#,
+    ),
+    (
+        "prepare_task.confirmed",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
+    ),
+    (
+        "prepare_task.allow_commit",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}"#,
+    ),
+    (
+        "prepare_task.revision",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
+    ),
+    (
+        "add_decision",
+        r#"{"text": "Use SQLite for a local index.", "repo": "sample-project"}"#,
+    ),
+    (
+        "set_context",
+        r#"{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}"#,
+    ),
+    ("get_guide", r#"{"topic": "chat"}"#),
+    ("get_rules", r#"{"repo": "sample-project"}"#),
+    (
+        "set_repo_rules",
+        r#"{"text": "Run cargo test before committing.", "repo": "sample-project"}"#,
+    ),
+    ("list_skills", "{}"),
+    ("get_skill", r#"{"name": "review-checklist"}"#),
+    (
+        "search",
+        r#"{"query": "login redirect", "repo": "sample-project"}"#,
+    ),
+    (
+        "add_source",
+        r##"{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}"##,
+    ),
+    (
+        "add_source.kind",
+        r#"{"title": "Contract", "text": "x", "kind": "file"}"#,
+    ),
+    (
+        "add_source.origin",
+        r#"{"title": "Pricing", "text": "x", "origin": "https://example.invalid/pricing"}"#,
+    ),
+    (
+        "add_source.original_path",
+        r#"{"title": "Contract", "text": "x", "original_path": "/home/user/contract.pdf"}"#,
+    ),
+    (
+        "add_source.para",
+        r#"{"title": "Contract", "text": "x", "para": "area"}"#,
+    ),
+    (
+        "add_source.tags",
+        r#"{"title": "Contract", "text": "x", "tags": ["contract", "2026"]}"#,
+    ),
+    (
+        "add_source.summary",
+        r#"{"title": "Contract", "text": "x", "summary": "Renewal due in March"}"#,
+    ),
+    (
+        "add_source.task_id",
+        r#"{"title": "Contract", "text": "x", "task_id": 7}"#,
+    ),
+    (
+        "add_source.allow_sensitive",
+        r#"{"title": "Contract", "text": "x", "allow_sensitive": true}"#,
+    ),
+    (
+        "list_sources",
+        r#"{"para": "archive", "repo": "sample-project"}"#,
+    ),
+    ("list_sources.tag", r#"{"tag": "contract"}"#),
+    ("list_sources.task_id", r#"{"task_id": 7}"#),
+    (
+        "get_source",
+        r#"{"id": 7, "chunk": 2, "repo": "sample-project"}"#,
+    ),
+    ("get_source.budget", r#"{"id": 7, "budget": 500}"#),
+    (
+        "search_sources",
+        r#"{"query": "renewal", "repo": "sample-project"}"#,
+    ),
+    (
+        "search_sources.para",
+        r#"{"query": "renewal", "para": "area"}"#,
+    ),
+    (
+        "search_sources.limit",
+        r#"{"query": "renewal", "limit": 5}"#,
+    ),
+    (
+        "update_source",
+        r#"{"id": 7, "para": "archive", "add_tags": ["done"]}"#,
+    ),
+    (
+        "update_source.title",
+        r#"{"id": 7, "title": "Supplier contract 2026 (signed)"}"#,
+    ),
+    (
+        "update_source.summary",
+        r#"{"id": 7, "summary": "Renewal due in March"}"#,
+    ),
+    (
+        "update_source.remove_tags",
+        r#"{"id": 7, "remove_tags": ["draft"]}"#,
+    ),
+    ("update_source.task_id", r#"{"id": 7, "task_id": 0}"#),
+    (
+        "update_source.repo",
+        r#"{"id": 7, "repo": "sample-project"}"#,
+    ),
+];
+
+/// The rows of the MCP tools table in COMMANDS.md, built from `tools()` and `EXAMPLES`.
+/// Fails when a tool or parameter has no description or no example, or when an example
+/// is not a JSON object of the tool's own parameters with every required one.
+pub fn reference_table() -> Result<String> {
+    let cell = |text: &str| text.replace('|', "\\|").replace('\n', " ");
+    let mut out = String::from("| Tool or parameter | Description | Example |\n|---|---|---|\n");
+    let known: Vec<&str> = EXAMPLES.iter().map(|(key, _)| *key).collect();
+    let mut used = Vec::new();
+    for tool in tools() {
+        let name = tool["name"].as_str().unwrap_or_default();
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let required: Vec<&str> = tool["inputSchema"]["required"]
+            .as_array()
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let example = |key: &str, param: Option<&str>| -> Result<String> {
+            let text = EXAMPLES
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, text)| *text);
+            let text = match (text, param) {
+                (Some(text), _) => text,
+                (None, Some(param)) => {
+                    let own = EXAMPLES
+                        .iter()
+                        .find(|(k, _)| *k == name)
+                        .map(|(_, text)| *text)
+                        .ok_or_else(|| anyhow!("no example for MCP tool {name}"))?;
+                    let parsed: Value = serde_json::from_str(own)?;
+                    if parsed.get(param).is_none() {
+                        bail!("no example for MCP parameter {key}");
+                    }
+                    own
+                }
+                (None, None) => bail!("no example for MCP tool {key}"),
+            };
+            let parsed: Value = serde_json::from_str(text)
+                .with_context(|| format!("example for {key} is not JSON"))?;
+            let object = parsed
+                .as_object()
+                .ok_or_else(|| anyhow!("example for {key} is not a JSON object"))?;
+            if let Some(unknown) = object.keys().find(|k| !props.contains_key(*k)) {
+                bail!("example for {key} passes unknown parameter {unknown}");
+            }
+            if let Some(missing) = required.iter().find(|r| !object.contains_key(**r)) {
+                bail!("example for {key} lacks required parameter {missing}");
+            }
+            if let Some(param) = param
+                && !object.contains_key(param)
+            {
+                bail!("example for {key} does not pass {param}");
+            }
+            Ok(text.to_string())
+        };
+        let description = tool["description"].as_str().unwrap_or_default();
+        if description.trim().is_empty() {
+            bail!("MCP tool {name} has no description");
+        }
+        out.push_str(&format!(
+            "| `{name}` | {} | `{}` |\n",
+            cell(description.trim_end_matches('.')),
+            cell(&example(name, None)?)
+        ));
+        used.push(name.to_string());
+        for (param, schema) in &props {
+            let key = format!("{name}.{param}");
+            let mut text = schema["description"]
+                .as_str()
+                .unwrap_or_default()
+                .trim_end_matches('.')
+                .to_string();
+            if text.trim().is_empty() {
+                bail!("MCP parameter {key} has no description");
+            }
+            if let Some(values) = schema["enum"].as_array() {
+                let values: Vec<&str> = values.iter().filter_map(Value::as_str).collect();
+                text.push_str(&format!(" ({})", values.join(", ")));
+            }
+            if required.contains(&param.as_str()) {
+                text.push_str(" (required)");
+            }
+            out.push_str(&format!(
+                "| ↳ `{param}` | {} | `{}` |\n",
+                cell(&text),
+                cell(&example(&key, Some(param))?)
+            ));
+            used.push(key);
+        }
+    }
+    if let Some(stale) = known.iter().find(|k| !used.iter().any(|u| u == *k)) {
+        bail!("example for {stale}, which is not an MCP tool or parameter");
+    }
+    Ok(out)
 }
 
 fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {

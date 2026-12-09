@@ -294,109 +294,121 @@ Supply `--client` when running without a terminal. Use `sb mcp clients` for supp
 
 The tool column identifies the tool. The example column supplies its JSON arguments. Use `list_repos` to find repository identities.
 
+<!-- sb:mcp-tools -->
+
 | Tool or parameter | Description | Example |
 |---|---|---|
 | `list_repos` | List the repositories SecondBrain knows, with their open task counts | `{}` |
-| `link_repo` | Link a local Git checkout and create its private dossier if needed | `{"path": "/work/sample-project"}` |
-| ↳ `path` | Absolute Git checkout path on the MCP server's machine (required) | `{"path": "/work/sample-project"}` |
-| ↳ `link_agent_files` | Write the managed agent files (default false) | `{"path": "/work/sample-project", "link_agent_files": true}` |
-| `get_context` | Current state, recent decisions and open tasks of a repository | `{"repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"repo": "sample-project"}` |
-| ↳ `budget` | Approximate token budget. State and rules stay complete | `{"repo": "sample-project", "budget": 500}` |
+| `link_repo` | Link a local Git checkout and create its private dossier if needed. Use when the user wants to onboard a repository. Existing dossier data is preserved. The onboarding guide explains how to inspect the checkout and save an initial context | `{"path": "/work/sample-project"}` |
+| ↳ `path` | Absolute path to the Git checkout on the machine running sb mcp (required) | `{"path": "/work/sample-project"}` |
+| ↳ `link_agent_files` | Write the managed AGENTS.md block and Claude and Gemini pointers if requested; defaults to false | `{"path": "/work/sample-project", "link_agent_files": true}` |
+| `get_context` | Repository notes, recent decisions, tasks and Git recovery. Records a private local checkpoint of the observed checkout. Call it before working on the repository. Pass budget (tokens) to keep the answer small | `{"repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
+| ↳ `budget` | Approximate token limit; rules are complete; a large state loses whole sections, tasks and decisions are trimmed to fit | `{"repo": "sample-project", "budget": 500}` |
 | `list_tasks` | List a repository's tasks; open ones unless status is given | `{"repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"repo": "sample-project"}` |
-| ↳ `status` | Filter by open, all, todo, doing, blocked or done | `{"repo": "sample-project", "status": "open"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
+| ↳ `status` | Which tasks; open by default (open, all, todo, doing, blocked, done) | `{"repo": "sample-project", "status": "open"}` |
 | `get_task` | Show one task with its full description | `{"id": 7, "repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"id": 7, "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project"}` |
 | `add_task` | Create a task | `{"title": "Fix the login redirect", "repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"title": "Fix the login redirect", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "Fix the login redirect", "repo": "sample-project"}` |
 | ↳ `title` | Task title (required) | `{"title": "Fix the login redirect", "repo": "sample-project"}` |
-| ↳ `body` | Task scope and acceptance criteria | `{"title": "Fix the login redirect", "repo": "sample-project", "body": "Preserve the requested return URL"}` |
-| ↳ `priority` | Priority from 1 (highest) to 4 | `{"title": "Fix the login redirect", "repo": "sample-project", "priority": 2}` |
-| ↳ `needs_user` | Whether the task needs a person's input | `{"title": "Fix the login redirect", "repo": "sample-project", "needs_user": true}` |
+| ↳ `body` | Markdown description and acceptance criteria | `{"title": "Fix the login redirect", "body": "Preserve the requested return URL"}` |
+| ↳ `priority` | Priority from 1 (highest) to 4 | `{"title": "Fix the login redirect", "priority": 2}` |
+| ↳ `needs_user` | True when a person must act or decide | `{"title": "Fix the login redirect", "needs_user": true}` |
 | `ready_tasks` | List the tasks that can start now: todo, unblocked by other tasks, not claimed, not waiting on a person | `{"repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"repo": "sample-project"}` |
-| `claim_task` | Take a ready task so no other agent works on it; the claim expires after `minutes` | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
+| `claim_task` | Take a ready task so no other agent works on it; the claim expires after `minutes`. Fails if the task is not ready | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
-| ↳ `by` | Claim holder. Use the same holder to check claim ownership when updating or releasing (required) | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
-| ↳ `minutes` | Claim duration in minutes (default 30) | `{"id": 7, "by": "docs-agent", "repo": "sample-project", "minutes": 15}` |
+| ↳ `by` | Who claims it, for example the agent name (required) | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
+| ↳ `minutes` | Lease length; 30 by default | `{"id": 7, "by": "docs-agent", "minutes": 15}` |
 | `release_task` | Give a claimed task back (it becomes todo again) | `{"id": 7, "repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"id": 7, "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project"}` |
-| ↳ `by` | Claim holder. Use the same holder to check claim ownership when updating or releasing | `{"id": 7, "repo": "sample-project", "by": "docs-agent"}` |
+| ↳ `by` | If set, release only if this holder still owns the active claim | `{"id": 7, "by": "docs-agent"}` |
 | `update_task` | Change a task's status, title, priority, needs_user flag or body | `{"id": 7, "repo": "sample-project", "status": "done"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"id": 7, "repo": "sample-project", "status": "done"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project", "status": "done"}` |
-| ↳ `by` | Claim holder. Use the same holder to check claim ownership when updating or releasing | `{"id": 7, "repo": "sample-project", "status": "done", "by": "docs-agent"}` |
-| ↳ `status` | Set todo, doing, blocked or done | `{"id": 7, "repo": "sample-project", "status": "done"}` |
-| ↳ `title` | Task title | `{"id": 7, "repo": "sample-project", "status": "done", "title": "Fix the login redirect"}` |
-| ↳ `priority` | Priority from 1 (highest) to 4 | `{"id": 7, "repo": "sample-project", "status": "done", "priority": 2}` |
-| ↳ `needs_user` | Whether the task needs a person's input | `{"id": 7, "repo": "sample-project", "status": "done", "needs_user": true}` |
-| ↳ `body` | Task scope and acceptance criteria | `{"id": 7, "repo": "sample-project", "status": "done", "body": "Preserve the requested return URL"}` |
-| ↳ `blocked_by` | Task IDs that must finish first. An empty list clears dependencies | `{"id": 7, "repo": "sample-project", "status": "done", "blocked_by": [3, 5]}` |
-| `prepare_queue` | List the open tasks that wait for a person and can be prepared now | `{"repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"repo": "sample-project"}` |
-| `prepare_task` | Save the owner interview. Ready requires every category, owner confirmation, the revision from `get_task` and an explicit `allow_commit` decision | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `id` | Task number (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready"}` |
-| ↳ `scope` | Files or areas in scope (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready"}` |
-| ↳ `acceptance` | Result and acceptance criteria (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready"}` |
-| ↳ `decision` | `ready` or `hold` (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `checks`, `commands`, `inputs`, `decisions`, `authorizations` | Optional handoff fields | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "authorizations": "push approved"}` |
+| ↳ `by` | If set, update only if this holder still owns the active claim | `{"id": 7, "status": "done", "by": "docs-agent"}` |
+| ↳ `status` | New status (todo, doing, blocked, done) | `{"id": 7, "repo": "sample-project", "status": "done"}` |
+| ↳ `title` | New title | `{"id": 7, "title": "Fix the login redirect"}` |
+| ↳ `priority` | New priority from 1 (highest) to 4 | `{"id": 7, "priority": 2}` |
+| ↳ `needs_user` | True when a person must act or decide | `{"id": 7, "needs_user": true}` |
+| ↳ `body` | New Markdown description and acceptance criteria | `{"id": 7, "body": "Preserve the requested return URL"}` |
+| ↳ `blocked_by` | Ids of tasks that must be done first; an empty list clears | `{"id": 7, "blocked_by": [3, 5]}` |
+| `prepare_queue` | List tasks waiting for an interview or owner input. Use the client's structured question tool and wait for every required answer before saving as ready | `{"repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
+| `prepare_task` | Save a task handoff. Ready requires explicit answers for every category, owner confirmation, and the interview revision from get_task. Use hold for unresolved questions. The acceptance command cannot be set here | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "repo": "sample-project"}` |
+| ↳ `id` | Task number (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
+| ↳ `scope` | Files or areas in scope (required) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
+| ↳ `acceptance` | Result and acceptance criteria (required) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
+| ↳ `checks` | Checks to run before the task counts as done | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "checks": "cargo test"}` |
+| ↳ `commands` | Programs the agent may run without asking, comma separated | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "commands": "cargo, git"}` |
+| ↳ `inputs` | Inputs or access needed; note what is missing | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing"}` |
+| ↳ `decisions` | Decisions or constraints; note open ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "decisions": "keep the public API"}` |
+| ↳ `authorizations` | Approvals given before the run (push, installs, network, deletions, accounts); note missing ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "authorizations": "push approved"}` |
+| ↳ `confirmed` | Required for ready. True only after the owner has confirmed the scope, all answers and required authorizations | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
+| ↳ `allow_commit` | Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}` |
+| ↳ `revision` | Interview revision from get_task before asking the owner. Required for ready | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
+| ↳ `decision` | ready if the agent has everything, hold if a person must still act (ready, hold) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
 | `add_decision` | Record a durable decision as one dated line | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
-| ↳ `text` | Decision and reason on one line (required) | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
-| `set_context` | Replace the repository's current-state notes with non-blank Markdown | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
-| ↳ `text` | New Markdown notes for the current state (required) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
-| ↳ `if_empty` | Save only when there is no existing context | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
+| ↳ `text` | The decision and its reason on one line (required) | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
+| `set_context` | Replace the repository's current-state notes (keep them short) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
+| ↳ `text` | Non-blank current-state notes in Markdown (required) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
+| ↳ `if_empty` | Save initial context only if the dossier still has no context | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | `get_guide` | Explain SecondBrain workflows and commands | `{"topic": "chat"}` |
-| ↳ `topic` | Guide topic (default overview) | `{"topic": "chat"}` |
+| ↳ `topic` | overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp. Defaults to overview | `{"topic": "chat"}` |
 | `get_rules` | The general rules and the repository's own rules | `{"repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
 | `set_repo_rules` | Replace the repository's own rules (kept in the private dossier, not in the repository) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
-| ↳ `text` | Replacement Markdown for repository rules (required) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
+| ↳ `text` | Markdown rules that replace the repository's own rules (required) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
 | `list_skills` | List the skills kept in SecondBrain with their descriptions | `{}` |
 | `get_skill` | Read a skill before doing the kind of work it covers | `{"name": "review-checklist"}` |
-| ↳ `name` | Stored skill name (required) | `{"name": "review-checklist"}` |
+| ↳ `name` | Skill name, as list_skills shows it (required) | `{"name": "review-checklist"}` |
 | `search` | Search context, decisions, tasks and sources; all repositories unless repo is given | `{"query": "login redirect", "repo": "sample-project"}` |
 | ↳ `query` | Search terms (required) | `{"query": "login redirect", "repo": "sample-project"}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"query": "login redirect", "repo": "sample-project"}` |
-| `add_source` | Store extracted text as a source: title, text, kind, origin, original_path, para, tags, summary, task_id | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"query": "login redirect", "repo": "sample-project"}` |
+| `add_source` | Store a document, note, web page, chat or connector item as a source of the repository. Extract the text yourself (read the file, OCR, transcribe, fetch through a connector) and pass structured Markdown plus a short summary; sb never parses documents. Read get_guide(topic: sources) first. Ask the user for the PARA group and tags when unclear. Pass original_path to copy the original file into the folder that only the user reads | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
 | ↳ `title` | Short title (required) | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
-| ↳ `text` | Extracted text in Markdown, at most 2 MiB (required) | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
-| ↳ `kind` | file, web, note, chat, connector or media | `{"title": "Supplier contract 2026", "text": "x", "kind": "file"}` |
-| ↳ `origin` | URL, connector item or path the text came from; the same origin makes a new revision | `{"title": "Pricing", "text": "x", "origin": "https://example.invalid/pricing"}` |
-| ↳ `original_path` | Absolute path of the original file; copied once, never opened again | `{"title": "Contract", "text": "x", "original_path": "/home/user/contract.pdf"}` |
-| ↳ `para` | project, area, resource or archive | `{"title": "Contract", "text": "x", "para": "area"}` |
-| ↳ `tags` | List of tags | `{"title": "Contract", "text": "x", "tags": ["contract", "2026"]}` |
+| ↳ `text` | Extracted text in Markdown (headings, tables as Markdown, transcripts with timestamps). At most 2 MiB (required) | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
+| ↳ `kind` | What the source is (file, web, note, chat, connector, media) | `{"title": "Contract", "text": "x", "kind": "file"}` |
+| ↳ `origin` | URL, connector item or path the text came from. The same origin again makes a new revision | `{"title": "Pricing", "text": "x", "origin": "https://example.invalid/pricing"}` |
+| ↳ `original_path` | Absolute path of the original file on the machine running sb mcp; it is copied once and never opened again | `{"title": "Contract", "text": "x", "original_path": "/home/user/contract.pdf"}` |
+| ↳ `para` | project: tied to a goal or task; area: ongoing responsibility; resource: reference; archive: inactive. Defaults to project with task_id, else resource (project, area, resource, archive) | `{"title": "Contract", "text": "x", "para": "area"}` |
+| ↳ `tags` | Tags for the source | `{"title": "Contract", "text": "x", "tags": ["contract", "2026"]}` |
 | ↳ `summary` | Three to five lines on what the source holds | `{"title": "Contract", "text": "x", "summary": "Renewal due in March"}` |
 | ↳ `task_id` | Task this source belongs to | `{"title": "Contract", "text": "x", "task_id": 7}` |
 | ↳ `allow_sensitive` | Set only after the user agreed to keep text that looks like secrets or personal data | `{"title": "Contract", "text": "x", "allow_sensitive": true}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
 | `list_sources` | List the repository's current sources, newest first, archive last | `{"para": "archive", "repo": "sample-project"}` |
-| ↳ `para` | project, area, resource or archive | `{"para": "archive"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"para": "archive", "repo": "sample-project"}` |
+| ↳ `para` | Only sources in this PARA group (project, area, resource, archive) | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `tag` | Only sources with this tag | `{"tag": "contract"}` |
 | ↳ `task_id` | Only sources of this task | `{"task_id": 7}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"repo": "sample-project"}` |
-| `get_source` | Read one source with its summary and chunks | `{"id": 7, "chunk": 2, "repo": "sample-project"}` |
-| ↳ `id` | Source number (required) | `{"id": 7}` |
-| ↳ `chunk` | Read only this chunk (1-based) | `{"id": 7, "chunk": 2}` |
-| ↳ `budget` | Keep the answer within about this many tokens | `{"id": 7, "budget": 500}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"id": 7, "repo": "sample-project"}` |
+| `get_source` | Read one source with its summary and chunks. Pass chunk to read a single chunk or budget (tokens) to keep the answer small | `{"id": 7, "chunk": 2, "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "chunk": 2, "repo": "sample-project"}` |
+| ↳ `id` | Source number (required) | `{"id": 7, "chunk": 2, "repo": "sample-project"}` |
+| ↳ `chunk` | Read only this chunk (1-based) | `{"id": 7, "chunk": 2, "repo": "sample-project"}` |
+| ↳ `budget` | Approximate token limit for the answer | `{"id": 7, "budget": 500}` |
 | `search_sources` | Search the repository's sources (ranked, with snippets); archived sources rank lower | `{"query": "renewal", "repo": "sample-project"}` |
-| ↳ `query` | Search terms (required) | `{"query": "renewal"}` |
-| ↳ `para` | project, area, resource or archive | `{"query": "renewal", "para": "area"}` |
-| ↳ `limit` | Show at most this many sources | `{"query": "renewal", "limit": 5}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"query": "renewal", "repo": "sample-project"}` |
-| `update_source` | Reorganize a source: PARA group, title, summary, tags or task; the text and the original stay as they are | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
-| ↳ `id` | Source number (required) | `{"id": 7, "para": "archive"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"query": "renewal", "repo": "sample-project"}` |
+| ↳ `query` | Search terms (required) | `{"query": "renewal", "repo": "sample-project"}` |
+| ↳ `para` | Only sources in this PARA group (project, area, resource, archive) | `{"query": "renewal", "para": "area"}` |
+| ↳ `limit` | Show at most this many sources (default 20) | `{"query": "renewal", "limit": 5}` |
+| `update_source` | Reorganize a source: change its PARA group, title, summary, tags or task. The text and the original stay as they are | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
+| ↳ `id` | Source number (required) | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
 | ↳ `title` | New title | `{"id": 7, "title": "Supplier contract 2026 (signed)"}` |
-| ↳ `para` | project, area, resource or archive | `{"id": 7, "para": "archive"}` |
+| ↳ `para` | New PARA group (project, area, resource, archive) | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
 | ↳ `summary` | New summary | `{"id": 7, "summary": "Renewal due in March"}` |
-| ↳ `add_tags` | Tags to add | `{"id": 7, "add_tags": ["done"]}` |
+| ↳ `add_tags` | Tags to add | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
 | ↳ `remove_tags` | Tags to remove | `{"id": 7, "remove_tags": ["draft"]}` |
 | ↳ `task_id` | Task this source belongs to; 0 clears the link | `{"id": 7, "task_id": 0}` |
-| ↳ `repo` | Repository identity, unique name or checkout path. Defaults to the current checkout | `{"id": 7, "repo": "sample-project"}` |
+
+<!-- sb:end -->

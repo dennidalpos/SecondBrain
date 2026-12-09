@@ -396,10 +396,12 @@ fn visible_parameters(
 
 const REFERENCE_BEGIN: &str = "<!-- sb:commands ";
 const REFERENCE_END: &str = "<!-- sb:end -->";
+const TOOLS_BEGIN: &str = "<!-- sb:mcp-tools -->";
 
 /// Rewrites the generated tables of COMMANDS.md. Each block starts with
-/// `<!-- sb:commands NAME... -->` and ends with `<!-- sb:end -->`; text outside the blocks is
-/// kept as written.
+/// `<!-- sb:commands NAME... -->` and ends with `<!-- sb:end -->`; the MCP tools table sits
+/// between `<!-- sb:mcp-tools -->` and `<!-- sb:end -->`. Text outside the blocks is kept as
+/// written.
 pub fn update_reference(doc: &str) -> Result<String> {
     let root = command_tree();
     let mut out = String::with_capacity(doc.len());
@@ -426,7 +428,21 @@ pub fn update_reference(doc: &str) -> Result<String> {
         rest = &rest[close..];
     }
     out.push_str(rest);
-    Ok(out)
+    // The MCP tools table: one `<!-- sb:mcp-tools -->` block, built from the tool schemas.
+    let Some(start) = out.find(TOOLS_BEGIN) else {
+        bail!("COMMANDS.md has no {TOOLS_BEGIN} block");
+    };
+    let open_end = start + TOOLS_BEGIN.len();
+    let close = out[open_end..]
+        .find(REFERENCE_END)
+        .map(|i| open_end + i)
+        .ok_or_else(|| anyhow::anyhow!("{TOOLS_BEGIN} block has no {REFERENCE_END}"))?;
+    let table = crate::mcp::reference_table()?;
+    Ok(format!(
+        "{}\n\n{table}\n{}",
+        &out[..open_end],
+        &out[close..]
+    ))
 }
 
 /// Commands that `update_reference` would place, in the order the blocks name them.
