@@ -43,10 +43,10 @@ The archive name is `sb-v<version>-<target>`. Compare its SHA-256 hash with the 
 
 **Windows (PowerShell)**
 
-Extract the ZIP and open PowerShell in the folder containing `sb.exe`. Copy the binary and add its directory to the user `PATH`.
+Extract the ZIP and open PowerShell in the folder containing `sb.exe`. Copy the binary into a folder of your own and add it to the user `PATH`; `sb` keeps its data in `repo_data` beside it.
 
 ```powershell
-$sbBin = Join-Path $env:LOCALAPPDATA 'SecondBrain\bin'
+$sbBin = Join-Path $HOME 'SecondBrain\bin'
 New-Item -ItemType Directory -Path $sbBin -Force | Out-Null
 Copy-Item -LiteralPath '.\sb.exe' -Destination (Join-Path $sbBin 'sb.exe')
 $sbUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -62,9 +62,9 @@ sb --version
 Extract the archive and open a terminal in the folder containing `sb`. Install it for your user account.
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-install -m 0755 ./sb "$HOME/.local/bin/sb"
-export PATH="$HOME/.local/bin:$PATH"
+mkdir -p "$HOME/SecondBrain/bin"
+install -m 0755 ./sb "$HOME/SecondBrain/bin/sb"
+export PATH="$HOME/SecondBrain/bin:$PATH"
 sb --version
 ```
 
@@ -78,7 +78,7 @@ For an installation built from source, run `sb start --update-from .` once from 
 
 Replace the binary with the new release archive, or run `cargo install --locked --force --path ./cli` from the updated source folder. If Windows reports that `sb.exe` is in use, close the clients running `sb mcp` before replacing it and reopen them afterward.
 
-Version 1.0.0 continues the 5.0.0-alpha.1 prerelease and reuses its data folder. To identify the executable used by the terminal, run `Get-Command sb -All` in PowerShell or `command -v sb` in a POSIX shell. From the source folder, `cargo run --locked --manifest-path ./cli/Cargo.toml -- start` opens the dashboard directly from the checkout.
+Version 1.0.0 continues the 5.0.0-alpha.1 prerelease. To identify the executable used by the terminal, run `Get-Command sb -All` in PowerShell or `command -v sb` in a POSIX shell. From the source folder, `cargo run --locked --manifest-path ./cli/Cargo.toml -- start` opens the dashboard directly from the checkout.
 
 ## Start screen
 
@@ -228,7 +228,7 @@ The check covers eligible working-tree files and added lines in commit diffs. Co
 
 ## Data
 
-The default data folder is `%LOCALAPPDATA%\sb` on Windows, `~/Library/Application Support/sb` on macOS, and `$XDG_DATA_HOME/sb` or `~/.local/share/sb` on Linux. Override it with `SB_HOME` or `--home`.
+All data lives in `repo_data`, never in a user profile folder. When `sb` runs from inside a SecondBrain checkout (such as `bin/sb` or `cli/target/release`), that is `<checkout>/repo_data`, which Git ignores, so a fresh clone starts empty. Elsewhere it is the `repo_data` folder beside the executable. Override it with `SB_HOME` or `--home`. `git clean -x` or deleting the folder removes the data.
 
 ```text
 <data folder>/

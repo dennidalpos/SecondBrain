@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
     about = "Private project context, decisions and tasks for coding agents"
 )]
 pub struct Cli {
-    /// SecondBrain folder (default: SB_HOME, then the user data folder "sb")
+    /// SecondBrain folder (default: SB_HOME, then repo_data next to sb)
     #[arg(long, global = true, value_name = "PATH")]
     pub home: Option<PathBuf>,
     /// Without a command, the start screen is shown

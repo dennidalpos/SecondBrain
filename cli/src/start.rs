@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 
 mod examples;
 
-const COMMON_OPTIONS: &str = "\nCommon options\n  --home <PATH>  Use a different data folder (default: SB_HOME, then the user data folder)\n  -h, --help     Show command help, such as sb task add --help\n  -V, --version  Show the installed version\n";
+const COMMON_OPTIONS: &str = "\nCommon options\n  --home <PATH>  Use a different data folder (default: SB_HOME, then repo_data next to sb)\n  -h, --help     Show command help, such as sb task add --help\n  -V, --version  Show the installed version\n";
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 pub enum Area {

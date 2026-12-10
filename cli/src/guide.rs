@@ -2,8 +2,8 @@
 
 const OVERVIEW: &str = "\
 SecondBrain (sb): private context, decisions, tasks, rules and skills for coding agents,
-kept in the sb data folder (Windows %LOCALAPPDATA%\\sb, macOS ~/Library/Application Support/sb,
-Linux $XDG_DATA_HOME/sb or ~/.local/share/sb; override with SB_HOME), outside your repositories.
+kept in repo_data in the SecondBrain checkout (ignored by Git) or beside the sb executable
+(override with SB_HOME), never in your other repositories.
 
 Browse commands:      sb start work task
 Start of a session:   sb context   (notes, tasks, current Git state and local checkpoints)

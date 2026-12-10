@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** the default data folder is `repo_data` in the SecondBrain checkout `sb` runs from (ignored by Git), or beside the executable outside a checkout. `sb` no longer uses `%LOCALAPPDATA%\sb`, `~/Library/Application Support/sb` or `~/.local/share/sb`. To keep existing data, move that folder to the new `repo_data` and run `sb doctor --fix`. `SB_HOME` and `--home` still win.
+
 ### Security
 - The trusted updater no longer installs a newer build while the trusted checkout has uncommitted or untracked changes under `cli/` or `.claude/skills/`, or when Git cannot read it, and on a clean tree it installs only a build whose source identity matches the checkout's files (build.rs and the updater share `source_id`): `sb start` names the reason and keeps the installed build, so code that was never committed cannot repair the managed files of other repositories.
 - serde_json 1.0.157 and serde 1.0.230 replace versions with advisories RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (one let deeply nested JSON from an MCP client overflow the stack) and a yanked serde.

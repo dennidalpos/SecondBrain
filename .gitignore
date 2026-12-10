@@ -9,6 +9,8 @@ Thumbs.db
 .vscode/
 .idea/
 cli/target/
+/repo_data/
+/bin/
 .runtime/
 
 # Local agent files

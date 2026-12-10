@@ -1,4 +1,4 @@
-//! The SecondBrain home (the user data folder `sb`, or `SB_HOME`) and one dossier per repository:
+//! The SecondBrain home (`repo_data` next to `sb`, or `SB_HOME`) and one dossier per repository:
 //!
 //! ```text
 //! <data folder>/
@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 const RULES_TEMPLATE: &str = "# Shared rules\n\n<!-- Rules written here are copied into the SecondBrain block of every linked repository's AGENTS.md when you run `sb rules sync`. Keep them short. HTML comments like this one are not copied. -->\n";
 const ATTRIBUTES_TEMPLATE: &str = "* text eol=lf\n";
+const DATA_FOLDER: &str = "repo_data";
 
 pub(crate) fn unique_token() -> String {
     use std::hash::{BuildHasher, RandomState};
@@ -145,36 +146,22 @@ pub fn slug(identity: &str) -> String {
     name
 }
 
-fn user_home() -> Result<PathBuf> {
-    let vars: &[&str] = if cfg!(windows) {
-        &["USERPROFILE", "HOME"]
-    } else {
-        &["HOME"]
-    };
-    vars.iter()
-        .find_map(|v| env::var_os(v).filter(|x| !x.is_empty()))
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow!("cannot find your home folder; set SB_HOME"))
+/// The folder that holds all the data, next to `sb` itself and never in a user profile folder:
+/// `repo_data` in the SecondBrain checkout the executable lives in (ignored by Git, so a fresh
+/// clone starts empty), or beside the executable when it runs outside a checkout.
+fn data_dir(executable: &Path) -> PathBuf {
+    let beside = executable.parent().unwrap_or_else(|| Path::new("."));
+    executable
+        .ancestors()
+        .skip(1)
+        .find(|folder| is_checkout(folder))
+        .unwrap_or(beside)
+        .join(DATA_FOLDER)
 }
 
-/// The default data folder `sb` of the user: `%LOCALAPPDATA%\sb` on Windows,
-/// `~/Library/Application Support/sb` on macOS, `$XDG_DATA_HOME/sb` (or `~/.local/share/sb`) elsewhere.
-fn data_dir(user: &Path) -> PathBuf {
-    if cfg!(windows) {
-        env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| user.join("AppData").join("Local"))
-            .join("sb")
-    } else if cfg!(target_os = "macos") {
-        user.join("Library").join("Application Support").join("sb")
-    } else {
-        env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| user.join(".local").join("share"))
-            .join("sb")
-    }
+fn is_checkout(folder: &Path) -> bool {
+    fs::read_to_string(folder.join("cli").join("Cargo.toml"))
+        .is_ok_and(|text| text.lines().any(|line| line == "name = \"secondbrain\""))
 }
 
 pub struct Home {
@@ -182,7 +169,7 @@ pub struct Home {
 }
 
 impl Home {
-    /// `--home`, then `SB_HOME`, then the user data folder `sb` (see `data_dir`).
+    /// `--home`, then `SB_HOME`, then `repo_data` next to `sb` (see `data_dir`).
     pub fn resolve(explicit: Option<&Path>) -> Result<Home> {
         if let Some(p) = explicit {
             return Ok(Home {
@@ -194,8 +181,10 @@ impl Home {
                 root: PathBuf::from(p),
             });
         }
+        let executable =
+            env::current_exe().context("cannot find the sb executable; set SB_HOME")?;
         Ok(Home {
-            root: data_dir(&user_home()?),
+            root: data_dir(&executable),
         })
     }
 
@@ -1511,8 +1500,17 @@ mod tests {
     }
 
     #[test]
-    fn data_folder_is_named_sb() {
-        let user = std::env::temp_dir().join(format!("sb-test-data-{}", std::process::id()));
-        assert!(data_dir(&user).ends_with("sb"));
+    fn data_folder_stays_next_to_sb() {
+        let root = std::env::temp_dir().join(format!("sb-test-data-{}", unique_token()));
+        let installed = root.join("bin").join("sb");
+        assert_eq!(data_dir(&installed), root.join("bin").join(DATA_FOLDER));
+
+        write_atomic(
+            &root.join("cli").join("Cargo.toml"),
+            "[package]\nname = \"secondbrain\"\n",
+        )
+        .unwrap();
+        assert_eq!(data_dir(&installed), root.join(DATA_FOLDER));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
