@@ -290,6 +290,62 @@ fn session_recovery_keeps_observed_edits_and_tasks_without_saved_context() {
 }
 
 #[test]
+fn checkpoints_work_when_the_data_folder_is_ignored_inside_the_checkout() {
+    let repo = git_repo("https://example.invalid/acme/inside.git");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["config", "core.autocrlf", "false"]);
+    fs::write(repo.join(".gitignore"), "/repo_data/\n").unwrap();
+    fs::write(repo.join("tracked.txt"), "base\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "Fixture base"]);
+    let home = repo.join("repo_data");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    fs::write(repo.join("tracked.txt"), "edited\n").unwrap();
+
+    let context = sb(&home, &repo, &["context"]);
+    assert!(!context.contains("Checkpoint unavailable"), "{context}");
+    assert!(context.contains("local checkpoint(s)"), "{context}");
+    let store = Home::resolve(Some(&home)).unwrap();
+    let d = store.find("example.invalid/acme/inside").unwrap().unwrap();
+    let saved: Vec<_> = fs::read_dir(d.dir.join("runs/checkpoints"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("state.json").is_file())
+        .collect();
+    assert_eq!(saved.len(), 1);
+    let unstaged = fs::read_to_string(saved[0].join("unstaged.patch")).unwrap();
+    assert!(unstaged.contains("+edited"), "{unstaged}");
+    let untracked = fs::read_to_string(saved[0].join("untracked.patch")).unwrap();
+    assert!(untracked.is_empty(), "{untracked}");
+    assert_eq!(git(&["status", "--porcelain"]).trim(), "M tracked.txt");
+    assert_eq!(sb(&home, &repo, &["context"]), context);
+
+    // Without the ignore rule the dossier would land in its own patches: still refused.
+    fs::write(repo.join(".gitignore"), "").unwrap();
+    let refused = sb(&home, &repo, &["context"]);
+    assert!(
+        refused.contains("Checkpoint unavailable")
+            && refused.contains("inside the checkout and not ignored by Git"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn session_recovery_handles_unborn_and_detached_worktrees_and_partial_captures() {
     let home = temp("checkpoint-worktrees-home");
     let repo = git_repo("https://example.invalid/acme/worktrees.git");

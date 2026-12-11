@@ -364,6 +364,28 @@ fn record_stashes(root: &Path, history: &Path, stashes: &[String]) -> Result<()>
     Ok(())
 }
 
+/// Whether a dossier folder inside the checkout stays out of it: Git ignores the folder (and the
+/// checkpoint folder below it) by its rules alone, and the index tracks nothing in it. Then the
+/// checkpoints never show up in `git status` or in the captured patches. Any Git error counts as
+/// not hidden.
+fn hidden_from(root: &Path, dossier: &Path) -> bool {
+    // `check-ignore` succeeds when any one path is ignored, so ask for each.
+    let ignored = |path: &Path| {
+        git(root)
+            .args(["check-ignore", "-q", "--no-index", "--"])
+            .arg(path)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    ignored(dossier)
+        && ignored(&dossier.join("runs").join("checkpoints"))
+        && git(root)
+            .args(["ls-files", "-z", "--"])
+            .arg(dossier)
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+}
+
 /// Atomically publishes a distinct checkout observation and returns its live Git state.
 pub(crate) fn record(dossier: &Dossier, root: &Path) -> Result<State> {
     record_for_task(dossier, root, None)
@@ -377,8 +399,9 @@ pub(crate) fn record_for_task(
     let history = dir(dossier);
     if Path::new(&crate::git::local_path_key(&dossier.dir))
         .starts_with(crate::git::local_path_key(root))
+        && !hidden_from(root, &dossier.dir)
     {
-        bail!("the private dossier is inside the checkout");
+        bail!("the private dossier is inside the checkout and not ignored by Git");
     }
     private_dir(&dossier.dir.join("runs"))?;
     private_dir(&history)?;

@@ -23,6 +23,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The release workflow builds without write or signing permissions (only license files inside each crate are packaged); a separate job attests and uploads the archives. CI checkouts no longer keep the token.
 
 ### Fixed
+- Local checkpoints work when the dossier lives in a Git-ignored folder inside the checkout, such as the default `repo_data` in the SecondBrain checkout: sb records them when Git ignores the dossier and its checkpoint folder and tracks nothing in it, and still refuses a dossier that would show up in the checkout's own status and patches.
 - `SB_COLOR=never` and `SB_COLOR=always` also apply to `--help` and argument errors, which followed only `NO_COLOR` before.
 - sb no longer panics when a reader closes the pipe early, as in `sb commands | head`.
 - `sb start <area>` menus and `sb commands` no longer overflow the stack in a debug build on Windows: sb runs its commands on a thread with a 16 MiB stack.
