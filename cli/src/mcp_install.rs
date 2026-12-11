@@ -225,6 +225,35 @@ pub fn claude_allow_edit(text: &str, rules: &[String], add: bool) -> Result<Opti
     Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
 }
 
+/// How many of `rules` a Claude Code settings text lacks in `permissions.allow`. An empty
+/// text lacks them all.
+pub fn claude_allow_missing_in(text: &str, rules: &[String]) -> Result<usize> {
+    if text.trim().is_empty() {
+        return Ok(rules.len());
+    }
+    let root: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+        .context("the file is not plain JSON")?;
+    let allow = root
+        .get("permissions")
+        .and_then(|p| p.get("allow"))
+        .and_then(Value::as_array);
+    Ok(rules
+        .iter()
+        .filter(|rule| !allow.is_some_and(|a| a.iter().any(|r| r == rule.as_str())))
+        .count())
+}
+
+/// The Claude Code user settings file, how many SecondBrain allow rules it lacks and how many
+/// sb manages. Reads only: `sb doctor` reports, and only `sb mcp install` adds them.
+pub fn claude_allow_missing(dirs: &Dirs) -> Result<(PathBuf, usize, usize)> {
+    let path = claude_settings_path(dirs);
+    let text = read_optional(&path)?.unwrap_or_default();
+    let rules = claude_allow_rules();
+    let missing =
+        claude_allow_missing_in(&text, &rules).with_context(|| format!("{}", path.display()))?;
+    Ok((path, missing, rules.len()))
+}
+
 /// Pre-approves (`add`) or stops pre-approving the SecondBrain tools in Claude Code, so it
 /// no longer asks before each call; [`CLAUDE_ASK_TOOLS`] still ask. The settings file is
 /// backed up before the first change.
@@ -1202,6 +1231,24 @@ mod tests {
             assert!(!rules.iter().any(|r| r.ends_with(&format!("__{name}"))));
         }
         assert!(!rules.contains(&SERVER.to_string()));
+    }
+
+    #[test]
+    fn claude_allow_missing_counts_absent_rules() {
+        let rules = claude_allow_rules();
+        assert_eq!(claude_allow_missing_in("", &rules).unwrap(), rules.len());
+        assert_eq!(
+            claude_allow_missing_in(r#"{"model": "x"}"#, &rules).unwrap(),
+            rules.len()
+        );
+        let all = claude_allow_edit("", &rules, true).unwrap().unwrap();
+        assert_eq!(claude_allow_missing_in(&all, &rules).unwrap(), 0);
+        let some = json!({"permissions": {"allow": [rules[0], "Bash(ls)"]}}).to_string();
+        assert_eq!(
+            claude_allow_missing_in(&some, &rules).unwrap(),
+            rules.len() - 1
+        );
+        assert!(claude_allow_missing_in("{ // c\n}", &rules).is_err());
     }
 
     #[test]

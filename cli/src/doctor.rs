@@ -801,19 +801,55 @@ fn mcp(
                 );
             }
         }
-        if problems.is_empty() {
-            continue;
+        let repairs = !problems.is_empty();
+        if repairs {
+            let text = format!(
+                "{}; run `sb mcp install --client {}` and restart the client",
+                problems.join("; "),
+                client.id
+            );
+            cx.repairable(&scope, text, || {
+                mcp_install::install(client, opts.dirs, opts.launch).map(|_| ())
+            });
         }
-        let text = format!(
-            "{}; run `sb mcp install --client {}` and restart the client",
-            problems.join("; "),
-            client.id
-        );
-        cx.repairable(&scope, text, || {
-            mcp_install::install(client, opts.dirs, opts.launch).map(|_| ())
-        });
+        if client.id == "claude-code" {
+            claude_allow(opts.dirs, repairs, cx);
+        }
     }
     agents
+}
+
+/// Reports missing Claude Code allow rules; never writes them, since they are permission
+/// settings and `--no-allow` leaves them out on purpose. With no rule at all the finding comes
+/// only beside a broken registration, which `sb mcp install` (and its rules) would repair; a
+/// partial set means an older install that lacks newer tools.
+fn claude_allow(dirs: &Dirs, repairs: bool, cx: &mut Ctx) {
+    let Ok((path, missing, total)) = mcp_install::claude_allow_missing(dirs) else {
+        return;
+    };
+    if let Some(text) = claude_allow_finding(&path, missing, total, repairs) {
+        cx.manual("mcp claude-code", text);
+    }
+}
+
+fn claude_allow_finding(
+    path: &Path,
+    missing: usize,
+    total: usize,
+    repairs: bool,
+) -> Option<String> {
+    if missing == 0 || (missing == total && !repairs) {
+        return None;
+    }
+    let what = if missing == total {
+        "the SecondBrain allow rules are missing".to_string()
+    } else {
+        format!("{missing} of {total} SecondBrain allow rules are missing")
+    };
+    Some(format!(
+        "{what} in {}, so Claude Code asks before each tool call; `sb doctor --fix` does not change permissions: run `sb mcp install --client claude-code` to add them, or leave them out on purpose",
+        path.display()
+    ))
 }
 
 pub fn text(findings: &[Finding], fix: bool) -> String {
@@ -853,6 +889,23 @@ pub fn unresolved(findings: &[Finding]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_claude_allow_rules_are_reported_not_written() {
+        let path = Path::new("settings.json");
+        assert_eq!(claude_allow_finding(path, 0, 20, true), None);
+        // No rule at all is a choice (`--no-allow`) unless the registration is being repaired.
+        assert_eq!(claude_allow_finding(path, 20, 20, false), None);
+        let repaired = claude_allow_finding(path, 20, 20, true).unwrap();
+        assert!(
+            repaired.contains("the SecondBrain allow rules are missing")
+                && repaired.contains("sb mcp install --client claude-code")
+                && repaired.contains("does not change permissions"),
+            "{repaired}"
+        );
+        let partial = claude_allow_finding(path, 3, 20, false).unwrap();
+        assert!(partial.contains("3 of 20"), "{partial}");
+    }
 
     fn only(existing: &[&str]) -> impl Fn(&Path) -> bool {
         let set: HashSet<std::path::PathBuf> = existing.iter().map(Into::into).collect();
