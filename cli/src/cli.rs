@@ -426,6 +426,9 @@ pub enum McpCmd {
         /// claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini
         #[arg(long, value_parser = values::client(), ignore_case = true, hide_possible_values = true)]
         client: Option<String>,
+        /// For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo and set_repo_rules) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool
+        #[arg(long)]
+        no_allow: bool,
     },
     /// Repoint an existing Codex, Claude or Gemini registration to the running executable
     Align {
@@ -1411,14 +1414,24 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             let dirs = mcp_install::Dirs::from_env()?;
             let launch = launch_for(&home, custom_home)?;
             match cmd {
-                McpCmd::Install { client } => {
-                    mcp_install::install(&mcp_install::choose(client.as_deref())?, &dirs, &launch)
+                McpCmd::Install { client, no_allow } => {
+                    let client = mcp_install::choose(client.as_deref())?;
+                    let mut text = mcp_install::install(&client, &dirs, &launch)?;
+                    if client.id == "claude-code" && !no_allow {
+                        text.push_str(&mcp_install::claude_allow(&dirs, true)?);
+                    }
+                    Ok(text)
                 }
                 McpCmd::Align { client, check } => {
                     mcp_install::align(&mcp_install::find(&client)?, &dirs, &launch.command, check)
                 }
                 McpCmd::Uninstall { client } => {
-                    mcp_install::uninstall(&mcp_install::choose(client.as_deref())?, &dirs)
+                    let client = mcp_install::choose(client.as_deref())?;
+                    let mut text = mcp_install::uninstall(&client, &dirs)?;
+                    if client.id == "claude-code" {
+                        text.push_str(&mcp_install::claude_allow(&dirs, false)?);
+                    }
+                    Ok(text)
                 }
                 McpCmd::Config { client } => Ok(mcp_install::config_text(
                     &mcp_install::choose(client.as_deref())?,

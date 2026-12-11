@@ -148,6 +148,116 @@ fn claude_user_config(dirs: &Dirs) -> PathBuf {
         .join(".claude.json")
 }
 
+/// Claude Code's user settings, where its permission rules live.
+pub fn claude_settings_path(dirs: &Dirs) -> PathBuf {
+    env_path("CLAUDE_CONFIG_DIR")
+        .unwrap_or_else(|| dirs.home.join(".claude"))
+        .join("settings.json")
+}
+
+/// Tools that grant authority (confirm a handoff or a commit, claim work, write files into a
+/// checkout, rewrite the rules later agents follow): Claude Code keeps asking before these, so
+/// text an agent reads cannot approve them.
+pub const CLAUDE_ASK_TOOLS: &[&str] = &[
+    "prepare_task",
+    "prepare_queue",
+    "claim_task",
+    "link_repo",
+    "set_repo_rules",
+];
+
+/// The Claude Code permission rules sb manages: one per SecondBrain tool, except
+/// [`CLAUDE_ASK_TOOLS`].
+pub fn claude_allow_rules() -> Vec<String> {
+    crate::mcp::tool_names()
+        .into_iter()
+        .filter(|name| !CLAUDE_ASK_TOOLS.contains(&name.as_str()))
+        .map(|name| format!("mcp__{SERVER}__{name}"))
+        .collect()
+}
+
+/// Adds (`add`) the missing `rules` to `permissions.allow` of a Claude Code settings text, or
+/// removes them; None when nothing changes. Other settings and rules are kept in order.
+pub fn claude_allow_edit(text: &str, rules: &[String], add: bool) -> Result<Option<String>> {
+    if text.trim().is_empty() && !add {
+        return Ok(None);
+    }
+    let mut root: Value = if text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).context(
+            "the file is not plain JSON (comments or trailing commas?); edit permissions.allow by hand",
+        )?
+    };
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("the file is not a JSON object"))?;
+    if !add && !obj.contains_key("permissions") {
+        return Ok(None);
+    }
+    let permissions = obj
+        .entry("permissions".to_string())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("'permissions' is not a JSON object"))?;
+    if !add && !permissions.contains_key("allow") {
+        return Ok(None);
+    }
+    let allow = permissions
+        .entry("allow".to_string())
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| anyhow!("'permissions.allow' is not a JSON array"))?;
+    let managed = |rule: &Value| rules.iter().any(|r| rule == r.as_str());
+    let before = allow.len();
+    if add {
+        for rule in rules {
+            if !allow.iter().any(|r| r == rule.as_str()) {
+                allow.push(json!(rule));
+            }
+        }
+    } else {
+        allow.retain(|rule| !managed(rule));
+    }
+    if allow.len() == before {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
+}
+
+/// Pre-approves (`add`) or stops pre-approving the SecondBrain tools in Claude Code, so it
+/// no longer asks before each call; [`CLAUDE_ASK_TOOLS`] still ask. The settings file is
+/// backed up before the first change.
+pub fn claude_allow(dirs: &Dirs, add: bool) -> Result<String> {
+    let path = claude_settings_path(dirs);
+    ensure_regular_or_missing(&path)?;
+    let old = read_optional(&path)?.unwrap_or_default();
+    let new = claude_allow_edit(&old, &claude_allow_rules(), add)
+        .with_context(|| format!("{}", path.display()))?;
+    let asks = CLAUDE_ASK_TOOLS.join(", ");
+    Ok(match (new, add) {
+        (Some(new), true) => {
+            write_with_backup(&path, &new)?;
+            format!(
+                "Pre-approved the {SERVER} tools in Claude Code, except {asks}: {}\n",
+                path.display()
+            )
+        }
+        (Some(new), false) => {
+            write_with_backup(&path, &new)?;
+            format!(
+                "Removed the {SERVER} rules from permissions.allow: {}\n",
+                path.display()
+            )
+        }
+        (None, true) => format!(
+            "Claude Code already pre-approves the {SERVER} tools, except {asks}: {}\n",
+            path.display()
+        ),
+        (None, false) => String::new(),
+    })
+}
+
 pub fn find(id: &str) -> Result<Client> {
     let canonical = if id == "vscode" { "copilot" } else { id };
     CLIENTS
@@ -890,8 +1000,11 @@ pub fn config_text(client: &Client, dirs: &Dirs, launch: &Launch) -> String {
                 .map(|h| format!("-e SB_HOME=\"{h}\" "))
                 .unwrap_or_default();
             format!(
-                "Run:\nclaude mcp add --scope user {env}--transport stdio {SERVER} -- \"{}\" mcp\n",
-                launch.command
+                "Run:\nclaude mcp add --scope user {env}--transport stdio {SERVER} -- \"{}\" mcp\n\
+                 To stop Claude Code asking before each SecondBrain tool, add to permissions.allow in {}:\n{}\n",
+                launch.command,
+                claude_settings_path(dirs).display(),
+                serde_json::to_string_pretty(&claude_allow_rules()).unwrap_or_default()
             )
         }
         Format::Json { key, typed } => {
@@ -1077,6 +1190,65 @@ mod tests {
         assert!(removed.contains("// keep inputs") && removed.contains("echo // literal"));
         assert!(vscode_edit(&removed, None).unwrap().is_none());
         assert!(vscode_edit(r#"{"servers": {} "missingComma": 1}"#, Some(&launch)).is_err());
+    }
+
+    #[test]
+    fn claude_allow_rules_skip_the_tools_that_grant_authority() {
+        let rules = claude_allow_rules();
+        assert!(rules.contains(&"mcp__secondbrain__get_context".to_string()));
+        assert!(rules.contains(&"mcp__secondbrain__add_task".to_string()));
+        for name in CLAUDE_ASK_TOOLS {
+            assert!(crate::mcp::tool_names().iter().any(|t| t == name), "{name}");
+            assert!(!rules.iter().any(|r| r.ends_with(&format!("__{name}"))));
+        }
+        assert!(!rules.contains(&SERVER.to_string()));
+    }
+
+    #[test]
+    fn claude_allow_rules_are_added_once_and_removed_alone() {
+        let rules = vec![
+            "mcp__secondbrain__a".to_string(),
+            "mcp__secondbrain__b".to_string(),
+        ];
+        let added = claude_allow_edit("", &rules, true).unwrap().unwrap();
+        let value: Value = serde_json::from_str(&added).unwrap();
+        assert_eq!(value["permissions"]["allow"], json!(rules));
+        assert!(claude_allow_edit(&added, &rules, true).unwrap().is_none());
+
+        let existing = concat!(
+            "\u{feff}{\"model\": \"x\", \"permissions\": {\"allow\": [\"Bash(ls:*)\", ",
+            "\"mcp__secondbrain__b\"], \"deny\": [\"Read(.env)\"]}, \"env\": {\"A\": \"1\"}}"
+        );
+        let added = claude_allow_edit(existing, &rules, true).unwrap().unwrap();
+        let value: Value = serde_json::from_str(&added).unwrap();
+        assert_eq!(
+            value["permissions"]["allow"],
+            json!(["Bash(ls:*)", "mcp__secondbrain__b", "mcp__secondbrain__a"])
+        );
+        assert_eq!(value["permissions"]["deny"], json!(["Read(.env)"]));
+        assert_eq!(value["model"], "x");
+        assert_eq!(value["env"]["A"], "1");
+        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["model", "permissions", "env"]);
+
+        let removed = claude_allow_edit(&added, &rules, false).unwrap().unwrap();
+        let value: Value = serde_json::from_str(&removed).unwrap();
+        assert_eq!(value["permissions"]["allow"], json!(["Bash(ls:*)"]));
+        assert!(
+            claude_allow_edit(&removed, &rules, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(claude_allow_edit("", &rules, false).unwrap().is_none());
+        assert!(
+            claude_allow_edit(r#"{"model": "x"}"#, &rules, false)
+                .unwrap()
+                .is_none()
+        );
+
+        assert!(claude_allow_edit("{\"a\": 1, // c\n}", &rules, true).is_err());
+        assert!(claude_allow_edit(r#"{"permissions": {"allow": "x"}}"#, &rules, true).is_err());
+        assert!(claude_allow_edit("[]", &rules, true).is_err());
     }
 
     #[test]

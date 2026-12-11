@@ -671,6 +671,14 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The names of the tools the server offers.
+pub fn tool_names() -> Vec<String> {
+    tools()
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(String::from))
+        .collect()
+}
+
 /// The rows of the MCP tools table in COMMANDS.md, built from `tools()` and `EXAMPLES`.
 /// Fails when a tool or parameter has no description or no example, or when an example
 /// is not a JSON object of the tool's own parameters with every required one.

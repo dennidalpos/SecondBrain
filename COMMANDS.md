@@ -277,6 +277,7 @@ The publication scan includes unpublished commit messages and changed Git blobs.
 | `sb mcp` | Run the MCP server on standard input and output, or register it with a client | `sb mcp` |
 | `sb mcp install` | Add `sb mcp` to a client's configuration (asked when --client is omitted) | `sb mcp install --client codex` |
 | ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client codex` |
+| ↳ `--no-allow` | For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo and set_repo_rules) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool | `sb mcp install --no-allow` |
 | `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client codex` |
 | ↳ `--client <CLIENT>` | codex, claude-desktop, claude-code or gemini (required) | `sb mcp align --client codex` |
 | ↳ `--check` | Check the existing registration without writing | `sb mcp align --client codex --check` |
