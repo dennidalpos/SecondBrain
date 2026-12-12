@@ -51,6 +51,10 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
 }
 
 pub(crate) fn write_atomic_bytes(path: &Path, content: &[u8]) -> Result<()> {
+    write_atomic_inner(path, content, false)
+}
+
+fn write_atomic_inner(path: &Path, content: &[u8], _private: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
@@ -59,11 +63,15 @@ pub(crate) fn write_atomic_bytes(path: &Path, content: &[u8]) -> Result<()> {
     let tmp = PathBuf::from(tmp);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    // Keep the mode of a file being replaced, so a private (0600) file stays private. The
-    // temporary file starts as 0600 and takes that mode before any content is written, so the
-    // new content is never readable by others, even for a moment.
+    // Set permissions before writing. A context backup must stay private even
+    // on first creation or when replacing a previously permissive backup.
     #[cfg(unix)]
-    let existing = fs::metadata(path).ok().map(|m| m.permissions());
+    let existing = if _private {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::Permissions::from_mode(0o600))
+    } else {
+        fs::metadata(path).ok().map(|m| m.permissions())
+    };
     #[cfg(unix)]
     if existing.is_some() {
         use std::os::unix::fs::OpenOptionsExt;
@@ -622,7 +630,13 @@ impl Dossier {
         if text.trim().is_empty() {
             bail!("replacement context must contain non-whitespace text");
         }
-        self.with_lock(|| self.write_context(text))
+        self.with_lock(|| {
+            if let Some(previous) = read_optional(&self.dir.join("context.md"))? {
+                write_atomic_inner(&self.dir.join("context.md.bak"), previous.as_bytes(), true)
+                    .context("backing up context.md before replacement")?;
+            }
+            self.write_context(text)
+        })
     }
 
     pub fn set_initial_context(&self, text: &str) -> Result<()> {

@@ -1052,7 +1052,29 @@ fn mcp_can_onboard_a_checkout_and_preserve_initial_context_on_retries() {
 }
 
 #[test]
-fn cli_and_mcp_reject_blank_context_replacements() {
+#[cfg(unix)]
+fn context_backup_is_private_on_creation_and_replacement() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home {
+        root: temp("context-backup-mode"),
+    };
+    let repo = git_repo("https://example.invalid/fixtures/context-backup-mode.git");
+    home.init().unwrap();
+    sb(&home.root, &repo, &["add"]);
+    let dossier = home.resolve_repo(None, &repo).unwrap();
+    let backup = dossier.dir.join("context.md.bak");
+    let mode = || fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+    dossier.set_context("First").unwrap();
+    dossier.set_context("Second").unwrap();
+    assert_eq!(mode(), 0o600);
+    fs::set_permissions(&backup, fs::Permissions::from_mode(0o644)).unwrap();
+    dossier.set_context("Third").unwrap();
+    assert_eq!(mode(), 0o600);
+}
+
+#[test]
+fn cli_and_mcp_protect_context_on_replacement() {
     use std::io::Write;
     use std::process::Stdio;
 
@@ -1115,8 +1137,20 @@ fn cli_and_mcp_reject_blank_context_replacements() {
         );
         assert_eq!(fs::read(&path).unwrap(), original);
     }
+    let backup = dossier.dir.join("context.md.bak");
+    assert!(!backup.exists());
     assert_eq!(mcp_set("Updated project notes")["isError"], false);
     assert_eq!(fs::read(&path).unwrap(), b"Updated project notes\n");
+    assert_eq!(fs::read(&backup).unwrap(), original);
+    assert!(cli_set("Latest notes").status.success());
+    assert_eq!(fs::read(&backup).unwrap(), b"Updated project notes\n");
+
+    fs::rename(&backup, dossier.dir.join("saved.bak")).unwrap();
+    fs::create_dir(&backup).unwrap();
+    assert!(!cli_set("Blocked CLI update").status.success());
+    assert_eq!(fs::read(&path).unwrap(), b"Latest notes\n");
+    assert_eq!(mcp_set("Blocked MCP update")["isError"], true);
+    assert_eq!(fs::read(&path).unwrap(), b"Latest notes\n");
 }
 
 #[test]

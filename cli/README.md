@@ -179,6 +179,8 @@ To recover edits, inspect the checkpoint's `state.json` and use a separate check
 
 Checkpoints capture what SecondBrain sees at those entry points. Git supplies commit history and its local reflog. Changes made and discarded entirely between observations leave no checkpoint. Use `sb context --set` when you want to save written notes such as decisions or remaining questions.
 
+Both `sb context --set` and MCP `set_context` replace the entire context. Before replacing an existing file, they save its contents to `context.md.bak` in the same dossier. If the backup fails, the current context stays intact. Only one previous version is kept. To recover it, read the backup and pass its contents to `sb context --set`.
+
 ## Unattended runs
 
 ```sh

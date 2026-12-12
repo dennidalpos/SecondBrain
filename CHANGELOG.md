@@ -5,6 +5,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ## [Unreleased]
 
 ### Added
+- `sb context --set` and MCP `set_context` save the previous context in `context.md.bak` and stop if the backup fails.
 - `sb mcp install --client claude-code` pre-approves the SecondBrain tools: it adds one `mcp__secondbrain__<tool>` rule per tool to `permissions.allow` in the Claude Code user `settings.json`, so a fresh install no longer asks before each tool call. Claude Code still asks before `prepare_task`, `prepare_queue`, `claim_task`, `link_repo` and `set_repo_rules`, so a prompt injection cannot confirm a handoff or commit, or rewrite the repository rules, on its own. Other settings are kept and the file is backed up first; `--no-allow` skips it, and `sb mcp uninstall` removes only those rules.
 
 ### Changed
