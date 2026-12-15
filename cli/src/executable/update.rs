@@ -352,7 +352,7 @@ pub(crate) fn start(
     let installed =
         file_build(&exe).context("the installed executable has no valid build marker")?;
     let mut rejected = consent::rejected(&exe)?;
-    let trusted = || {
+    let consent_note = || {
         requested.map(|_| {
             format!(
                 "Trusted local builds from {} for {}. Run sb start to check for updates.\n",
@@ -403,8 +403,8 @@ pub(crate) fn start(
                 None,
             )??));
         }
-        return Ok(match trusted() {
-            Some(trusted) => Started::Shown(format!("{trusted}{note}")),
+        return Ok(match consent_note() {
+            Some(consent) => Started::Shown(format!("{consent}{note}")),
             None => Started::Dashboard { note },
         });
     }
@@ -421,7 +421,7 @@ pub(crate) fn start(
                 return Err(failure);
             }
             if installed == embedded {
-                return Ok(trusted().map_or_else(dashboard, Started::Shown));
+                return Ok(consent_note().map_or_else(dashboard, Started::Shown));
             }
             return Ok(Started::Shown(launch(
                 &exe,
