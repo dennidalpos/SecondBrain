@@ -21,6 +21,7 @@ After changing command or parameter help in `cli/src/cli.rs`, or an MCP tool, it
 Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security.
 
 ## Agent workflow
+- A session in this checkout, from an IDE or an agent, is only for configuring and updating `sb` itself. Do not execute, prepare or claim tasks of other linked repositories, and do not create tasks in their dossiers. That work belongs in a session opened in the repository's own checkout. Never work around the `sb` guard that refuses changes to another repository's tasks from here.
 - After the initial request, resolve any open choices and required permissions through the client's structured question tool before starting or claiming a task. Offer concrete options when reasonable paths differ, and wait for every outstanding answer. Record the owner's confirmed interview with `sb task prepare` or MCP `prepare_task`.
 - Define the result and how to verify it before acting. Check the actual repository or task state and record the evidence before marking work done. Resume from SecondBrain tasks, Git and saved checkpoints.
 - Use a separate reviewer or bounded delegation when it adds an independent check or handles a separable task. Keep scope and permissions explicit. Escalate repeated failures, missing evidence and decisions reserved for the owner.
