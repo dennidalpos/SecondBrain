@@ -24,6 +24,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The release workflow builds without write or signing permissions (only license files inside each crate are packaged); a separate job attests and uploads the archives. CI checkouts no longer keep the token.
 
 ### Fixed
+- The MCP tools `claim_task` and `get_context` reject a `minutes` or `budget` that is not a non-negative integer, which they used to replace in silence with the default; `claim_task` and `sb task claim` report a zero-minute lease as the one minute it lasts.
+- A remote in the `host:path` form with an `@` in the path keeps its repository identity instead of falling back to a local one.
 - Local checkpoints work when the dossier lives in a Git-ignored folder inside the checkout, such as the default `repo_data` in the SecondBrain checkout: sb records them when Git ignores the dossier and its checkpoint folder and tracks nothing in it, and still refuses a dossier that would show up in the checkout's own status and patches.
 - `sb doctor` reports SecondBrain allow rules missing from the Claude Code settings: a partial set (an older install), or none beside a broken registration that `--fix` re-registers. It never writes them, since they are permission settings and `--no-allow` leaves them out on purpose; `sb mcp install --client claude-code` adds them.
 - `SB_COLOR=never` and `SB_COLOR=always` also apply to `--help` and argument errors, which followed only `NO_COLOR` before.

@@ -928,6 +928,8 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     Ok(ops::task_list_text(&tasks))
                 }
                 TaskCmd::Claim { id, by, minutes } => {
+                    // The lease is at least a minute; report the length actually used.
+                    let minutes = minutes.max(1);
                     let t = d.claim_task(id, &by, minutes)?;
                     let mut out = format!("Claimed {} for {minutes} min\n", t.summary());
                     crate::checkpoint::after_task(

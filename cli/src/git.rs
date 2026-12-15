@@ -128,7 +128,10 @@ pub fn normalize_remote(url: &str) -> Option<String> {
             s = format!("{}{}", &s[..colon], &s[slash..]);
         }
     } else {
-        if let Some(at) = s.find('@') {
+        // In `user@host:path` the user part ends before the first ':'; an '@' in the path stays.
+        if let Some(at) = s.find('@')
+            && s.find(':').is_none_or(|colon| at < colon)
+        {
             s = s[at + 1..].to_string();
         }
         let colon = s.find(':')?;
@@ -156,6 +159,14 @@ mod tests {
         assert_eq!(
             normalize_remote("ssh://git@github.com:22/owner/name/"),
             want
+        );
+        assert_eq!(
+            normalize_remote("git@example.com:team/tool@v2.git"),
+            Some("example.com/team/tool@v2".to_string())
+        );
+        assert_eq!(
+            normalize_remote("example.com:team/tool@v2"),
+            Some("example.com/team/tool@v2".to_string())
         );
         assert_eq!(normalize_remote("C:\\repos\\name"), None);
         assert_eq!(normalize_remote("/srv/git/name.git"), None);

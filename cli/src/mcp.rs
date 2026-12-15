@@ -943,10 +943,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         "get_context" => ops::context_at(
             home,
             &home.resolve_repo(repo, cwd)?,
-            args["budget"]
-                .as_u64()
-                .map(|b| b as usize)
-                .filter(|b| *b > 0),
+            opt_u32("budget")?.map(|b| b as usize).filter(|b| *b > 0),
             false,
             crate::checkpoint::location(cwd, repo),
         ),
@@ -1106,7 +1103,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         )),
         "claim_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let minutes = args["minutes"].as_u64().unwrap_or(30);
+            let minutes = u64::from(opt_u32("minutes")?.unwrap_or(30).max(1));
             let t = d.claim_task(id_arg()?, &str_arg("by")?, minutes)?;
             let mut out = format!("Claimed {} for {minutes} min\n", t.summary());
             crate::checkpoint::after_task(&d, crate::checkpoint::location(cwd, repo), &t, &mut out);

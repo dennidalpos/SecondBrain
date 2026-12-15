@@ -963,12 +963,22 @@ fn mcp_round_trip() {
     assert!(text.contains("Acceptance command: cargo check"), "{text}");
     let (_, text) = tool(10, "ready_tasks", json!({"repo":"mcp"}));
     assert!(text.contains("#2  todo") && !text.contains("#3"), "{text}");
-    let (err, _) = tool(
+    for bad in [json!("60"), json!(-5), json!(1.5)] {
+        let (err, text) = tool(
+            11,
+            "claim_task",
+            json!({"repo":"mcp","id":2,"by":"in-chat","minutes":bad}),
+        );
+        assert!(err && text.contains("minutes must be"), "{text}");
+        let (err, text) = tool(11, "get_context", json!({"repo":"mcp","budget":bad}));
+        assert!(err && text.contains("budget must be"), "{text}");
+    }
+    let (err, text) = tool(
         11,
         "claim_task",
-        json!({"repo":"mcp","id":2,"by":"in-chat"}),
+        json!({"repo":"mcp","id":2,"by":"in-chat","minutes":0}),
     );
-    assert!(!err);
+    assert!(!err && text.contains("for 1 min"), "{text}");
     for name in ["update_task", "release_task"] {
         let (err, text) = tool(
             12,
@@ -2224,7 +2234,13 @@ fn task_graph_ready_claim_and_release() {
     assert!(err.contains("not ready"), "{err}");
 
     // One claimer wins; the task is held until released.
-    sb(&home, &repo, &["task", "claim", "1", "--by", "agent-a"]);
+    // A zero-minute lease lasts a minute, and the message says so.
+    let out = sb(
+        &home,
+        &repo,
+        &["task", "claim", "1", "--by", "agent-a", "--minutes", "0"],
+    );
+    assert!(out.contains("for 1 min"), "{out}");
     let err = sb_err(&home, &repo, &["task", "claim", "1", "--by", "agent-b"]);
     assert!(
         err.contains("not ready") && err.contains("agent-a"),
