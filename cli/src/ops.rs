@@ -736,22 +736,24 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Deletes a dossier after copying it to `<home>/backups/<dossier>-<time>/`. A dossier that
-/// still records an existing folder is refused: `sb unlink` it there first.
-pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<String> {
-    home.require()?;
-    let target = home.resolve_repo(Some(spec), cwd)?;
-    let identity = &target.meta.identity;
+/// The existing folders among `paths`, recorded for `d`, split the way `sb forget` sees them:
+/// those that still hold the dossier (a checkout of it, or a folder that is not a Git
+/// repository) and those that are now a checkout of another repository, with its identity.
+/// A recorded folder that is gone is in neither list.
+pub(crate) fn existing_checkouts<'a>(
+    d: &Dossier,
+    paths: &'a [String],
+) -> (Vec<&'a String>, Vec<(&'a String, String)>) {
     // A recorded folder that is now a checkout of another repository (its remote changed, or
     // the path was reused) is stale: it no longer belongs to this dossier, so it does not hold
     // the forget back, and neither that checkout nor its dossier is touched.
-    let mut live: Vec<&String> = Vec::new();
-    let mut reused: Vec<(&String, String)> = Vec::new();
-    for p in target.meta.paths.iter().filter(|p| Path::new(p).is_dir()) {
+    let mut live = Vec::new();
+    let mut reused = Vec::new();
+    for p in paths.iter().filter(|p| Path::new(p).is_dir()) {
         match git::repo_root(Path::new(p)) {
             Some(root) => {
                 let actual = git::identity(&root);
-                if target.matches_checkout(&actual, &root) {
+                if d.matches_checkout(&actual, &root) {
                     live.push(p);
                 } else {
                     reused.push((p, actual));
@@ -760,6 +762,16 @@ pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<Stri
             None => live.push(p),
         }
     }
+    (live, reused)
+}
+
+/// Deletes a dossier after copying it to `<home>/backups/<dossier>-<time>/`. A dossier that
+/// still records an existing folder is refused: `sb unlink` it there first.
+pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<String> {
+    home.require()?;
+    let target = home.resolve_repo(Some(spec), cwd)?;
+    let identity = &target.meta.identity;
+    let (live, reused) = existing_checkouts(&target, &target.meta.paths);
     if !live.is_empty() {
         bail!(
             "{identity} is still linked to {}; run `sb unlink` there first (the dossier stays), then forget it",

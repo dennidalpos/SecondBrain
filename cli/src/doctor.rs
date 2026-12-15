@@ -378,7 +378,7 @@ fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {
                 format!("same identity as {other}: merge the two dossiers by hand"),
             );
         }
-        for root in paths(&mut d, cx)? {
+        for root in paths(home, &mut d, cx)? {
             linked_files(&identity, &root, &body, cx);
         }
         tasks(&d, cx);
@@ -404,8 +404,9 @@ fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {
 }
 
 /// Drops recorded checkout folders that are gone, not repositories any more, or listed twice.
-fn paths(d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::PathBuf>> {
+fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::PathBuf>> {
     let identity = d.meta.identity.clone();
+    let mut reused: Vec<(String, String)> = Vec::new();
     let mut keep: Vec<String> = Vec::new();
     let mut verified = Vec::new();
     let mut known = HashSet::new();
@@ -458,7 +459,12 @@ fn paths(d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::PathBuf>> {
             }
             Some(root) => {
                 let actual = git::identity(&root);
-                if checkout_key(&ops::native_path(&root)) != checkout_key(&p)
+                if !d.matches_checkout(&actual, &root)
+                    && recorded_by(home, &actual, &[p.as_str(), &ops::native_path(&root)])
+                {
+                    // Reported once every folder is known, since the advice depends on them all.
+                    reused.push((p.clone(), actual));
+                } else if checkout_key(&ops::native_path(&root)) != checkout_key(&p)
                     || !d.matches_checkout(&actual, &root)
                 {
                     cx.manual(
@@ -474,11 +480,38 @@ fn paths(d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::PathBuf>> {
         }
         keep.push(p);
     }
+    // The folders `sb forget` will see: this run drops the stale ones only with --fix.
+    let remaining = if changed && cx.fix {
+        &keep
+    } else {
+        &d.meta.paths
+    };
+    let (live, _) = ops::existing_checkouts(d, remaining);
+    for (p, actual) in reused {
+        let text = if live.is_empty() {
+            format!(
+                "{p} is now a checkout of {actual}, whose dossier records it too, and {identity} has no other checkout: if {identity} is no longer used, `sb forget {identity}` deletes its dossier after a backup and leaves the folder and the {actual} dossier untouched (preview with `--dry-run`)"
+            )
+        } else {
+            format!(
+                "{p} no longer matches the recorded checkout for {identity} (found {actual}); verify the Git root and remote before relinking"
+            )
+        };
+        cx.manual(&identity, text);
+    }
     if changed && cx.fix {
         d.meta.paths = keep;
         d.save_meta()?;
     }
     Ok(verified)
+}
+
+/// True when the dossier of `identity` records one of `folders`.
+fn recorded_by(home: &Home, identity: &str, folders: &[&str]) -> bool {
+    match home.find(identity) {
+        Ok(Some(other)) => folders.iter().any(|f| other.has_path(f)),
+        _ => false,
+    }
 }
 
 /// True when `path` cannot be checked because the drive or share holding it is not there, so a

@@ -184,6 +184,81 @@ fn reports_what_needs_a_decision() {
 }
 
 #[test]
+fn suggests_forget_for_a_folder_that_now_belongs_to_another_dossier() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/upstream.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    // The checkout moves to a fork, which is linked too: the folder is in both dossiers.
+    let set_url = |dir: &Path, url: &str| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["remote", "set-url", "origin", url])
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    set_url(&repo, "https://github.com/acme/fork.git");
+    sb(&home, &repo, &["add"]);
+
+    let found = check(&home, &dirs(), true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].state, State::Manual);
+    assert_eq!(found[0].scope, "github.com/acme/upstream");
+    assert!(
+        found[0]
+            .text
+            .contains("now a checkout of github.com/acme/fork")
+            && found[0]
+                .text
+                .contains("`sb forget github.com/acme/upstream`"),
+        "{found:?}"
+    );
+
+    // Following the advice clears the finding and keeps the fork's dossier.
+    sb(&home, &repo, &["forget", "github.com/acme/upstream"]);
+    assert!(check(&home, &dirs(), false).is_empty());
+    assert!(sb(&home, &repo, &["repos"]).contains("github.com/acme/fork"));
+}
+
+#[test]
+fn does_not_suggest_forget_while_another_checkout_still_holds_the_dossier() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/upstream.git");
+    let other = git_repo("https://github.com/acme/upstream.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    sb(&home, &other, &["add"]);
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/acme/fork.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    sb(&home, &repo, &["add"]);
+
+    let found = check(&home, &dirs(), false);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].state, State::Manual);
+    assert!(
+        found[0].text.contains("found github.com/acme/fork")
+            && !found[0].text.contains("sb forget"),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn repairs_an_mcp_entry_that_points_nowhere() {
     let home = temp("home");
     let repo = git_repo("https://github.com/acme/mcp.git");
