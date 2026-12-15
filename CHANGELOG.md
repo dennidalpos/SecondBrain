@@ -24,6 +24,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The release workflow builds without write or signing permissions (only license files inside each crate are packaged); a separate job attests and uploads the archives. CI checkouts no longer keep the token.
 
 ### Fixed
+- `sb forget` deletes a dossier whose recorded folder is now a checkout of another repository (its remote moved to a fork, or the path was reused), naming the folder and leaving it and its dossier untouched; it used to refuse and point to `sb unlink`, which would have unlinked the other repository.
 - The MCP tools `claim_task` and `get_context` reject a `minutes` or `budget` that is not a non-negative integer, which they used to replace in silence with the default; `claim_task` and `sb task claim` report a zero-minute lease as the one minute it lasts.
 - A remote in the `host:path` form with an `@` in the path keeps its repository identity instead of falling back to a local one.
 - Local checkpoints work when the dossier lives in a Git-ignored folder inside the checkout, such as the default `repo_data` in the SecondBrain checkout: sb records them when Git ignores the dossier and its checkpoint folder and tracks nothing in it, and still refuses a dossier that would show up in the checkout's own status and patches.

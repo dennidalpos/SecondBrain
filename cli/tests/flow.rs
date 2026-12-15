@@ -4011,6 +4011,58 @@ fn forget_deletes_an_unused_dossier_after_a_backup() {
 }
 
 #[test]
+fn forget_skips_a_recorded_folder_that_now_belongs_to_another_repository() {
+    let home = temp("forget-reused-home");
+    let repo = git_repo("https://github.com/o/upstream.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    // The checkout moves to a fork: its folder is now recorded in both dossiers.
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/o/fork.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    sb(&home, &repo, &["add"]);
+    let agents = fs::read_to_string(repo.join("AGENTS.md")).unwrap();
+
+    let dry = sb(
+        &home,
+        &repo,
+        &["forget", "github.com/o/upstream", "--dry-run"],
+    );
+    assert!(
+        dry.contains("now a checkout of github.com/o/fork") && dry.contains("Would delete"),
+        "{dry}"
+    );
+    let out = sb(&home, &repo, &["forget", "github.com/o/upstream"]);
+    assert!(
+        out.contains("now a checkout of github.com/o/fork") && out.contains("Deleted"),
+        "{out}"
+    );
+    let repos = sb(&home, &repo, &["repos"]);
+    assert!(
+        !repos.contains("o/upstream") && repos.contains("o/fork"),
+        "{repos}"
+    );
+    // The checkout and the fork's dossier are untouched.
+    assert_eq!(fs::read_to_string(repo.join("AGENTS.md")).unwrap(), agents);
+    assert!(sb(&home, &repo, &["context"]).contains("github.com/o/fork"));
+
+    // The fork still uses the folder, so its own dossier is refused.
+    let err = sb_err(&home, &repo, &["forget", "github.com/o/fork"]);
+    assert!(err.contains("still linked"), "{err}");
+}
+
+#[test]
 fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
     let home = temp("prepare-mcp-home");
     let repo = git_repo("https://example.invalid/fixtures/prepare-mcp.git");

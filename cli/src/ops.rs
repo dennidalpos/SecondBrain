@@ -742,12 +742,24 @@ pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<Stri
     home.require()?;
     let target = home.resolve_repo(Some(spec), cwd)?;
     let identity = &target.meta.identity;
-    let live: Vec<&String> = target
-        .meta
-        .paths
-        .iter()
-        .filter(|p| Path::new(p).is_dir())
-        .collect();
+    // A recorded folder that is now a checkout of another repository (its remote changed, or
+    // the path was reused) is stale: it no longer belongs to this dossier, so it does not hold
+    // the forget back, and neither that checkout nor its dossier is touched.
+    let mut live: Vec<&String> = Vec::new();
+    let mut reused: Vec<(&String, String)> = Vec::new();
+    for p in target.meta.paths.iter().filter(|p| Path::new(p).is_dir()) {
+        match git::repo_root(Path::new(p)) {
+            Some(root) => {
+                let actual = git::identity(&root);
+                if target.matches_checkout(&actual, &root) {
+                    live.push(p);
+                } else {
+                    reused.push((p, actual));
+                }
+            }
+            None => live.push(p),
+        }
+    }
     if !live.is_empty() {
         bail!(
             "{identity} is still linked to {}; run `sb unlink` there first (the dossier stays), then forget it",
@@ -768,11 +780,15 @@ pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<Stri
         .root
         .join("backups")
         .join(format!("{name}-{}", crate::date::now_secs()));
+    let mut notes = String::new();
+    for (p, actual) in &reused {
+        notes.push_str(&format!(
+            "{p} is now a checkout of {actual}, not {identity}; left it and its dossier untouched.\n"
+        ));
+    }
     if dry_run {
         return Ok(format!(
-            "Would delete the dossier of {identity} ({open} open task(s)) after copying it to {}.
-Nothing was changed.
-",
+            "{notes}Would delete the dossier of {identity} ({open} open task(s)) after copying it to {}.\nNothing was changed.\n",
             backup.display()
         ));
     }
@@ -780,8 +796,7 @@ Nothing was changed.
     fs::remove_dir_all(&target.dir)
         .with_context(|| format!("deleting {}", target.dir.display()))?;
     Ok(format!(
-        "Deleted the dossier of {identity} ({open} open task(s)). A copy is in {}.
-",
+        "{notes}Deleted the dossier of {identity} ({open} open task(s)). A copy is in {}.\n",
         backup.display()
     ))
 }
