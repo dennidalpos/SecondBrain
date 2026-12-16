@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb run` no longer lets a task grant the shell builtins `eval`, `exec`, `source`, `.`, `command` and `builtin` or the script hosts `cscript`, `wscript`, `mshta` and `osascript`: like shells and interpreters they run any command, so only `--allow-cmd` allows them.
 - `sb check`, the pre-push hook and `sb sync` read `.sbcheck-ignore` from the Git index, as documented, instead of the working tree: an untracked or Git-ignored copy can no longer silence findings. The report warns when the file is untracked or has unstaged edits; stage it with `git add .sbcheck-ignore` to apply it.
 - `sb run --agent-cmd` needs `--task`, `--limit N` or `--all` (asked for in a terminal), like the known agents. Before, a custom agent command without them ran every ready task without asking.
+- `sb import --pack` no longer trusts the text hash a pack claims for each source: it is derived from the pack's chunks before deduplication and storage, so a damaged or crafted pack cannot skip a different local source as a duplicate or make a later `sb kb add` of unrelated text fail as "already stored". `sb kb add` and later imports compare both hash forms, so the same text is still found once.
 
 ### Fixed
 - `sb mcp install`, `sb mcp uninstall` and the registration check accept a plain JSON client config saved with a UTF-8 byte order mark (common on Windows) and keep the mark on write. Before, install failed with a misleading "comments or trailing commas?" error and the registration was reported missing.

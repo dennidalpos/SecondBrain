@@ -3518,6 +3518,132 @@ fn pack_import_derives_chunk_order_and_tokens_instead_of_trusting_the_pack() {
 }
 
 #[test]
+fn pack_import_derives_the_text_hash_instead_of_trusting_the_pack() {
+    let sender = temp("pack-hash-sender");
+    let target = temp("pack-hash-target");
+    let scratch = temp("pack-hash-scratch");
+    let files = temp("pack-hash-files");
+    let repo = git_repo("https://example.invalid/audit/hash.git");
+    for home in [&sender, &target, &scratch] {
+        sb(home, &repo, &["init"]);
+        sb(home, &repo, &["add", "--no-files"]);
+    }
+    let add = |home: &Path, title: &str, name: &str, body: &str| {
+        let path = files.join(name);
+        fs::write(&path, body).unwrap();
+        sb(
+            home,
+            &repo,
+            &["kb", "add", title, "--text-file", path.to_str().unwrap()],
+        )
+    };
+    let export = |home: &Path, name: &str| {
+        let pack = files.join(name);
+        sb(
+            home,
+            &repo,
+            &[
+                "export",
+                "--format",
+                "sqlite",
+                "--out",
+                pack.to_str().unwrap(),
+            ],
+        );
+        pack
+    };
+    let first_hash = |pack: &Path| -> String {
+        rusqlite::Connection::open(pack)
+            .unwrap()
+            .query_row(
+                "SELECT text_hash FROM sources ORDER BY id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    add(
+        &sender,
+        "Meeting notes",
+        "notes.txt",
+        "Synthetic meeting notes.",
+    );
+    add(
+        &sender,
+        "Second note",
+        "second.txt",
+        "Second synthetic note.",
+    );
+    // The hash of a different source already in the target, and of a text added there later.
+    add(
+        &target,
+        "Design record",
+        "local.txt",
+        "Local design decision record.",
+    );
+    let local_hash = first_hash(&export(&target, "target.sbkb"));
+    let later = "Unrelated text added later.";
+    add(&scratch, "Later", "later.txt", later);
+    let later_hash = first_hash(&export(&scratch, "scratch.sbkb"));
+
+    let pack = export(&sender, "forged.sbkb");
+    let conn = rusqlite::Connection::open(&pack).unwrap();
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM sources ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    conn.execute(
+        "UPDATE sources SET text_hash = ?1 WHERE id = ?2",
+        rusqlite::params![local_hash, ids[0]],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sources SET text_hash = ?1 WHERE id = ?2",
+        rusqlite::params![later_hash, ids[1]],
+    )
+    .unwrap();
+    drop(conn);
+
+    // A forged hash does not make a pack source look like a different local one.
+    let pack_arg = pack.to_str().unwrap();
+    let imported = sb(&target, &repo, &["import", "--pack", pack_arg]);
+    assert!(imported.contains("sources: 2 imported"), "{imported}");
+    let listed = sb(&target, &repo, &["kb", "list"]);
+    assert!(
+        listed.contains("Meeting notes") && listed.contains("Design record"),
+        "{listed}"
+    );
+    // Nor does it block unrelated text added later.
+    let added = add(&target, "Later", "later.txt", later);
+    assert!(!added.contains("already stored"), "{added}");
+    // The same pack again, and the same text again, are still recognised.
+    let again = sb(&target, &repo, &["import", "--pack", pack_arg]);
+    assert!(again.contains("sources: 0 imported"), "{again}");
+    let path = files.join("notes.txt");
+    let dup = sb_err(
+        &target,
+        &repo,
+        &["kb", "add", "Copy", "--text-file", path.to_str().unwrap()],
+    );
+    assert!(dup.contains("already stored"), "{dup}");
+    // A pack exported before the import still merges as already present.
+    let honest = sb(
+        &target,
+        &repo,
+        &[
+            "import",
+            "--pack",
+            files.join("target.sbkb").to_str().unwrap(),
+        ],
+    );
+    assert!(honest.contains("sources: 0 imported"), "{honest}");
+}
+
+#[test]
 fn repository_pack_round_trips_between_homes_and_refuses_unsafe_packs() {
     let home = temp("pack-home");
     let other = temp("pack-other");

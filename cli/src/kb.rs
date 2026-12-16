@@ -343,6 +343,26 @@ fn fnv(text: &str) -> String {
     format!("{:016x}", fnv64(text))
 }
 
+/// A source's hash derived from its chunks. A pack carries chunks, not the original text, so
+/// an imported source is stored under this hash instead of the one the pack claims; `kb add`
+/// and imports compare both forms, so the same text is still found once.
+fn chunks_hash<S: AsRef<str>>(chunks: &[S]) -> String {
+    let joined: Vec<&str> = chunks.iter().map(AsRef::as_ref).collect();
+    fnv(&format!("chunks\u{0}{}", joined.join("\u{0}")))
+}
+
+/// The chunk-derived hash of every stored source.
+fn stored_chunk_hashes(c: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = c.prepare("SELECT source_id, text FROM chunks ORDER BY source_id, ord")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut by_source: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        let (id, text) = row?;
+        by_source.entry(id).or_default().push(text);
+    }
+    Ok(by_source.values().map(|c| chunks_hash(c)).collect())
+}
+
 fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -643,13 +663,15 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
     let origin = new.origin.map(one_line).filter(|o| !o.is_empty());
     let hash = fnv(text);
     let chunks = chunk_text(text);
+    // An imported source is stored under the hash of its chunks.
+    let imported_hash = chunks_hash(&chunks);
 
     let mut conn = connect(d, true)?.expect("created");
     let tx = conn.transaction()?;
     if let Some(existing) = tx
         .query_row(
-            "SELECT id FROM sources WHERE text_hash = ?1",
-            params![hash],
+            "SELECT id FROM sources WHERE text_hash IN (?1, ?2) ORDER BY id LIMIT 1",
+            params![hash, imported_hash],
             |r| r.get::<_, i64>(0),
         )
         .optional()?
@@ -2251,6 +2273,14 @@ pub fn import_new_pack(
     })
 }
 
+/// A pack source's chunks as stored in the pack: `(ord, text, tokens)` in `ord` order.
+fn pack_chunk_rows(src: &Connection, id: i64) -> Result<Vec<(i64, String, i64)>> {
+    let mut stmt =
+        src.prepare("SELECT ord, text, tokens FROM chunks WHERE source_id = ?1 ORDER BY ord")?;
+    let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn import_pack_into(
     home: &Home,
     d: &Dossier,
@@ -2339,6 +2369,16 @@ fn import_pack_into(
             picks.push(row?);
         }
     }
+    // The hash the pack claims is not trusted: a damaged or crafted one could skip a different
+    // local source as a duplicate, or later refuse unrelated text in `kb add`. It is derived
+    // from the pack's own chunks before deduplication and storage.
+    for s in &mut picks {
+        let texts: Vec<String> = pack_chunk_rows(&src, s.id)?
+            .into_iter()
+            .map(|(_, text, _)| text)
+            .collect();
+        s.text_hash = chunks_hash(&texts);
+    }
     let replaced: HashSet<i64> = picks.iter().filter_map(|s| s.supersedes).collect();
     let database = db_path(d);
     let had_database = database.try_exists()?;
@@ -2365,9 +2405,14 @@ fn import_pack_into(
     };
     let existing: HashSet<String> = match view {
         Some(c) if !replace => {
+            // A local source added with `kb add` is stored under the hash of its full text, so
+            // its chunk-derived hash is compared too.
             let mut stmt = c.prepare("SELECT text_hash FROM sources")?;
-            stmt.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<_>>()?
+            let mut known: HashSet<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            known.extend(stored_chunk_hashes(c)?);
+            known
         }
         _ => HashSet::new(),
     };
@@ -2422,13 +2467,7 @@ fn import_pack_into(
         None
     };
     if let Some(tx) = tx {
-        let pack_chunks = |id: i64| -> Result<Vec<(i64, String, i64)>> {
-            let mut stmt = src.prepare(
-                "SELECT ord, text, tokens FROM chunks WHERE source_id = ?1 ORDER BY ord",
-            )?;
-            let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        };
+        let pack_chunks = |id: i64| pack_chunk_rows(&src, id);
         if replace {
             tx.execute_batch("DELETE FROM chunks_fts; DELETE FROM chunks; DELETE FROM sources;")?;
         }
