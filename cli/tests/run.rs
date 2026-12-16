@@ -149,7 +149,8 @@ fn opts(agent_cmd: Option<String>) -> RunOptions {
         agent_cmd,
         task: None,
         limit: None,
-        all: false,
+        // A custom agent command needs --limit, --all or --task like a known agent.
+        all: true,
         model: None,
         effort: None,
         timeout_minutes: 1,
@@ -293,6 +294,7 @@ fn run_commits_done_work_on_its_own_branch() {
         RunOptions {
             dry_run: true,
             limit: Some(1),
+            all: false,
             ..opts(None)
         },
         &mut |_| {},
@@ -315,6 +317,7 @@ fn run_commits_done_work_on_its_own_branch() {
         &repo,
         RunOptions {
             limit: Some(1),
+            all: false,
             ..opts(cmd("write done"))
         },
         &mut |l| lines.push(l.to_string()),
@@ -1018,6 +1021,7 @@ fn a_resumed_run_names_where_its_branch_started() {
             &repo,
             RunOptions {
                 limit: Some(1),
+                all: false,
                 ..opts(Some(format!("\"{}\" write done", agent.display())))
             },
             &mut |_| {},

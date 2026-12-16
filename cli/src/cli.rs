@@ -203,7 +203,7 @@ pub enum Cmd {
         /// claude, codex or gemini (asked when omitted)
         #[arg(long, value_parser = values::agent(), ignore_case = true, hide_possible_values = true)]
         agent: Option<String>,
-        /// Any other agent: a command that reads the prompt on standard input
+        /// Any other agent: a command that reads the prompt on standard input. Like a known agent it needs --task, --limit or --all (asked for in a terminal)
         #[arg(long, conflicts_with = "agent")]
         agent_cmd: Option<String>,
         /// Run only this task

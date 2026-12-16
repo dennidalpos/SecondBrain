@@ -230,7 +230,23 @@ pub fn resolve_choices(
         None => None,
     };
 
-    let count = if opts.task.is_some() {
+    let count = choose_count(opts, ready, interactive, ask)?;
+    Ok(Choices {
+        model,
+        effort,
+        count,
+    })
+}
+
+/// How many ready tasks to run (`None` for all), for a known agent or a custom
+/// `--agent-cmd` alike: `--task`, `--all` or `--limit`, asked in a terminal, required otherwise.
+pub fn choose_count(
+    opts: &RunOptions,
+    ready: usize,
+    interactive: bool,
+    ask: &mut dyn FnMut(&str, &[String]) -> Result<String>,
+) -> Result<Option<usize>> {
+    Ok(if opts.task.is_some() {
         Some(1)
     } else if opts.all {
         None
@@ -254,11 +270,6 @@ pub fn resolve_choices(
         }
     } else {
         bail!("say how many tasks to run with --limit N or --all ({ready} are ready)");
-    };
-    Ok(Choices {
-        model,
-        effort,
-        count,
     })
 }
 
@@ -1374,10 +1385,12 @@ pub fn run(
         (None, None) => ask_agent()?,
     };
     // The queue only starts once the model, the effort and the number of tasks are settled.
-    // A custom agent command owns its own model, so only the limit applies to it.
-    let mut limit = configured_limit;
-    if opts.agent_cmd.is_none() {
-        let interactive = std::io::stdin().is_terminal();
+    // A custom agent command owns its own model, so only the number of tasks applies to it,
+    // and it needs the same explicit choice as a known agent.
+    let interactive = std::io::stdin().is_terminal();
+    let limit = if custom {
+        choose_count(&opts, tasks.len(), interactive, &mut ask_choice)?
+    } else {
         let c = resolve_choices(
             &agent.name,
             &opts,
@@ -1386,16 +1399,16 @@ pub fn run(
             &mut ask_choice,
         )?;
         agent = with_choices(agent, c.model.as_deref(), c.effort.as_deref());
-        limit = c.count;
-        progress(&format!(
-            "Starting with {}, {}",
-            agent.label(),
-            match limit {
-                Some(n) => format!("up to {n} of {} ready task(s)", tasks.len()),
-                None => format!("all {} ready task(s)", tasks.len()),
-            }
-        ));
-    }
+        c.count
+    };
+    progress(&format!(
+        "Starting with {}, {}",
+        agent.label(),
+        match limit {
+            Some(n) => format!("up to {n} of {} ready task(s)", tasks.len()),
+            None => format!("all {} ready task(s)", tasks.len()),
+        }
+    ));
     if opts.sandbox {
         agent = with_sandbox(agent, &opts.sandbox_allow_domain, custom)?;
         progress(
@@ -1940,6 +1953,28 @@ mod tests {
             sandbox_allow_domain: Vec::new(),
             dry_run: false,
         }
+    }
+
+    #[test]
+    fn a_custom_agent_command_needs_an_explicit_task_count() {
+        let never = &mut |_: &str, _: &[String]| -> Result<String> { panic!("asked") };
+        let mut o = opts_for(None, None);
+        o.agent = None;
+        o.agent_cmd = Some("my-agent".into());
+        let e = choose_count(&o, 3, false, never).unwrap_err();
+        assert!(e.to_string().contains("--limit N or --all"), "{e}");
+        o.limit = Some(2);
+        assert_eq!(choose_count(&o, 3, false, never).unwrap(), Some(2));
+        o.limit = None;
+        o.all = true;
+        assert_eq!(choose_count(&o, 3, false, never).unwrap(), None);
+        o.all = false;
+        o.task = Some(7);
+        assert_eq!(choose_count(&o, 3, false, never).unwrap(), Some(1));
+        // In a terminal it is asked, as for a known agent.
+        o.task = None;
+        let ask = &mut |_: &str, _: &[String]| -> Result<String> { Ok("1".into()) };
+        assert_eq!(choose_count(&o, 3, true, ask).unwrap(), Some(1));
     }
 
     #[test]

@@ -85,7 +85,7 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--repo <REPO>` | Limit the search to one repository (default: all) | `sb search "login redirect" --repo sample-project` |
 | `sb run` | Work through open tasks unattended on an sb/run-* branch, with automatic review and correction rounds | `sb run --dry-run` |
 | ↳ `--agent <AGENT>` | claude, codex or gemini (asked when omitted) | `sb run --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--agent-cmd <AGENT_CMD>` | Any other agent: a command that reads the prompt on standard input | `sb run --agent-cmd ./my-agent --limit 1` |
+| ↳ `--agent-cmd <AGENT_CMD>` | Any other agent: a command that reads the prompt on standard input. Like a known agent it needs --task, --limit or --all (asked for in a terminal) | `sb run --agent-cmd ./my-agent --limit 1` |
 | ↳ `--task <TASK>` | Run only this task | `sb run --task 7 --agent codex --model gpt-6.2-sol` |
 | ↳ `--limit <LIMIT>` | Run at most this many tasks | `sb run --limit 3 --agent codex --model gpt-6.2-sol` |
 | ↳ `--all` | Run every ready task | `sb run --all --agent codex --model gpt-6.2-sol` |
