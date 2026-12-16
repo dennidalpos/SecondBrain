@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-16
+
 ### Security
 - `sb kb compact` drops a chunk as an exact duplicate only when its normalized text equals a chunk already kept. Before, an equal FNV-64 hash was enough, so a crafted chunk (for example from an imported pack) with a colliding hash could remove a different local chunk. Nothing stored changes.
 
