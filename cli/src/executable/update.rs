@@ -289,7 +289,7 @@ fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
         fs::rename(backup, exe).with_context(|| {
             format!(
                 "replacement failed ({error}); restore from {}",
-                backup.display()
+                crate::portable::plain(backup).display()
             )
         })?;
     }
@@ -438,7 +438,7 @@ pub(crate) fn start(
             "{skipped}Updated SecondBrain at {} to {}.\nPrevious build: {}\n\n",
             running.display(),
             build.label(),
-            backup.display()
+            crate::portable::plain(&backup).display()
         );
         match launch(
             &exe,
@@ -497,7 +497,10 @@ fn launch(
         Err(error) => {
             if let Some((_, backup)) = rollback {
                 restore(exe, backup).with_context(|| {
-                    format!("launch failed ({error}); restore from {}", backup.display())
+                    format!(
+                        "launch failed ({error}); restore from {}",
+                        crate::portable::plain(backup).display()
+                    )
                 })?;
             }
             return Err(error).context("starting the updated executable");
@@ -530,7 +533,7 @@ fn launch(
             restore(exe, backup).with_context(|| {
                 format!(
                     "startup failed ({error:#}); restore from {}",
-                    backup.display()
+                    crate::portable::plain(backup).display()
                 )
             })?;
             Ok(Err(error))

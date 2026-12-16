@@ -6,6 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - `sb export --format sqlite` creates the pack file itself before writing it, and a failed export removes only that file. Before, it checked that the file did not exist and later removed whatever was at that path on failure, so a file created there in the meantime could be deleted.
+- The message after a self-update shows the backup of the previous build as an ordinary Windows path, without the `\\?\` prefix, as do the restore hints when an update fails.
 
 ## [2.0.2] - 2026-12-16
 

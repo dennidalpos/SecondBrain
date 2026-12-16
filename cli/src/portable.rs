@@ -257,9 +257,9 @@ fn in_repo(path: &Path) -> bool {
     folder.is_some_and(|f| crate::git::repo_root(f).is_some())
 }
 
-/// `path` without the Windows `\\?\` prefix, which Git does not accept: `\\?\C:\x` becomes
-/// `C:\x` and `\\?\UNC\server\share\x` becomes `\\server\share\x`.
-fn plain(path: &Path) -> PathBuf {
+/// `path` without the Windows `\\?\` prefix, which Git does not accept and which reads badly in
+/// messages: `\\?\C:\x` becomes `C:\x` and `\\?\UNC\server\share\x` becomes `\\server\share\x`.
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path.to_path_buf();
     };
