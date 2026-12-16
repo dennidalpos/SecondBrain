@@ -3,7 +3,8 @@
 //! Surfaces: the working tree (tracked and untracked, not ignored files) and the lines added
 //! by the commits that are not on any remote yet (`--history`: every commit).
 //! Silence a reviewed false positive with `sb-check: ignore` on the line, or with its
-//! fingerprint and a reason in a tracked `.sbcheck-ignore` file at the repository root.
+//! fingerprint and a reason in a tracked `.sbcheck-ignore` file at the repository root (its
+//! staged copy is read; an untracked one is not applied).
 
 use crate::store::{Dossier, write_atomic};
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -706,9 +707,19 @@ pub(crate) fn scan_git_commits(
     Ok(count)
 }
 
-/// Fingerprints listed in `.sbcheck-ignore` (first word of each line; `#` starts a comment).
+/// The `.sbcheck-ignore` that Git tracks: its staged copy at the repository root, or `None`
+/// when the file is not in the index. An untracked or Git-ignored copy in the working tree is
+/// never read, so a file nobody committed cannot silence findings.
+fn tracked_ignore_text(root: &Path) -> Option<String> {
+    git_bytes(root, &["show", &format!(":{IGNORE_FILE}")])
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Fingerprints listed in the tracked `.sbcheck-ignore` (first word of each line; `#` starts a
+/// comment). The staged copy is read, not the working tree.
 pub fn ignored(root: &Path) -> HashSet<String> {
-    fs::read_to_string(root.join(IGNORE_FILE))
+    tracked_ignore_text(root)
         .unwrap_or_default()
         .lines()
         .map(|l| l.split('#').next().unwrap_or_default().trim())
@@ -717,11 +728,31 @@ pub fn ignored(root: &Path) -> HashSet<String> {
         .collect()
 }
 
+/// A warning when the working-tree `.sbcheck-ignore` is not what [`ignored`] applies: the file
+/// is not tracked (or is ignored by Git), or it has changes that are not staged.
+pub fn ignore_file_warning(root: &Path) -> Option<String> {
+    let working = fs::read(root.join(IGNORE_FILE)).ok()?;
+    let normalize = |text: &str| text.replace("\r\n", "\n");
+    match tracked_ignore_text(root) {
+        None => Some(format!(
+            "{IGNORE_FILE} is not tracked by Git, so it was not applied. Review it, then `git add {IGNORE_FILE}`."
+        )),
+        Some(staged) if normalize(&staged) != normalize(&String::from_utf8_lossy(&working)) => {
+            Some(format!(
+                "{IGNORE_FILE} has changes that are not staged; only the staged copy was applied. Review them, then `git add {IGNORE_FILE}`."
+            ))
+        }
+        Some(_) => None,
+    }
+}
+
 pub struct Report {
     pub findings: Vec<Finding>,
     pub files: usize,
     pub commits: usize,
     pub dossier_checked: bool,
+    /// Set when the working-tree ignore file differs from the tracked one that was applied.
+    pub ignore_warning: Option<String>,
 }
 
 pub enum Range {
@@ -807,6 +838,7 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
         files,
         commits,
         dossier_checked: dossier.is_some(),
+        ignore_warning: ignore_file_warning(root),
     })
 }
 
@@ -842,6 +874,9 @@ pub fn report_text(r: &Report) -> String {
             r.files,
             r.commits
         ));
+    }
+    if let Some(warning) = &r.ignore_warning {
+        s.push_str(&format!("Warning: {warning}\n"));
     }
     s
 }

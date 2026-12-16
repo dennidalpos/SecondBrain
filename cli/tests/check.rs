@@ -125,9 +125,19 @@ fn check_reports_and_silences() {
         "- renegotiate the hosting contract with the client  sb-check: ignore\n",
     )
     .unwrap();
+    // An untracked ignore file is not applied; staging it is.
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("notes.txt:1  email (commit "), "{text}");
+    assert!(
+        text.contains("Warning: .sbcheck-ignore is not tracked by Git"),
+        "{text}"
+    );
+    git(&repo, &["add", ".sbcheck-ignore"]);
     let (code, text) = sb(&home, &repo, &["check"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.starts_with("No findings"));
+    assert!(!text.contains("Warning:"), "{text}");
 
     // JSON output, and the hook: install, idempotent, refuses a foreign hook, uninstall.
     fs::write(
@@ -409,6 +419,59 @@ fn ignore_file_is_scanned_except_for_its_fingerprints() {
         report.contains(".sbcheck-ignore:1  github-token (commit "),
         "{report}"
     );
+}
+
+#[test]
+fn only_the_tracked_ignore_file_silences_findings() {
+    let home = temp("tracked-ignore-home");
+    let repo = temp("tracked-ignore-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let addr = ["mario.rossi", "studio-legale.it"].join("@");
+    fs::write(repo.join("notes.txt"), format!("call {addr}\n")).unwrap();
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{text}");
+    let fp = text
+        .lines()
+        .find(|l| l.contains("email"))
+        .unwrap()
+        .rsplit('[')
+        .next()
+        .unwrap()
+        .trim_end_matches(']')
+        .to_string();
+
+    // A Git-ignored ignore file is never applied, and the report says so.
+    fs::write(repo.join(".gitignore"), ".sbcheck-ignore\n").unwrap();
+    fs::write(repo.join(".sbcheck-ignore"), format!("{fp}  planted\n")).unwrap();
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("notes.txt:1  email"), "{text}");
+    assert!(text.contains("not tracked by Git"), "{text}");
+
+    // Tracked: applied. An unstaged edit is not, and is reported.
+    fs::remove_file(repo.join(".gitignore")).unwrap();
+    git(&repo, &["add", ".sbcheck-ignore"]);
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    fs::write(repo.join(".sbcheck-ignore"), "# emptied\n").unwrap();
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("changes that are not staged"), "{text}");
+    git(&repo, &["add", ".sbcheck-ignore"]);
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(!text.contains("Warning:"), "{text}");
+
+    // CRLF line endings in the working copy alone are not a difference.
+    fs::write(repo.join(".sbcheck-ignore"), format!("{fp}  reviewed\n")).unwrap();
+    git(&repo, &["add", ".sbcheck-ignore"]);
+    fs::write(repo.join(".sbcheck-ignore"), format!("{fp}  reviewed\r\n")).unwrap();
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("Warning:"), "{text}");
 }
 
 #[cfg(unix)]

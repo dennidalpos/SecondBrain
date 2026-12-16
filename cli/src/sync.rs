@@ -133,7 +133,7 @@ fn findings_text(findings: &[check::Finding], committed: bool) -> String {
         "Nothing was committed or pushed. Remove the text before retrying."
     };
     s.push_str(&format!(
-        "\n{} finding(s). {help} For a reviewed false positive, add the fingerprint to .sbcheck-ignore or use `{}` on the offending line.\n",
+        "\n{} finding(s). {help} For a reviewed false positive, add the fingerprint to .sbcheck-ignore and stage it with `git add .sbcheck-ignore` (an untracked copy is not applied), or use `{}` on the offending line.\n",
         findings.len(),
         check::INLINE_IGNORE
     ));
