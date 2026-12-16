@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-16
+
 ### Changed
 - After a successful self-update, `sb start` deletes older backups of the executable and keeps the last two: the one it just made and the most recent earlier one. Before, every update left a `sb.backup-<token>` copy (about 13 MB on Windows) that was never removed. Only files named like those backups are touched, nothing is pruned if another `sb start` replaced the installation meanwhile, and a backup still in use (for example by a running MCP server) is skipped until a later update. The output says how many were removed.
 
