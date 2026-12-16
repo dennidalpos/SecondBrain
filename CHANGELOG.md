@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-16
+
 ### Security
 - `sb run` no longer lets a task grant the shell builtins `eval`, `exec`, `source`, `.`, `command` and `builtin` or the script hosts `cscript`, `wscript`, `mshta` and `osascript`: like shells and interpreters they run any command, so only `--allow-cmd` allows them.
 - `sb check`, the pre-push hook and `sb sync` read `.sbcheck-ignore` from the Git index, as documented, instead of the working tree: an untracked or Git-ignored copy can no longer silence findings. The report warns when the file is untracked or has unstaged edits; stage it with `git add .sbcheck-ignore` to apply it.
