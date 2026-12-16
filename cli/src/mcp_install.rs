@@ -853,11 +853,35 @@ fn claude_command(program: impl AsRef<std::ffi::OsStr>, dirs: &Dirs, args: &[&st
 }
 
 fn claude_cli(dirs: &Dirs, args: &[&str]) -> Result<(bool, String)> {
+    claude_cli_with_input(dirs, args, None)
+}
+
+/// Runs `claude` with `input`, when given, on standard input.
+fn claude_cli_with_input(
+    dirs: &Dirs,
+    args: &[&str],
+    input: Option<&str>,
+) -> Result<(bool, String)> {
+    use std::io::Write as _;
+    use std::process::Stdio;
     let program = crate::run::which("claude")
         .ok_or_else(|| anyhow!("claude is not on the PATH; install Claude Code first"))?;
-    let out = claude_command(program, dirs, args)
-        .output()
-        .context("running claude mcp")?;
+    let mut command = claude_command(program, dirs, args);
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().context("running claude mcp")?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin
+            .write_all(text.as_bytes())
+            .context("writing to claude mcp")?;
+    }
+    let out = child.wait_with_output().context("running claude mcp")?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -925,6 +949,46 @@ pub fn registered(
     }
 }
 
+/// The user-scope `secondbrain` entry in Claude Code's own configuration, as stored.
+fn claude_user_entry(dirs: &Dirs) -> Option<Value> {
+    let text = fs::read_to_string(claude_user_config(dirs)).ok()?;
+    let root: Value = serde_json::from_str(split_bom(&text).0).ok()?;
+    root.get("mcpServers")?.get(SERVER).cloned()
+}
+
+/// The error for a failed `claude mcp add`. When the old registration was removed first, it
+/// is put back through `restore` (`claude mcp add-json` reading the JSON on standard input),
+/// and the error says whether that worked and, if not, how to restore it by hand.
+fn claude_add_failure(
+    text: &str,
+    removed: bool,
+    previous: Option<&Value>,
+    restore: &mut dyn FnMut(&str) -> Result<(bool, String)>,
+) -> anyhow::Error {
+    let failed = format!("claude mcp add failed: {text}");
+    if !removed {
+        return anyhow!("{failed}");
+    }
+    let rerun = "Run `sb mcp install --client claude-code` again once the cause is fixed";
+    let Some(previous) = previous else {
+        return anyhow!(
+            "{failed}\nThe previous {SERVER} registration was removed and could not be restored. {rerun}."
+        );
+    };
+    let json = previous.to_string();
+    let why = match restore(&json) {
+        Ok((true, _)) => {
+            return anyhow!("{failed}\nThe previous {SERVER} registration was restored.");
+        }
+        Ok((false, out)) => out,
+        Err(e) => format!("{e:#}"),
+    };
+    anyhow!(
+        "{failed}\nThe previous {SERVER} registration was removed and restoring it failed: {why}\n\
+         {rerun}, or restore it with: claude mcp add-json --scope user {SERVER} '{json}'"
+    )
+}
+
 fn json_registration(path: &Path, key: &str) -> Option<(String, Option<String>)> {
     let text = fs::read_to_string(path).ok()?;
     let root: Value = serde_json::from_str(split_bom(&text).0).ok()?;
@@ -942,7 +1006,13 @@ const RESTART: &str = "Restart the client so it loads the change.";
 pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> {
     match client.format {
         Format::ClaudeCli => {
-            let _ = claude_cli(dirs, &["mcp", "remove", "--scope", "user", SERVER]);
+            // `claude mcp add` refuses an existing name, so the old entry goes first; keep a
+            // copy so a failed add can put it back.
+            let previous = claude_user_entry(dirs);
+            let removed = matches!(
+                claude_cli(dirs, &["mcp", "remove", "--scope", "user", SERVER]),
+                Ok((true, _))
+            );
             let mut args = vec!["mcp", "add", "--scope", "user"];
             let env;
             if let Some(h) = &launch.sb_home {
@@ -957,9 +1027,24 @@ pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> 
                 launch.command.as_str(),
                 "mcp",
             ]);
-            let (ok, text) = claude_cli(dirs, &args)?;
+            let (ok, text) = match claude_cli(dirs, &args) {
+                Ok(result) => result,
+                Err(e) if !removed => return Err(e),
+                Err(e) => (false, format!("{e:#}")),
+            };
             if !ok {
-                bail!("claude mcp add failed: {text}");
+                return Err(claude_add_failure(
+                    &text,
+                    removed,
+                    previous.as_ref(),
+                    &mut |json| {
+                        claude_cli_with_input(
+                            dirs,
+                            &["mcp", "add-json", "--scope", "user", SERVER, "-"],
+                            Some(json),
+                        )
+                    },
+                ));
             }
             Ok(format!(
                 "Registered {SERVER} with {} (claude mcp add --scope user). {RESTART}\n",
@@ -1133,6 +1218,78 @@ mod tests {
         let v: Value = serde_json::from_str(&removed).unwrap();
         assert!(v["mcpServers"].get(SERVER).is_none() && v["mcpServers"].get("other").is_some());
         assert!(json_uninstall(&removed, "mcpServers").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_failed_claude_add_restores_or_explains_the_removed_registration() {
+        let previous = json!({"type": "stdio", "command": "C:/old/sb.exe", "args": ["mcp"]});
+        let never = &mut |_: &str| -> Result<(bool, String)> { panic!("restored") };
+
+        // Nothing was removed: only the failure.
+        let e = claude_add_failure("boom", false, Some(&previous), never).to_string();
+        assert_eq!(e, "claude mcp add failed: boom");
+
+        // Removed and put back with the same JSON.
+        let mut sent = String::new();
+        let e = claude_add_failure("boom", true, Some(&previous), &mut |json| {
+            sent = json.to_string();
+            Ok((true, String::new()))
+        })
+        .to_string();
+        assert!(e.contains("registration was restored"), "{e}");
+        assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), previous);
+
+        // Removed and the restore failed: the error says so and how to restore it by hand.
+        let e = claude_add_failure("boom", true, Some(&previous), &mut |_| {
+            Ok((false, "no luck".into()))
+        })
+        .to_string();
+        assert!(
+            e.contains("was removed and restoring it failed: no luck")
+                && e.contains("claude mcp add-json --scope user secondbrain '{")
+                && e.contains("C:/old/sb.exe")
+                && e.contains("sb mcp install --client claude-code"),
+            "{e}"
+        );
+        let e = claude_add_failure("boom", true, Some(&previous), &mut |_| {
+            Err(anyhow!("claude vanished"))
+        })
+        .to_string();
+        assert!(e.contains("restoring it failed: claude vanished"), "{e}");
+
+        // Removed with no copy to restore.
+        let e = claude_add_failure("boom", true, None, never).to_string();
+        assert!(
+            e.contains("was removed and could not be restored")
+                && e.contains("sb mcp install --client claude-code"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn claude_user_entry_reads_the_user_scope_server() {
+        let dir = std::env::temp_dir().join(format!(
+            "sb-claude-entry-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(".claude.json"),
+            "\u{feff}{\"mcpServers\": {\"secondbrain\": {\"command\": \"sb\", \"args\": [\"mcp\"]}}}",
+        )
+        .unwrap();
+        let dirs = Dirs {
+            home: dir.clone(),
+            config: dir.clone(),
+            local: None,
+        };
+        let found = claude_user_entry(&dirs);
+        fs::remove_dir_all(&dir).unwrap();
+        // CLAUDE_CONFIG_DIR, when set, moves the file elsewhere.
+        if std::env::var_os("CLAUDE_CONFIG_DIR").is_none() {
+            assert_eq!(found, Some(json!({"command": "sb", "args": ["mcp"]})));
+        }
     }
 
     #[test]

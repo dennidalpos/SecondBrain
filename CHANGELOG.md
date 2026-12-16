@@ -11,6 +11,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - `sb mcp install`, `sb mcp uninstall` and the registration check accept a plain JSON client config saved with a UTF-8 byte order mark (common on Windows) and keep the mark on write. Before, install failed with a misleading "comments or trailing commas?" error and the registration was reported missing.
+- `sb mcp install --client claude-code` puts the previous `secondbrain` registration back (through `claude mcp add-json`) when `claude mcp add` fails after removing it. If that fails too, the error says the registration was removed and shows the command to restore it.
 
 ## [2.0.0] - 2026-12-16
 
