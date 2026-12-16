@@ -220,6 +220,47 @@ fn text_export_refuses_a_repository_target_and_an_existing_file() {
 }
 
 #[test]
+fn a_failed_pack_export_removes_only_the_file_it_created() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/pack-export.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let outside = temp("pack-out");
+    let pack = |name: &str| {
+        let path = outside.join(name);
+        let args = [
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            path.to_str().unwrap(),
+        ]
+        .map(String::from);
+        (path, args)
+    };
+
+    let (existing, args) = pack("existing.sbkb");
+    fs::write(&existing, "keep me\n").unwrap();
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let e = sb_err(&home, &repo, &refs);
+    assert!(e.contains("exists already"), "{e}");
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "keep me\n");
+
+    // A task file that is not UTF-8 makes the export fail after the pack file was created.
+    let h = Home::resolve(Some(&home)).unwrap();
+    let (dossier, _) = h
+        .find_or_create("example.invalid/acme/pack-export")
+        .unwrap();
+    let tasks = dossier.dir.join("tasks");
+    fs::create_dir_all(&tasks).unwrap();
+    fs::write(tasks.join("0001-broken.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let (failed, args) = pack("failed.sbkb");
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    sb_err(&home, &repo, &refs);
+    assert!(!failed.exists(), "a failed export leaves no file behind");
+}
+
+#[test]
 fn bundled_skills_cannot_be_removed_or_replaced() {
     let home = temp("home");
     let repo = git_repo("https://example.invalid/acme/skills.git");

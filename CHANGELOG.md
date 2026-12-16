@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Fixed
+- `sb export --format sqlite` creates the pack file itself before writing it, and a failed export removes only that file. Before, it checked that the file did not exist and later removed whatever was at that path on failure, so a file created there in the meantime could be deleted.
+
 ## [2.0.2] - 2026-12-16
 
 ### Security

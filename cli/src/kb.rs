@@ -1630,11 +1630,19 @@ fn dossier_files(d: &Dossier) -> Result<Vec<(String, String)>> {
 /// Writes the sources of `d` and its context, decisions, rules and tasks to a new SQLite file.
 /// No original files and no checkout paths are included.
 pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
-    if out.exists() {
-        bail!(
+    // Reserve the name with an empty file (VACUUM INTO accepts one), so the cleanup below can
+    // only ever remove a file this export created, never one that appeared after a check.
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
             "{} exists already; choose a file that does not exist",
             out.display()
-        );
+        ),
+        Err(e) => return Err(e).with_context(|| format!("creating {}", out.display())),
     }
     let build = || -> Result<(i64, usize)> {
         let conn = connect(d, true)?.expect("created");
