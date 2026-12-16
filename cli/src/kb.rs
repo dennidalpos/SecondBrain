@@ -218,6 +218,7 @@ fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
     if version > SCHEMA_VERSION {
         bail!("{} was written by a newer SecondBrain", file.display());
     }
+    migrate_text_hashes(&mut conn)?;
     Ok(Some(conn))
 }
 
@@ -339,16 +340,61 @@ fn fnv64(text: &str) -> u64 {
     h
 }
 
-fn fnv(text: &str) -> String {
-    format!("{:016x}", fnv64(text))
+/// Hex SHA-256 of `text`: the text hash that source deduplication compares. A collision-resistant
+/// hash keeps crafted text from matching a different source.
+fn text_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
+
+/// Length of a `text_hash` value; shorter values are FNV-64 hashes written before 2.0.1.
+const TEXT_HASH_LEN: i64 = 64;
 
 /// A source's hash derived from its chunks. A pack carries chunks, not the original text, so
 /// an imported source is stored under this hash instead of the one the pack claims; `kb add`
 /// and imports compare both forms, so the same text is still found once.
 fn chunks_hash<S: AsRef<str>>(chunks: &[S]) -> String {
     let joined: Vec<&str> = chunks.iter().map(AsRef::as_ref).collect();
-    fnv(&format!("chunks\u{0}{}", joined.join("\u{0}")))
+    text_hash(&format!("chunks\u{0}{}", joined.join("\u{0}")))
+}
+
+/// Rehashes sources stored with a legacy FNV-64 `text_hash` from their stored chunks, in one
+/// transaction. The original text is not kept, so the chunk form is used: `kb add` and imports
+/// compare it too, so the same text is still recognised.
+fn migrate_text_hashes(conn: &mut Connection) -> Result<()> {
+    let legacy = |c: &Connection| -> rusqlite::Result<i64> {
+        c.query_row(
+            "SELECT count(*) FROM sources WHERE length(text_hash) <> ?1",
+            params![TEXT_HASH_LEN],
+            |r| r.get(0),
+        )
+    };
+    if legacy(conn)? == 0 {
+        return Ok(());
+    }
+    let migrate = |conn: &mut Connection| -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids: Vec<i64> = tx
+            .prepare("SELECT id FROM sources WHERE length(text_hash) <> ?1")?
+            .query_map(params![TEXT_HASH_LEN], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in ids {
+            let texts: Vec<String> = tx
+                .prepare("SELECT text FROM chunks WHERE source_id = ?1 ORDER BY ord")?
+                .query_map(params![id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            tx.execute(
+                "UPDATE sources SET text_hash = ?1 WHERE id = ?2",
+                params![chunks_hash(&texts), id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    };
+    migrate(conn).context("upgrading the source text hashes to SHA-256")
 }
 
 /// The chunk-derived hash of every stored source.
@@ -661,7 +707,7 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
         .take(600)
         .collect();
     let origin = new.origin.map(one_line).filter(|o| !o.is_empty());
-    let hash = fnv(text);
+    let hash = text_hash(text);
     let chunks = chunk_text(text);
     // An imported source is stored under the hash of its chunks.
     let imported_hash = chunks_hash(&chunks);

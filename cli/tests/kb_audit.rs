@@ -90,6 +90,50 @@ fn add_text(home: &Path, repo: &Path, title: &str, text: &str, extra: &[&str]) -
 }
 
 #[test]
+fn legacy_text_hashes_are_rehashed_with_sha256_and_still_deduplicate() {
+    let (home, repo) = setup("sha256");
+    let text = "Synthetic design note about the release cadence.";
+    add_text(&home, &repo, "Design note", text, &[]);
+    let db = dossier(&home).join("kb.db");
+    let hash = |conn: &Connection| -> String {
+        conn.query_row("SELECT text_hash FROM sources WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    {
+        let conn = Connection::open(&db).unwrap();
+        let stored = hash(&conn);
+        assert_eq!(stored.len(), 64, "{stored}");
+        assert!(stored.bytes().all(|b| b.is_ascii_hexdigit()), "{stored}");
+        // Put back the 16-digit FNV-64 form a build before 2.0.1 stored.
+        conn.execute(
+            "UPDATE sources SET text_hash = '0123456789abcdef' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Opening the database rehashes the legacy value from the stored chunks.
+    sb(&home, &repo, &["kb", "list"]);
+    let migrated = hash(&Connection::open(&db).unwrap());
+    assert_eq!(migrated.len(), 64, "{migrated}");
+    assert_ne!(migrated, "0123456789abcdef");
+
+    // The same text is still recognised, and different text is not blocked.
+    let copy = temp("dup").join("copy.md");
+    fs::write(&copy, text).unwrap();
+    let dup = sb_err(
+        &home,
+        &repo,
+        &["kb", "add", "Copy", "--text-file", copy.to_str().unwrap()],
+    );
+    assert!(dup.contains("already stored as source #1"), "{dup}");
+    let other = add_text(&home, &repo, "Other", "A different synthetic note.", &[]);
+    assert!(!other.contains("already stored"), "{other}");
+}
+
+#[test]
 fn an_old_sources_table_is_migrated_and_ids_are_never_reused() {
     let (home, repo) = setup("migrate");
     let db = dossier(&home).join("kb.db");
