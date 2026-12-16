@@ -340,6 +340,27 @@ fn fnv64(text: &str) -> u64 {
     h
 }
 
+/// Chunks already kept by `compact`, grouped by a fast hash of their normalized text. The hash
+/// only picks the group: a chunk is an exact duplicate when its text equals one in the group, so
+/// a hash collision never drops a different chunk.
+#[derive(Default)]
+struct ExactSeen(HashMap<u64, Vec<String>>);
+
+impl ExactSeen {
+    fn contains(&self, hash: u64, text: &str) -> bool {
+        self.0
+            .get(&hash)
+            .is_some_and(|kept| kept.iter().any(|k| k == text))
+    }
+
+    fn insert(&mut self, hash: u64, text: String) {
+        let kept = self.0.entry(hash).or_default();
+        if !kept.contains(&text) {
+            kept.push(text);
+        }
+    }
+}
+
 /// Hex SHA-256 of `text`: the text hash that source deduplication compares. A collision-resistant
 /// hash keeps crafted text from matching a different source.
 fn text_hash(text: &str) -> String {
@@ -1418,7 +1439,7 @@ pub fn compact(d: &Dossier, dry_run: bool) -> Result<Compaction> {
     for row in &rows {
         *remaining.entry(row.source).or_default() += 1;
     }
-    let mut seen_exact: HashSet<u64> = HashSet::new();
+    let mut seen_exact = ExactSeen::default();
     let mut seen_near: Vec<u64> = Vec::new();
     let mut removed: Vec<i64> = Vec::new();
     let mut rewritten: Vec<(i64, String, i64)> = Vec::new();
@@ -1429,7 +1450,7 @@ pub fn compact(d: &Dossier, dry_run: bool) -> Result<Compaction> {
         let near = simhash(&normalized);
         let reason = if normalized.is_empty() {
             Some(0)
-        } else if seen_exact.contains(&exact) {
+        } else if seen_exact.contains(exact, &normalized) {
             Some(1)
         } else if near.is_some_and(|h| {
             seen_near
@@ -1456,8 +1477,8 @@ pub fn compact(d: &Dossier, dry_run: bool) -> Result<Compaction> {
             // The last chunk of a source stays as it was.
             row.cleaned = row.text.clone();
         } else {
-            seen_exact.insert(exact);
             seen_near.extend(near);
+            seen_exact.insert(exact, normalized);
         }
         if row.cleaned != row.text {
             let cost = tokens(&row.cleaned) as i64;
@@ -2685,6 +2706,23 @@ pub fn export_md(d: &Dossier, dir: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_duplicates_need_equal_text_not_only_an_equal_hash() {
+        let mut seen = ExactSeen::default();
+        let kept = "local chunk text".to_string();
+        let hash = fnv64(&kept);
+        seen.insert(hash, kept.clone());
+        assert!(seen.contains(hash, &kept), "identical text is a duplicate");
+        assert!(
+            !seen.contains(hash, "crafted text with a colliding hash"),
+            "a different text under the same hash is kept"
+        );
+        assert!(!seen.contains(fnv64("other"), "other"));
+        seen.insert(hash, "crafted text with a colliding hash".into());
+        assert!(seen.contains(hash, "crafted text with a colliding hash"));
+        assert!(seen.contains(hash, &kept));
+    }
 
     #[test]
     fn a_schema_change_that_breaks_a_reference_is_rolled_back() {
