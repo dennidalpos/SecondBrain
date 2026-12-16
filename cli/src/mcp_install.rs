@@ -391,8 +391,18 @@ fn client_entry(client: &Client, launch: &Launch, typed: bool) -> Value {
     value
 }
 
+/// The text without a leading UTF-8 byte order mark, and the mark to put back on write.
+fn split_bom(text: &str) -> (&str, &str) {
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => (rest, "\u{feff}"),
+        None => (text, ""),
+    }
+}
+
 /// Adds or replaces the server in a JSON config text; None when it is already identical.
+/// A UTF-8 byte order mark is accepted and kept.
 pub fn json_install(text: &str, key: &str, value: Value) -> Result<Option<String>> {
+    let (text, bom) = split_bom(text);
     let mut root: Value = if text.trim().is_empty() {
         json!({})
     } else {
@@ -411,11 +421,16 @@ pub fn json_install(text: &str, key: &str, value: Value) -> Result<Option<String
         return Ok(None);
     }
     servers.insert(SERVER.into(), value);
-    Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
+    Ok(Some(format!(
+        "{bom}{}\n",
+        serde_json::to_string_pretty(&root)?
+    )))
 }
 
-/// Removes the server from a JSON config text; None when it is not there.
+/// Removes the server from a JSON config text; None when it is not there. A UTF-8 byte order
+/// mark is accepted and kept.
 pub fn json_uninstall(text: &str, key: &str) -> Result<Option<String>> {
+    let (text, bom) = split_bom(text);
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -427,7 +442,7 @@ pub fn json_uninstall(text: &str, key: &str) -> Result<Option<String>> {
         .and_then(|s| s.shift_remove(SERVER))
         .is_some();
     Ok(removed
-        .then(|| serde_json::to_string_pretty(&root).map(|t| t + "\n"))
+        .then(|| serde_json::to_string_pretty(&root).map(|t| format!("{bom}{t}\n")))
         .transpose()?)
 }
 
@@ -912,7 +927,7 @@ pub fn registered(
 
 fn json_registration(path: &Path, key: &str) -> Option<(String, Option<String>)> {
     let text = fs::read_to_string(path).ok()?;
-    let root: Value = serde_json::from_str(&text).ok()?;
+    let root: Value = serde_json::from_str(split_bom(&text).0).ok()?;
     let entry = root.get(key)?.get(SERVER)?;
     let command = entry.get("command")?.as_str()?.to_string();
     let home = entry
@@ -1118,6 +1133,44 @@ mod tests {
         let v: Value = serde_json::from_str(&removed).unwrap();
         assert!(v["mcpServers"].get(SERVER).is_none() && v["mcpServers"].get("other").is_some());
         assert!(json_uninstall(&removed, "mcpServers").unwrap().is_none());
+    }
+
+    #[test]
+    fn json_accepts_and_keeps_a_byte_order_mark() {
+        let text = "\u{feff}{\"mcpServers\": {\"other\": {\"command\": \"x\"}}}\r\n";
+        let new = json_install(text, "mcpServers", entry(&launch(None), false))
+            .unwrap()
+            .unwrap();
+        assert!(new.starts_with('\u{feff}') && !new[3..].contains('\u{feff}'));
+        let v: Value = serde_json::from_str(new.strip_prefix('\u{feff}').unwrap()).unwrap();
+        assert_eq!(v["mcpServers"][SERVER]["command"], r"C:\Tools\sb.exe");
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert!(
+            json_install(&new, "mcpServers", entry(&launch(None), false))
+                .unwrap()
+                .is_none()
+        );
+
+        let path = std::env::temp_dir().join(format!(
+            "sb-bom-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::write(&path, &new).unwrap();
+        let found = json_registration(&path, "mcpServers");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(found, Some((r"C:\Tools\sb.exe".to_string(), None)));
+
+        let removed = json_uninstall(&new, "mcpServers").unwrap().unwrap();
+        assert!(removed.starts_with('\u{feff}'));
+        let v: Value = serde_json::from_str(removed.strip_prefix('\u{feff}').unwrap()).unwrap();
+        assert!(v["mcpServers"].get(SERVER).is_none() && v["mcpServers"].get("other").is_some());
+        assert!(json_uninstall("\u{feff}", "mcpServers").unwrap().is_none());
+        // Without a mark none is added.
+        let plain = json_install("{}", "mcpServers", entry(&launch(None), false))
+            .unwrap()
+            .unwrap();
+        assert!(plain.starts_with('{'));
     }
 
     #[test]
