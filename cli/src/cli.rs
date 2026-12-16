@@ -660,6 +660,10 @@ fn check(
     };
     let report = check::scan(&root, dossier.as_ref(), &range)?;
     let text = if json {
+        // stdout stays a plain findings array; the ignore-file warning goes to stderr.
+        if let Some(warning) = &report.ignore_warning {
+            eprintln!("Warning: {warning}");
+        }
         serde_json::to_string_pretty(&report.findings)? + "\n"
     } else {
         check::report_text(&report)

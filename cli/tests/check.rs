@@ -474,6 +474,48 @@ fn only_the_tracked_ignore_file_silences_findings() {
     assert!(!text.contains("Warning:"), "{text}");
 }
 
+#[test]
+fn json_check_reports_the_ignore_file_warning_on_stderr() {
+    let home = temp("json-warning-home");
+    let repo = temp("json-warning-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let addr = ["mario.rossi", "studio-legale.it"].join("@");
+    fs::write(repo.join("notes.txt"), format!("call {addr}\n")).unwrap();
+    fs::write(repo.join(".sbcheck-ignore"), "0123456789abcdef  planted\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sb"))
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .current_dir(&repo)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // Untracked ignore file: stdout is still the findings array, stderr carries the warning.
+    let out = run(&["check", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed[0]["rule"], "email", "{stdout}");
+    assert!(!stdout.contains("Warning:"), "{stdout}");
+    assert!(
+        stderr.contains("Warning: .sbcheck-ignore is not tracked by Git"),
+        "{stderr}"
+    );
+
+    // Tracked and unchanged: no warning.
+    git(&repo, &["add", ".sbcheck-ignore"]);
+    let out = run(&["check", "--json"]);
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("Warning:"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn working_scan_does_not_follow_symlinks_out_of_the_repository() {

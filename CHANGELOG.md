@@ -11,6 +11,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb import --pack` no longer trusts the text hash a pack claims for each source: it is derived from the pack's chunks before deduplication and storage, so a damaged or crafted pack cannot skip a different local source as a duplicate or make a later `sb kb add` of unrelated text fail as "already stored". `sb kb add` and later imports compare both hash forms, so the same text is still found once.
 
 ### Fixed
+- `sb check --json` prints the warning about an untracked or unstaged `.sbcheck-ignore` on stderr. Before, only the text report showed it, so tools reading the JSON never learned that the file was not applied. Stdout is still the same findings array.
 - `sb mcp install`, `sb mcp uninstall` and the registration check accept a plain JSON client config saved with a UTF-8 byte order mark (common on Windows) and keep the mark on write. Before, install failed with a misleading "comments or trailing commas?" error and the registration was reported missing.
 - `sb mcp install --client claude-code` puts the previous `secondbrain` registration back (through `claude mcp add-json`) when `claude mcp add` fails after removing it. If that fails too, the error says the registration was removed and shows the command to restore it.
 
