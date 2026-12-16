@@ -2121,6 +2121,20 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         "{next}"
     );
     assert!(fs::read(&installed).unwrap() == fs::read(&candidate).unwrap());
+    // Three updates succeeded above; the last one keeps its own backup and the most recent
+    // earlier one and removes the rest. On Windows the rolled-back backup is still the image of
+    // the running sb during that start, so it cannot be removed then and stays for next time.
+    assert!(screen.contains("Removed 1 older backup(s)"), "{screen}");
+    let backups: Vec<String> = fs::read_dir(&bin)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".backup-"))
+        .collect();
+    let most = if cfg!(windows) { 3 } else { 2 };
+    assert!(
+        (2..=most).contains(&backups.len()),
+        "{backups:?} left after: {screen}"
+    );
     reinstall();
     assert!(start(&["--forget-update-source"]).contains("Disabled automatic updates"));
     assert!(!start(&[]).contains("dashboard from"));

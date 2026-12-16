@@ -18,6 +18,55 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+/// Whether `name` is a backup that [`prepare`] names for the executable called `exe_name`:
+/// `<exe_name>.backup-<32 hex digits><EXE_SUFFIX>`.
+fn is_backup_name(exe_name: &str, name: &str) -> bool {
+    name.strip_prefix(exe_name)
+        .and_then(|rest| rest.strip_prefix(".backup-"))
+        .and_then(|rest| rest.strip_suffix(env::consts::EXE_SUFFIX))
+        .is_some_and(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Deletes older backups of `exe` after a successful update. Keeps `kept` (the backup just
+/// made) and the most recent other backup by modification time, which is when that build was
+/// installed. Only regular files named like a backup are touched; a file that cannot be removed
+/// (for example a previous build still running) is left for the next update. Returns how many
+/// were removed.
+fn prune_backups(exe: &Path, kept: &Path) -> usize {
+    let (Some(dir), Some(exe_name), Some(kept_name)) = (
+        exe.parent(),
+        exe.file_name().and_then(|n| n.to_str()),
+        kept.file_name(),
+    ) else {
+        return 0;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut older: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            if name == kept_name || !is_backup_name(exe_name, name.to_str()?) {
+                return None;
+            }
+            let meta = fs::symlink_metadata(entry.path()).ok()?;
+            meta.is_file().then(|| {
+                (
+                    meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    entry.path(),
+                )
+            })
+        })
+        .collect();
+    older.sort_by(|a, b| b.cmp(a));
+    older
+        .iter()
+        .skip(1)
+        .filter(|(_, path)| fs::remove_file(path).is_ok())
+        .count()
+}
+
 fn installation(running: &Path) -> Option<PathBuf> {
     let name = format!("sb{}", env::consts::EXE_SUFFIX);
     let path = env::var_os("PATH")?;
@@ -449,7 +498,20 @@ pub(crate) fn start(
             message,
             Some((&build, &backup)),
         )? {
-            Ok(out) => return Ok(Started::Shown(out)),
+            Ok(mut out) => {
+                // Prune under the lock, and only while this build is still the installed one:
+                // a start that replaced it meanwhile may still need its own backup to roll back.
+                if lock.lock().is_ok() && file_build(&exe).as_ref() == Some(&build) {
+                    let removed = prune_backups(&exe, &backup);
+                    if removed > 0 {
+                        out.push_str(&format!(
+                            "\nRemoved {removed} older backup(s) of {}.\n",
+                            running.display()
+                        ));
+                    }
+                }
+                return Ok(Started::Shown(out));
+            }
             Err(error) => {
                 // The previous build is back in place. Remember this one so neither this nor
                 // a later start launches it again, and try the next eligible build.
@@ -540,5 +602,65 @@ fn launch(
         }
         (Err(error), None) => Err(error),
         (outcome, _) => Ok(outcome),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn backup_names_need_the_exact_shape() {
+        let suffix = env::consts::EXE_SUFFIX;
+        let token = "0123456789abcdef0123456789abcdef";
+        assert!(is_backup_name("sb", &format!("sb.backup-{token}{suffix}")));
+        assert!(!is_backup_name(
+            "sb",
+            &format!("sb.backup-{}{suffix}", &token[1..])
+        ));
+        assert!(!is_backup_name(
+            "sb",
+            &format!("sb.backup-notes-0000000000000000{suffix}")
+        ));
+        assert!(!is_backup_name(
+            "sb",
+            &format!("other.backup-{token}{suffix}")
+        ));
+        assert!(!is_backup_name("sb", "sb.sb-update-lock"));
+    }
+
+    #[test]
+    fn pruning_keeps_the_new_backup_and_the_latest_older_one() {
+        let dir = std::env::temp_dir().join(format!("sb-prune-{}", unique_token()));
+        fs::create_dir_all(&dir).unwrap();
+        let suffix = env::consts::EXE_SUFFIX;
+        let exe = dir.join(format!("sb{suffix}"));
+        fs::write(&exe, "current").unwrap();
+        let backup = |n: u8, age_days: u64| {
+            let path = dir.join(format!(
+                "sb{suffix}.backup-{}{suffix}",
+                format!("{n:x}").repeat(32)
+            ));
+            let file = fs::File::create(&path).unwrap();
+            let when = SystemTime::now() - Duration::from_secs(age_days * 86_400);
+            file.set_modified(when).unwrap();
+            path
+        };
+        let oldest = backup(1, 30);
+        let middle = backup(2, 20);
+        let previous = backup(3, 10);
+        // The backup just made holds the build installed before this update, so it can carry an
+        // older time than the others; it is kept whatever its time.
+        let new = backup(4, 40);
+        let unrelated = dir.join(format!("sb{suffix}.backup-notes.txt"));
+        fs::write(&unrelated, "keep").unwrap();
+
+        assert_eq!(prune_backups(&exe, &new), 2);
+        assert!(new.exists() && previous.exists());
+        assert!(!middle.exists() && !oldest.exists());
+        assert!(unrelated.exists() && exe.exists());
+        assert_eq!(prune_backups(&exe, &new), 0, "nothing left to remove");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
