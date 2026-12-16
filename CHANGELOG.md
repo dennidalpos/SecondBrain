@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Security
+- `sb run` no longer lets a task grant the shell builtins `eval`, `exec`, `source`, `.`, `command` and `builtin` or the script hosts `cscript`, `wscript`, `mshta` and `osascript`: like shells and interpreters they run any command, so only `--allow-cmd` allows them.
+
 ## [2.0.0] - 2026-12-16
 
 ### Added

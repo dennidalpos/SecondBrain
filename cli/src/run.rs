@@ -774,6 +774,18 @@ const UNRESTRICTED: &[&str] = &[
     "awk",
     "gawk",
     "start",
+    // Shell builtins that run another command or a script.
+    "eval",
+    "exec",
+    "source",
+    ".",
+    "command",
+    "builtin",
+    // Script hosts.
+    "cscript",
+    "wscript",
+    "mshta",
+    "osascript",
 ];
 
 /// True for a program in [`UNRESTRICTED`] or a versioned Python such as `python3.12`.
@@ -2148,6 +2160,16 @@ x
             "bunx",
             "nohup",
             "find",
+            "eval",
+            "exec",
+            "source",
+            ".",
+            "command",
+            "builtin",
+            "cscript",
+            "wscript",
+            "mshta",
+            "osascript",
         ] {
             assert!(is_unrestricted(name), "{name}");
         }
@@ -2180,6 +2202,33 @@ x
         assert_eq!(allowed.programs, ["sh", "git", "python", "cargo"]);
         assert_eq!(allowed.left_out, ["env"]);
         assert_eq!(describe_allowed(&Allowed::default()), "no shell programs");
+    }
+
+    #[test]
+    fn a_task_cannot_grant_command_runners_or_script_hosts() {
+        let mut t = Task::new(1, "x", "2026-01-01");
+        t.accept = Some(
+            "eval x && exec y && source z.sh && . ./z.sh && command ls && builtin cd && cscript a.vbs && OSAScript b && cargo test"
+                .into(),
+        );
+        let allowed = allowed_for(&t, &[]);
+        assert_eq!(allowed.programs, ["cargo"]);
+        assert_eq!(
+            allowed.left_out,
+            [
+                "eval",
+                "exec",
+                "source",
+                ".",
+                "command",
+                "builtin",
+                "cscript",
+                "OSAScript"
+            ]
+        );
+        let allowed = allowed_for(&t, &["eval".into()]);
+        assert!(allowed.programs.contains(&"eval".to_string()));
+        assert!(!allowed.left_out.contains(&"eval".to_string()));
     }
 
     #[test]
