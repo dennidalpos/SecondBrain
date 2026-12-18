@@ -6,6 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Added
 - New bundled skill `file-to-markdown`: agents convert PDF, Office, HTML, EPub and scanned files to Markdown locally (MarkItDown, or Docling for scans and complex layouts) and read only the sections they need, query large spreadsheets instead of loading them, resize and crop images, and filter long logs. It keeps conversion local by default and asks before installing tools or using cloud or model-based options. `sb skill update` installs it.
+- New bundled skills `rust-checks`, `docker-checks` and `android-kotlin-checks`: the checks to run before committing Rust, Docker or Android / Kotlin changes. A stored copy with the same name is replaced by the bundled one, and a copy that differs is kept as `SKILL.md.bak`.
 
 ### Changed
 - The bundled skills `repo-map`, `review-checklist` and `ci-failure-triage` are now generic. They are installed for every repository but used to describe only SecondBrain's own layout and checks; those rules now live in this repository's `AGENTS.md`.

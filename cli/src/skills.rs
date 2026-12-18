@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 /// Skills shipped with `sb`, taken from this repository's skill folder at build time.
 const BUNDLED: &[(&str, &str)] = &[
     (
+        "android-kotlin-checks",
+        include_str!("../../.claude/skills/android-kotlin-checks/SKILL.md"),
+    ),
+    (
         "billion-context",
         include_str!("../../.claude/skills/billion-context/SKILL.md"),
     ),
@@ -23,6 +27,10 @@ const BUNDLED: &[(&str, &str)] = &[
     (
         "database-work",
         include_str!("../../.claude/skills/database-work/SKILL.md"),
+    ),
+    (
+        "docker-checks",
+        include_str!("../../.claude/skills/docker-checks/SKILL.md"),
     ),
     (
         "dotnet-wpf-checks",
@@ -68,6 +76,10 @@ const BUNDLED: &[(&str, &str)] = &[
     (
         "review-checklist",
         include_str!("../../.claude/skills/review-checklist/SKILL.md"),
+    ),
+    (
+        "rust-checks",
+        include_str!("../../.claude/skills/rust-checks/SKILL.md"),
     ),
     (
         "secondbrain-context",
