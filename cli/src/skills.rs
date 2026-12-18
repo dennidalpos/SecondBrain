@@ -13,6 +13,10 @@ const BUNDLED: &[(&str, &str)] = &[
         include_str!("../../.claude/skills/android-kotlin-checks/SKILL.md"),
     ),
     (
+        "anthropic-skills",
+        include_str!("../../.claude/skills/anthropic-skills/SKILL.md"),
+    ),
+    (
         "billion-context",
         include_str!("../../.claude/skills/billion-context/SKILL.md"),
     ),
