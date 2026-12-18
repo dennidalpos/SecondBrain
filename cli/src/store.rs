@@ -54,6 +54,32 @@ pub(crate) fn write_atomic_bytes(path: &Path, content: &[u8]) -> Result<()> {
     write_atomic_inner(path, content, false)
 }
 
+/// Writes a file that must not exist yet. The name is reserved with `create_new` first, so a
+/// file that appears at the path after the caller's checks is never replaced; the content
+/// then goes through [`write_atomic`]. On failure only the reserved file is removed.
+pub fn write_new(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => bail!(
+            "{} exists already; choose a file that does not exist",
+            path.display()
+        ),
+        Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
+    }
+    write_atomic(path, content).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
+}
+
 fn write_atomic_inner(path: &Path, content: &[u8], _private: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -1495,6 +1521,46 @@ mod tests {
             fs::read_dir(&dir).unwrap().count(),
             1,
             "no temporary file left"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_new_never_replaces_a_file() {
+        let dir = std::env::temp_dir().join(format!("sb-test-new-{}", unique_token()));
+        // A missing parent folder is created, as write_atomic does.
+        let file = dir.join("sub").join("out.md");
+        write_new(&file, "first\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+        // The second write finds the name taken (as a file created after a check would) and
+        // leaves the content alone.
+        let e = format!("{:#}", write_new(&file, "second\n").unwrap_err());
+        assert!(e.contains("exists already"), "{e}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+        assert_eq!(
+            fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1,
+            "no temporary file left"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_new_does_not_follow_a_dangling_link() {
+        let dir = std::env::temp_dir().join(format!("sb-test-link-{}", unique_token()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("elsewhere.md");
+        let link = dir.join("out.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let e = format!("{:#}", write_new(&link, "x\n").unwrap_err());
+        assert!(e.contains("exists already"), "{e}");
+        assert!(!target.exists(), "the link target is not created");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
         );
         fs::remove_dir_all(&dir).unwrap();
     }

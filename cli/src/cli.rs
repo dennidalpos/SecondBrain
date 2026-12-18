@@ -1396,13 +1396,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 Some(file) => {
                     let file = cwd.join(file);
                     portable::ensure_outside_repo(&home, &file)?;
-                    if file.exists() {
-                        bail!(
-                            "{} exists already; choose a file that does not exist",
-                            file.display()
-                        );
-                    }
-                    crate::store::write_atomic(&file, &text)?;
+                    crate::store::write_new(&file, &text)?;
                     Ok(format!(
                         "Wrote {}
 ",

@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Fixed
+- `sb export --out` for the text formats (Markdown and JSON) creates the output file itself before writing it, as the SQLite pack export does since 2.0.3. Before, it checked that the file did not exist and then renamed its temporary file over the path, so a file created there in the meantime was replaced. A link at that path is no longer replaced either, and a failed write removes only the file the export created.
+
 ## [2.0.5] - 2026-12-18
 
 ### Added
