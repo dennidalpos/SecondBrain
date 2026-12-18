@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.0.5] - 2026-12-18
+
 ### Added
 - New bundled skill `file-to-markdown`: agents convert PDF, Office, HTML, EPub and scanned files to Markdown locally (MarkItDown, or Docling for scans and complex layouts) and read only the sections they need, query large spreadsheets instead of loading them, resize and crop images, and filter long logs. It keeps conversion local by default and asks before installing tools or using cloud or model-based options. `sb skill update` installs it.
 - New bundled skills `rust-checks`, `docker-checks` and `android-kotlin-checks`: the checks to run before committing Rust, Docker or Android / Kotlin changes. A stored copy with the same name is replaced by the bundled one, and a copy that differs is kept as `SKILL.md.bak`.
