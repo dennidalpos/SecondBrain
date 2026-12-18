@@ -30,6 +30,10 @@ const BUNDLED: &[(&str, &str)] = &[
     ),
     ("ecc", include_str!("../../.claude/skills/ecc/SKILL.md")),
     (
+        "file-to-markdown",
+        include_str!("../../.claude/skills/file-to-markdown/SKILL.md"),
+    ),
+    (
         "github-hardening",
         include_str!("../../.claude/skills/github-hardening/SKILL.md"),
     ),

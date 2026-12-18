@@ -28,6 +28,7 @@ The lockfile records the exact versions for all direct and transitive dependenci
 
 - [ECC (Everything Claude Code)](https://github.com/affaan-m/ECC) by Affaan Mustafa, MIT: the bundled skill `ecc` links to it and describes when to use it. No ECC code or text is copied or redistributed, and SecondBrain is not affiliated with the project.
 - [billion-context](https://github.com/ranxianglei/billion-context) by ranxianglei, MIT: the bundled skill `billion-context` links to it and describes when to use it. Nothing is copied or redistributed, and SecondBrain is not affiliated with the project.
+- [MarkItDown](https://github.com/microsoft/markitdown) by Microsoft, MIT, and [Docling](https://github.com/docling-project/docling), MIT: the bundled skill `file-to-markdown` describes when and how to run them. Neither is bundled, copied or redistributed, and SecondBrain is not affiliated with either project.
 
 ## Trademarks
 

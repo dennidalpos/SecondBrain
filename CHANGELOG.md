@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Added
+- New bundled skill `file-to-markdown`: agents convert PDF, Office, HTML, EPub and scanned files to Markdown locally (MarkItDown, or Docling for scans and complex layouts) and read only the sections they need, query large spreadsheets instead of loading them, resize and crop images, and filter long logs. It keeps conversion local by default and asks before installing tools or using cloud or model-based options. `sb skill update` installs it.
+
 ## [2.0.4] - 2026-12-16
 
 ### Changed
