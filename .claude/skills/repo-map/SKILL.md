@@ -5,10 +5,9 @@ description: Orients the agent in the repository layout. Use at the start of a t
 
 # Repository map
 
-- `cli/`: the `sb` crate (Rust). `src/` holds one module per area (`run`, `start`, `prepare`, `check`, `mcp`, `sync`, `task`, `store`...), `tests/` the integration tests (`check`, `doctor`, `flow`, `run`), `README.md` the workflow and MCP guide.
-- `.github/`: CI (`workflows/cli.yml`), release builds (`workflows/release.yml`, `scripts/third_party_licenses.py`), Dependabot, CODEOWNERS, issue and pull request templates.
-- `.claude/skills/` and `.agents/skills/`: agent skills, two identical copies (a test checks it), also built into `sb` (`BUNDLED` in `cli/src/skills.rs`) for `sb skill update`.
-- Root: `COMMANDS.md` (all CLI commands and MCP tools), `README.md`, `AGENTS.md`, `CHANGELOG.md`, `VERSION`, `CREDITS.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `LICENSE`.
-
-- Prefer existing patterns in the neighbouring files over new ones.
-- Update this skill when the layout changes.
+1. Read the repository's AGENTS.md (or CLAUDE.md) and README first: their layout and commands win over anything inferred.
+2. List the top level and identify the build manifest (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `*.sln`, `composer.json`, `build.gradle`...), the source folders, the tests and the documentation.
+3. Read the CI workflows (`.github/workflows/` or equivalent): they show the real build, test and release commands and the platforms that matter.
+4. Find the entry points (main, CLI, server routes, exported API) and follow one path through before changing anything.
+5. Note generated or vendored folders (build output, `node_modules`, lockfiles) and do not edit them by hand.
+6. Prefer the patterns of neighbouring files over new ones. If the layout is undocumented and the owner agrees, add it to AGENTS.md rather than to this skill.

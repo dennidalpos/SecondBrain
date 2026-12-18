@@ -5,9 +5,11 @@ description: Reviews a diff against a short checklist. Use when asked to review 
 
 # Review checklist
 
-- Correctness: does the diff do what the request says, including edge cases and error paths? No panics on user input.
+Read the repository's AGENTS.md first: its rules are part of the checklist.
+
+- Correctness: does the diff do what the request says, including edge cases and error paths? No crashes on input from outside the program.
 - Scope: does it change anything the request did not ask for? New dependencies need approval.
-- Tests: is new behavior covered, and were fmt, clippy and tests run? Secret-like or personal samples in tests are built from pieces.
-- Safety: secrets, personal paths, input from outside the program, destructive operations. Files are written with `store::write_atomic`, never outside the managed block or without a backup.
-- Consistency: `VERSION`, `cli/Cargo.toml` and `CHANGELOG.md` change together; the two skill folders stay identical; docs (`COMMANDS.md`, READMEs) match the commands.
+- Tests: is new behavior covered, and were the repository's formatter, linter and tests run? Secret-like or personal samples in tests are built so scanners do not match them.
+- Safety: secrets, personal paths, input from outside the program, destructive operations, files written outside their intended place or without a backup.
+- Consistency: version numbers, changelog and documentation change together with the code they describe; generated files are regenerated, not edited by hand; copies the repository keeps in sync stay in sync.
 - Report findings ordered by severity, each with the file and line, and say what you did not check.

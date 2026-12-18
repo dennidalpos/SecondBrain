@@ -8,7 +8,8 @@ SecondBrain is a single Rust binary, `sb`, in `cli/`. Everything else in the rep
 - [cli/tests/](cli/tests/) contains integration tests that use temporary data folders and Git repositories.
 - `.github/workflows/cli.yml`: fmt, clippy, tests and a release smoke run on Ubuntu, macOS and Windows.
 - `.github/workflows/release.yml` and `.github/scripts/third_party_licenses.py`: build the six release archives and attach them to a published release (or by hand, for an existing tag).
-- `.claude/skills/` and `.agents/skills/`: the same skills for Claude Code and for other agents; keep the two copies identical (a test checks it). The skills built into `sb` are listed in `BUNDLED` in `cli/src/skills.rs` and installed by `sb skill update`; a new one also needs its `cli/README.md` list, a `CHANGELOG.md` line and, for a third-party project, a `CREDITS.md` entry (link only, never copy upstream text).
+- `.claude/skills/` and `.agents/skills/`: the same skills for Claude Code and for other agents; keep the two copies identical (a test checks it). The skills built into `sb` are listed in `BUNDLED` in `cli/src/skills.rs` and installed by `sb skill update`; a new one also needs its `cli/README.md` list, a `CHANGELOG.md` line and, for a third-party project, a `CREDITS.md` entry (link only, never copy upstream text). Bundled skills are installed for every repository, so keep them generic: rules that only apply to SecondBrain belong in this file.
+- `.github/` also holds Dependabot, CODEOWNERS and the issue and pull request templates. The root holds `VERSION`, `CHANGELOG.md`, `CREDITS.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md` and `LICENSE`.
 
 ## Checks
 Run from `cli/` before every commit:
@@ -19,6 +20,10 @@ Run from `cli/` before every commit:
 After changing command or parameter help in `cli/src/cli.rs`, or an MCP tool, its parameters or the `EXAMPLES` map in `cli/src/mcp.rs`, refresh the generated tables of COMMANDS.md with `SB_BLESS=1 cargo test --locked --test flow commands_md` (the test fails while they differ).
 
 Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security.
+
+A failing CI job is reproduced locally from `cli/` with the same cargo step; CI runs on Ubuntu, macOS and Windows, so note which platforms fail. macOS release jobs have needed reruns for runner capacity, which is not a code failure.
+
+When reviewing a change here, also check: files are written with `store::write_atomic`; `VERSION`, `cli/Cargo.toml` and `CHANGELOG.md` change together; the two skill folders stay identical; `COMMANDS.md` and the READMEs match the commands.
 
 ## Agent workflow
 - A session in this checkout, from an IDE or an agent, is only for configuring and updating `sb` itself. Do not execute, prepare or claim tasks of other linked repositories, and do not create tasks in their dossiers. That work belongs in a session opened in the repository's own checkout. Never work around the `sb` guard that refuses changes to another repository's tasks from here.
