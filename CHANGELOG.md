@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.0.6] - 2026-12-19
+
 ### Fixed
 - `sb export --out` for the text formats (Markdown and JSON) creates the output file itself before writing it, as the SQLite pack export does since 2.0.3. Before, it checked that the file did not exist and then renamed its temporary file over the path, so a file created there in the meantime was replaced. A link at that path is no longer replaced either, and a failed write removes only the file the export created.
 - MCP tools reject an optional argument of the wrong type instead of ignoring it. Before, a `repo` that was not a string fell back to the repository the server runs in, so `add_task`, `update_task` or `claim_task` could change another dossier than the one meant; `needs_user`, `body`, `status`, `topic`, `allow_sensitive`, `confirmed` and `allow_commit` were also dropped silently. Arguments that are not a JSON object are refused, and `get_rules` reports a `repo` that does not resolve instead of answering with the general rules only.
