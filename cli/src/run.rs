@@ -771,6 +771,13 @@ const UNRESTRICTED: &[&str] = &[
     "bunx",
     "uvx",
     "pipx",
+    "pypy",
+    "pypy3",
+    "tclsh",
+    "wish",
+    "expect",
+    "rscript",
+    "julia",
     // Wrappers that run another command.
     "env",
     "xargs",
@@ -785,6 +792,25 @@ const UNRESTRICTED: &[&str] = &[
     "awk",
     "gawk",
     "start",
+    "time",
+    "setsid",
+    "stdbuf",
+    "unbuffer",
+    "ionice",
+    "chrt",
+    "taskset",
+    "flock",
+    "nsenter",
+    "unshare",
+    "chroot",
+    "su",
+    "runas",
+    "parallel",
+    "strace",
+    "ltrace",
+    "systemd-run",
+    "caffeinate",
+    "arch",
     // Shell builtins that run another command or a script.
     "eval",
     "exec",
@@ -799,11 +825,14 @@ const UNRESTRICTED: &[&str] = &[
     "osascript",
 ];
 
-/// True for a program in [`UNRESTRICTED`] or a versioned Python such as `python3.12`.
+/// True for a program in [`UNRESTRICTED`] or a versioned Python such as `python3.12` or
+/// `pypy3.10`.
 fn is_unrestricted(lower: &str) -> bool {
     UNRESTRICTED.contains(&lower)
-        || lower.strip_prefix("python").is_some_and(|rest| {
-            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || ["python", "pypy"].iter().any(|base| {
+            lower.strip_prefix(base).is_some_and(|rest| {
+                !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
         })
 }
 
@@ -2205,10 +2234,36 @@ x
             "wscript",
             "mshta",
             "osascript",
+            "pypy3.10",
+            "time",
+            "setsid",
+            "stdbuf",
+            "flock",
+            "unshare",
+            "su",
+            "runas",
+            "parallel",
+            "strace",
+            "systemd-run",
+            "rscript",
+            "julia",
         ] {
             assert!(is_unrestricted(name), "{name}");
         }
-        for name in ["python-build", "pythonic", "cargo", "npm", "make"] {
+        // A wrapper named by a task stays out of the allowed programs.
+        let mut t = Task::new(3, "z", "2026-01-01");
+        t.accept = Some("time cargo test".into());
+        let allowed = allowed_for(&t, &[]);
+        assert!(allowed.programs.is_empty(), "{allowed:?}");
+        assert_eq!(allowed.left_out, vec!["time".to_string()]);
+        for name in [
+            "python-build",
+            "pythonic",
+            "pypyish",
+            "cargo",
+            "npm",
+            "make",
+        ] {
             assert!(!is_unrestricted(name), "{name}");
         }
     }

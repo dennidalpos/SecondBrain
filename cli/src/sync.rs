@@ -8,7 +8,6 @@
 use crate::check::{self, Kind, Scope};
 use crate::store::{Home, read_optional, write_atomic};
 use anyhow::{Context as _, Result, anyhow, bail};
-use std::fs;
 use std::path::Path;
 
 /// Lines every data folder keeps out of Git: temporary files, the rebuildable search index,
@@ -29,8 +28,6 @@ pub const IGNORE_LINES: &[&str] = &[
     "originals/",
     "backups/",
 ];
-
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 fn git_bytes(home: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = crate::git::command()
@@ -88,15 +85,9 @@ pub fn scan(home: &Home) -> Result<Vec<check::Finding>> {
     let skip = check::ignored(&home.root);
     let mut out = Vec::new();
     for rel in list.split('\0').filter(|p| !p.is_empty()) {
-        let path = home.root.join(rel);
-        let Ok(meta) = fs::metadata(&path) else {
+        // The same reader as `sb check`: a file that is not valid UTF-8 is still scanned.
+        let Some(text) = check::read_text(&home.root.join(rel)) else {
             continue;
-        };
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue; // binary
         };
         for (i, line) in text.lines().enumerate() {
             for f in check::scan_line(rel, i + 1, line, "working", &scope) {

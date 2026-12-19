@@ -533,3 +533,20 @@ fn working_scan_does_not_follow_symlinks_out_of_the_repository() {
     assert_eq!(code, 0, "{text}");
     assert!(!text.contains("linked.txt"), "{text}");
 }
+
+#[test]
+fn uninstall_hook_reports_a_hook_it_cannot_read() {
+    let home = temp("home-unreadable");
+    let repo = temp("repo-unreadable");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let (code, out) = sb(&home, &repo, &["check", "--uninstall-hook"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("No pre-push hook installed"), "{out}");
+
+    // A folder where the hook should be cannot be read as a file: that is not "no hook".
+    fs::create_dir_all(repo.join(".git/hooks/pre-push")).unwrap();
+    let (code, out) = sb(&home, &repo, &["check", "--uninstall-hook"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("cannot read"), "{out}");
+    assert!(repo.join(".git/hooks/pre-push").is_dir());
+}

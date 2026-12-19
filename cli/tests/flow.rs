@@ -2549,6 +2549,33 @@ fn sync_moves_the_dossier_between_machines_and_stops_on_secrets() {
 }
 
 #[test]
+fn sync_scans_a_file_that_is_not_utf8_before_committing() {
+    let remote = temp("sync-latin1-remote");
+    git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);
+    let url = remote.to_str().unwrap().to_string();
+    let repo = git_repo("https://github.com/acme/sync-latin1.git");
+    let a = temp("sync-latin1");
+    sb(&a, &repo, &["init"]);
+    git_in(&a, &["checkout", "-q", "-B", "main"]);
+    sb(&a, &repo, &["add", "--no-files"]);
+    assert!(sb(&a, &repo, &["sync", "--remote", &url]).contains("Pushed"));
+    let head = git_in(&a, &["rev-parse", "HEAD"]);
+
+    // A Latin-1 note (0xe9 is not valid UTF-8) that holds a token.
+    let secret = j(&["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)]);
+    let mut bytes = b"Caff\xe9 notes\n".to_vec();
+    bytes.extend_from_slice(format!("token {secret}\n").as_bytes());
+    fs::write(a.join("latin1.md"), bytes).unwrap();
+    let err = sb_err(&a, &repo, &["sync"]);
+    assert!(err.contains("latin1.md"), "{err}");
+    assert_eq!(
+        git_in(&a, &["rev-parse", "HEAD"]),
+        head,
+        "nothing was committed"
+    );
+}
+
+#[test]
 fn sync_preserves_custom_rules_when_the_first_remote_already_has_data() {
     let remote = temp("custom-rules-remote");
     git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);

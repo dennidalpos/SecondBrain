@@ -517,7 +517,9 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "sqlite", "db",
 ];
 
-fn read_text(path: &Path) -> Option<String> {
+/// A file's text as a scan reads it: not a known binary format, not a link, at most
+/// `MAX_FILE_BYTES`, no NUL in the first 8 KiB; invalid UTF-8 is replaced, not skipped.
+pub(crate) fn read_text(path: &Path) -> Option<String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -1261,7 +1263,11 @@ pub fn uninstall_hook(root: &Path) -> Result<String> {
             "{} was not written by sb; it stays",
             path.display()
         )),
-        Err(_) => Ok("No pre-push hook installed.\n".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok("No pre-push hook installed.\n".into())
+        }
+        // A hook that cannot be read may still be installed: say so rather than "none".
+        Err(error) => Err(anyhow!("cannot read {}: {error}", path.display())),
     }
 }
 

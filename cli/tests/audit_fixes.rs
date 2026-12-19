@@ -357,3 +357,61 @@ fn doctor_fix_does_not_create_pointer_files_left_out() {
         "@AGENTS.md\n"
     );
 }
+
+#[test]
+fn mcp_tools_reject_mistyped_optional_arguments() {
+    use serde_json::{Value, json};
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/mcp-types.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let h = Home::resolve(Some(&home)).unwrap();
+    let call = |name: &str, args: Value| -> Value {
+        secondbrain::mcp::handle(
+            &h,
+            &repo,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}}),
+        )
+        .unwrap()["result"]
+            .clone()
+    };
+    let error = |result: &Value| {
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    };
+
+    // A repository that is not a string must not fall back to the server's own checkout.
+    let r = call("add_task", json!({"title": "Wrong target", "repo": 123}));
+    assert!(error(&r).contains("repo must be a string"));
+    let r = call(
+        "add_task",
+        json!({"title": "Flag as text", "needs_user": "yes"}),
+    );
+    assert!(error(&r).contains("needs_user must be a boolean"));
+    let r = call("add_task", json!({"title": "Body as list", "body": ["x"]}));
+    assert!(error(&r).contains("body must be a string"));
+    let r = call("list_tasks", json!({"status": 3}));
+    assert!(error(&r).contains("status must be a string"));
+    let r = call("list_tasks", json!([1, 2]));
+    assert!(error(&r).contains("arguments must be a JSON object"));
+    let listed = call("list_tasks", json!({}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert!(
+        !listed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Wrong target"),
+        "no task was created by the rejected calls"
+    );
+
+    // null arguments still mean none.
+    let r = call("list_tasks", Value::Null);
+    assert_eq!(r["isError"], false, "{r}");
+
+    // A named repository that does not resolve is an error, not the general rules alone.
+    let r = call("get_rules", json!({"repo": "example.invalid/acme/missing"}));
+    error(&r);
+    let r = call("get_rules", json!({}));
+    assert_eq!(r["isError"], false, "{r}");
+}

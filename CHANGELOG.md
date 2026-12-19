@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - `sb export --out` for the text formats (Markdown and JSON) creates the output file itself before writing it, as the SQLite pack export does since 2.0.3. Before, it checked that the file did not exist and then renamed its temporary file over the path, so a file created there in the meantime was replaced. A link at that path is no longer replaced either, and a failed write removes only the file the export created.
+- MCP tools reject an optional argument of the wrong type instead of ignoring it. Before, a `repo` that was not a string fell back to the repository the server runs in, so `add_task`, `update_task` or `claim_task` could change another dossier than the one meant; `needs_user`, `body`, `status`, `topic`, `allow_sensitive`, `confirmed` and `allow_commit` were also dropped silently. Arguments that are not a JSON object are refused, and `get_rules` reports a `repo` that does not resolve instead of answering with the general rules only.
+- `sb sync` scans a file that is not valid UTF-8 before committing, as `sb check` does, and no longer follows links. Before, such a file was committed unscanned and only the scan of the outgoing commits stopped the push, so a secret in it had to be removed from the data folder's history.
+- `sb run` keeps more programs that run other commands out of what a task can allow: `time`, `setsid`, `stdbuf`, `unbuffer`, `ionice`, `chrt`, `taskset`, `flock`, `nsenter`, `unshare`, `chroot`, `su`, `runas`, `parallel`, `strace`, `ltrace`, `systemd-run`, `caffeinate`, `arch`, and the interpreters `pypy`, `tclsh`, `wish`, `expect`, `Rscript` and `julia`. An acceptance command such as `time cargo test` used to pre-approve `time <anything>`. `--allow-cmd` still allows them.
+- `sb check --uninstall-hook` reports a pre-push hook it cannot read instead of saying that no hook is installed.
 
 ## [2.0.5] - 2026-12-18
 

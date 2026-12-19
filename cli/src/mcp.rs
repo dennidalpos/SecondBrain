@@ -94,6 +94,7 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
             let name = params["name"].as_str().unwrap_or_default();
             let args = params
                 .get("arguments")
+                .filter(|v| !v.is_null())
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match call(home, cwd, name, &args) {
@@ -778,7 +779,15 @@ pub fn reference_table() -> Result<String> {
 }
 
 fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
-    let repo = args["repo"].as_str();
+    if !args.is_object() {
+        bail!("arguments must be a JSON object");
+    }
+    // A mistyped repository must not fall back to the checkout the server runs in.
+    let repo = match &args["repo"] {
+        Value::Null => None,
+        Value::String(s) => Some(s.as_str()),
+        _ => bail!("repo must be a string"),
+    };
     let str_arg = |k: &str| -> Result<String> {
         args[k]
             .as_str()
@@ -812,6 +821,13 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             Value::Null => Ok(None),
             Value::String(s) => Ok(Some(s.clone())),
             _ => bail!("{k} must be a string"),
+        }
+    };
+    let opt_bool = |k: &str| -> Result<Option<bool>> {
+        match &args[k] {
+            Value::Null => Ok(None),
+            Value::Bool(b) => Ok(Some(*b)),
+            _ => bail!("{k} must be a boolean"),
         }
     };
     let str_list = |k: &str| -> Result<Vec<String>> {
@@ -871,7 +887,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                     summary: summary.as_deref(),
                     task: opt_u32("task_id")?,
                     by: Some("mcp"),
-                    allow_sensitive: args["allow_sensitive"].as_bool().unwrap_or(false),
+                    allow_sensitive: opt_bool("allow_sensitive")?.unwrap_or(false),
                 },
             )?;
             Ok(added.text(&title))
@@ -949,9 +965,9 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         ),
         "list_tasks" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let filter = args["status"].as_str().unwrap_or("open");
+            let filter = opt_str("status")?;
             let mut tasks = d.tasks()?;
-            match filter {
+            match filter.as_deref().unwrap_or("open") {
                 "open" => {
                     tasks.retain(|t| t.is_open());
                     ops::sort_open(&mut tasks);
@@ -982,9 +998,9 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 _ => bail!("decision must be ready or hold"),
             };
             let revision = opt_str("revision")?;
-            let commit = args["allow_commit"].as_bool();
+            let commit = opt_bool("allow_commit")?;
             if ready
-                && (args["confirmed"].as_bool() != Some(true)
+                && (opt_bool("confirmed")? != Some(true)
                     || revision
                         .as_deref()
                         .is_none_or(|value| value.trim().is_empty()))
@@ -1019,9 +1035,9 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             let d = home.resolve_task_repo(repo, cwd)?;
             let t = d.add_task(
                 &str_arg("title")?,
-                args["body"].as_str().unwrap_or_default(),
+                &opt_str("body")?.unwrap_or_default(),
                 priority_arg()?,
-                args["needs_user"].as_bool().unwrap_or(false),
+                opt_bool("needs_user")?.unwrap_or(false),
             )?;
             Ok(format!("Created {}\n", t.summary()))
         }
@@ -1062,7 +1078,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 t.priority = Some(p);
                 changed = true;
             }
-            if let Some(b) = args["needs_user"].as_bool() {
+            if let Some(b) = opt_bool("needs_user")? {
                 t.needs_user = b;
                 changed = true;
             }
@@ -1136,10 +1152,15 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 Some(_) => bail!("if_empty must be a boolean"),
             }
         }
-        "get_guide" => crate::guide::text(args["topic"].as_str()).map_err(|e| anyhow!(e)),
+        "get_guide" => crate::guide::text(opt_str("topic")?.as_deref()).map_err(|e| anyhow!(e)),
         "get_rules" => {
             home.require()?;
-            let d = home.resolve_repo(repo, cwd).ok();
+            // Without repo, a folder that is not a linked checkout gets the general rules only;
+            // a repo that was named but does not resolve is an error.
+            let d = match repo {
+                Some(_) => Some(home.resolve_repo(repo, cwd)?),
+                None => home.resolve_repo(None, cwd).ok(),
+            };
             ops::rules_text(home, d.as_ref())
         }
         "set_repo_rules" => {
