@@ -1336,10 +1336,12 @@ fn execute(agent: &Agent, root: &Path, input: &str, timeout: Duration) -> Result
     command.args(&agent.args).current_dir(root);
     let capture = process::capture(command, Some(input), timeout)
         .with_context(|| format!("starting {}", agent.program.display()))?;
-    let mut output = String::from_utf8_lossy(&capture.stdout).into_owned();
+    let mut output = cut_note(capture.dropped[0]);
+    output.push_str(&String::from_utf8_lossy(&capture.stdout));
     let stdout_len = output.len();
-    if !capture.stderr.is_empty() {
+    if !capture.stderr.is_empty() || capture.dropped[1] > 0 {
         output.push_str("\n--- stderr ---\n");
+        output.push_str(&cut_note(capture.dropped[1]));
         output.push_str(&String::from_utf8_lossy(&capture.stderr));
     }
     Ok(Execution {
@@ -1348,6 +1350,18 @@ fn execute(agent: &Agent, root: &Path, input: &str, timeout: Duration) -> Result
         exit: capture.status.and_then(|status| status.code()),
         timed_out: capture.status.is_none(),
     })
+}
+
+/// The line that tells a reader of the run log that the start of a stream was not kept.
+fn cut_note(dropped: u64) -> String {
+    if dropped == 0 {
+        String::new()
+    } else {
+        format!(
+            "[sb kept only the last {} MiB of this output; {dropped} earlier bytes were dropped]\n",
+            process::OUTPUT_LIMIT / (1024 * 1024)
+        )
+    }
 }
 
 /// Runs the selected tasks; `progress` receives one line per step as it happens.

@@ -7,8 +7,37 @@ use std::time::{Duration, Instant};
 
 pub(super) struct Capture {
     pub status: Option<ExitStatus>,
+    /// The last [`OUTPUT_LIMIT`] bytes of standard output.
     pub stdout: Vec<u8>,
+    /// The last [`OUTPUT_LIMIT`] bytes of standard error.
     pub stderr: Vec<u8>,
+    /// Bytes dropped from the start of standard output and standard error.
+    pub dropped: [u64; 2],
+}
+
+/// Most output kept per stream: a process that keeps printing (a test in a loop) cannot grow
+/// sb's memory for the whole timeout. The end of the output, where agents put their result
+/// line and failing checks their error, is what is kept.
+pub(super) const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+
+/// Appends `bytes` and keeps at most the last `limit` bytes, counting what is dropped. The
+/// buffer may reach twice the limit before it is cut, so each byte is moved only a few times.
+fn keep_tail(buffer: &mut Vec<u8>, dropped: &mut u64, bytes: &[u8], limit: usize) {
+    buffer.extend_from_slice(bytes);
+    if buffer.len() > limit.saturating_mul(2) {
+        let cut = buffer.len() - limit;
+        buffer.drain(..cut);
+        *dropped += cut as u64;
+    }
+}
+
+/// Cuts a buffer left above the limit by [`keep_tail`] down to it.
+fn trim_tail(buffer: &mut Vec<u8>, dropped: &mut u64, limit: usize) {
+    if buffer.len() > limit {
+        let cut = buffer.len() - limit;
+        buffer.drain(..cut);
+        *dropped += cut as u64;
+    }
 }
 
 enum Event {
@@ -43,10 +72,15 @@ const DRAIN_GRACE: Duration = Duration::from_secs(3);
 /// Drain both pipes concurrently. Completion includes EOF, which can outlive the direct child:
 /// once the child has exited, output is drained for a short grace period, then whatever still
 /// holds the pipes is stopped and the child's own status is returned.
-pub(super) fn capture(
+pub(super) fn capture(command: Command, input: Option<&str>, timeout: Duration) -> Result<Capture> {
+    capture_limited(command, input, timeout, OUTPUT_LIMIT)
+}
+
+fn capture_limited(
     mut command: Command,
     input: Option<&str>,
     timeout: Duration,
+    limit: usize,
 ) -> Result<Capture> {
     let started = Instant::now();
     let mut tree = Tree::new(&mut command)?;
@@ -83,6 +117,7 @@ pub(super) fn capture(
         });
     }
     let mut output = [Vec::new(), Vec::new()];
+    let mut dropped = [0u64; 2];
     let mut exited_at: Option<Instant> = None;
     let status = loop {
         let status = child.try_wait()?;
@@ -97,7 +132,9 @@ pub(super) fn capture(
                 let closing = Instant::now();
                 while remaining > 0 && closing.elapsed() < Duration::from_millis(500) {
                     match collected.recv_timeout(Duration::from_millis(20)) {
-                        Ok(Event::Output(stream, bytes)) => output[stream].extend(bytes),
+                        Ok(Event::Output(stream, bytes)) => {
+                            keep_tail(&mut output[stream], &mut dropped[stream], &bytes, limit)
+                        }
                         Ok(Event::Closed) => remaining -= 1,
                         Err(_) => {}
                     }
@@ -119,16 +156,22 @@ pub(super) fn capture(
         }
         let wait = time_left.min(Duration::from_millis(20));
         match collected.recv_timeout(wait) {
-            Ok(Event::Output(stream, bytes)) => output[stream].extend(bytes),
+            Ok(Event::Output(stream, bytes)) => {
+                keep_tail(&mut output[stream], &mut dropped[stream], &bytes, limit)
+            }
             Ok(Event::Closed) => remaining -= 1,
             Err(_) => thread::sleep(wait.min(Duration::from_millis(1))),
         }
     };
+    for (buffer, dropped) in output.iter_mut().zip(dropped.iter_mut()) {
+        trim_tail(buffer, dropped, limit);
+    }
     let [stdout, stderr] = output;
     Ok(Capture {
         status,
         stdout,
         stderr,
+        dropped,
     })
 }
 
@@ -299,6 +342,41 @@ mod tests {
         assert!(result.status.is_some_and(|status| status.success()));
         assert_eq!(result.stdout, b"done");
         assert_eq!(result.stderr.len(), 131_072);
+    }
+
+    #[test]
+    fn keeps_only_the_tail_of_a_long_output() {
+        let mut command;
+        if cfg!(windows) {
+            command = Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Write(('a' * 300000)); [Console]::Write('END')",
+            ]);
+        } else {
+            command = Command::new("sh");
+            command.args(["-c", "head -c 300000 /dev/zero | tr '\\0' a; printf END"]);
+        }
+        let result = capture_limited(command, None, Duration::from_secs(20), 1000).unwrap();
+        assert!(result.status.is_some_and(|status| status.success()));
+        assert_eq!(result.stdout.len(), 1000);
+        assert!(result.stdout.ends_with(b"aEND"));
+        assert_eq!(result.dropped, [300_003 - 1000, 0]);
+        assert!(result.stderr.is_empty());
+    }
+
+    #[test]
+    fn keep_tail_cuts_at_twice_the_limit_and_trim_finishes() {
+        let (mut buffer, mut dropped) = (Vec::new(), 0);
+        keep_tail(&mut buffer, &mut dropped, b"abcdef", 4);
+        assert_eq!((buffer.as_slice(), dropped), (&b"abcdef"[..], 0));
+        keep_tail(&mut buffer, &mut dropped, b"ghi", 4);
+        assert_eq!((buffer.as_slice(), dropped), (&b"fghi"[..], 5));
+        keep_tail(&mut buffer, &mut dropped, b"jk", 4);
+        trim_tail(&mut buffer, &mut dropped, 4);
+        assert_eq!((buffer.as_slice(), dropped), (&b"hijk"[..], 7));
     }
 
     #[test]
