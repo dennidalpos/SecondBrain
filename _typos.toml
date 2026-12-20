@@ -1,0 +1,17 @@
+# typos configuration: run `typos` from the repository root.
+
+[default]
+extend-ignore-re = [
+  # CHANGELOG.md entries from 2.9.0 back were written in Italian.
+  '(?s)## \[2\.9\.0\] - 2026-11-13.*',
+]
+
+[default.extend-identifiers]
+# tasklist output-format flag (/FO CSV).
+FO = "FO"
+
+[default.extend-words]
+# Kind code used in the 4.0.0 changelog entries (KNW, KNW03...).
+knw = "knw"
+# Accepted variant spelling.
+unparseable = "unparseable"
