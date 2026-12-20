@@ -51,7 +51,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `--no-files` | Do not write any file in the working tree (the pre-push hook in the Git folder is still installed) | `sb add --no-files` |
 | `sb unlink` | Remove the SecondBrain block and pointer files from a repository (the dossier stays) | `sb unlink` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb unlink ./sample-project` |
-| `sb relink` | Point a dossier at the folder it moved to, or at a checkout whose GitHub remote is gone | `sb relink sample-project` |
+| `sb relink` | Point a dossier at the folder it moved to, or rename it after its GitHub remote was added or removed | `sb relink sample-project` |
 | ↳ `<REPO>` | Identity or name of the dossier, as listed by `sb repos` (required) | `sb relink sample-project` |
 | ↳ `<PATH>` | The checkout's new folder (default: the current folder) | `sb relink sample-project ./sample-project` |
 | `sb forget` | Delete a dossier that no checkout uses any more, after a backup in <home>/backups | `sb forget sample-project` |

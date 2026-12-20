@@ -4141,6 +4141,134 @@ fn relink_moves_a_github_dossier_to_a_checkout_whose_remote_is_gone() {
 }
 
 #[test]
+fn relink_moves_a_local_dossier_to_the_github_remote_added_later() {
+    let home = temp("relink-publish-home");
+    let parent = temp("relink-publish-checkouts");
+    let repo = parent.join("proj");
+    let clone = parent.join("clone");
+    let url = "https://github.com/o/published.git";
+    let commit = |at: &Path, message: &str| {
+        git_in(
+            at,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                message,
+            ],
+        )
+    };
+    fs::create_dir(&repo).unwrap();
+    git_in(&repo, &["init", "-q"]);
+    commit(&repo, "Start");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Keep me"]);
+    sb(&home, &repo, &["decide", "Keep this too"]);
+    git_in(&parent, &["clone", "-q", "proj", "clone"]);
+    git_in(&clone, &["remote", "remove", "origin"]);
+
+    // The old folder still finds its dossier, and doctor and add name the command.
+    git_in(&repo, &["remote", "add", "origin", url]);
+    assert!(sb(&home, &repo, &["task", "list"]).contains("Keep me"));
+    let found = sb_err(&home, &repo, &["doctor"]);
+    assert!(found.contains("sb relink local/proj@"), "{found}");
+    let added = sb(&home, &repo, &["add", "--no-files"]);
+    assert!(
+        added.contains("Already added: local/proj@") && added.contains("sb relink local/proj@"),
+        "{added}"
+    );
+
+    // A recorded checkout without the remote would lose the dossier.
+    let data = Home::resolve(Some(&home)).unwrap();
+    let mut dossier = data.resolve_repo(None, &repo).unwrap();
+    let recorded = dossier.meta.paths.clone();
+    dossier
+        .meta
+        .paths
+        .push(clone.to_string_lossy().into_owned());
+    dossier.save_meta().unwrap();
+    let refused = sb_err(&home, &repo, &["relink", "proj"]);
+    assert!(refused.contains("does not have the remote"), "{refused}");
+    assert!(sb(&home, &repo, &["repos"]).contains("local/proj@"));
+    dossier.meta.paths = recorded;
+    dossier.save_meta().unwrap();
+
+    let out = sb(&home, &repo, &["relink", "proj"]);
+    assert!(out.contains("Relinked github.com/o/published"), "{out}");
+    let repos = sb(&home, &repo, &["repos"]);
+    assert!(
+        repos.contains("github.com/o/published") && !repos.contains("local/"),
+        "{repos}"
+    );
+    let doctor = sb(&home, &repo, &["doctor"]);
+    assert!(doctor.contains("No problems"), "{doctor}");
+
+    // Another clone of the published repository shares the dossier.
+    git_in(&clone, &["remote", "add", "origin", url]);
+    assert!(sb(&home, &clone, &["task", "list"]).contains("Keep me"));
+    assert!(sb(&home, &clone, &["context"]).contains("Keep this too"));
+}
+
+#[test]
+fn relink_refuses_to_publish_over_an_existing_dossier_or_another_history() {
+    let home = temp("relink-taken-home");
+    let published = git_repo("https://github.com/o/taken.git");
+    let local = temp("relink-taken-local");
+    sb(&home, &published, &["init"]);
+    sb(&home, &published, &["add", "--no-files"]);
+    sb(&home, &published, &["task", "add", "Theirs"]);
+    git_in(&local, &["init", "-q"]);
+    sb(&home, &local, &["add", "--no-files"]);
+    sb(&home, &local, &["task", "add", "Mine"]);
+    let data = Home::resolve(Some(&home)).unwrap();
+    let identity = data.resolve_repo(None, &local).unwrap().meta.identity;
+
+    git_in(
+        &local,
+        &["remote", "add", "origin", "https://github.com/o/taken.git"],
+    );
+    let taken = sb_err(&home, &local, &["relink", &identity]);
+    assert!(taken.contains("already exists"), "{taken}");
+    assert!(sb(&home, &published, &["task", "list"]).contains("Theirs"));
+    assert!(sb(&home, &published, &["repos"]).contains(&identity));
+
+    // Same dossier, but the checkout now has another root commit than the recorded one.
+    let mut dossier = data.resolve_repo(Some(&identity), &local).unwrap();
+    dossier.meta.root = Some("0".repeat(40));
+    dossier.save_meta().unwrap();
+    git_in(
+        &local,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/o/other.git",
+        ],
+    );
+    git_in(
+        &local,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Other",
+        ],
+    );
+    let history = sb_err(&home, &local, &["relink", &identity]);
+    assert!(history.contains("different Git history"), "{history}");
+    assert!(sb(&home, &published, &["repos"]).contains(&identity));
+}
+
+#[test]
 fn forget_deletes_an_unused_dossier_after_a_backup() {
     let home = temp("forget-home");
     let repo = git_repo("https://github.com/o/forgotten.git");

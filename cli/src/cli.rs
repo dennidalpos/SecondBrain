@@ -81,7 +81,7 @@ pub enum Cmd {
         /// Repository folder (default: the current folder)
         path: Option<PathBuf>,
     },
-    /// Point a dossier at the folder it moved to, or at a checkout whose GitHub remote is gone
+    /// Point a dossier at the folder it moved to, or rename it after its GitHub remote was added or removed
     Relink {
         /// Identity or name of the dossier, as listed by `sb repos`
         repo: String,

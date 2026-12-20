@@ -32,10 +32,15 @@ and the dossier or its current context is missing. Inspect the local checkout be
    intended checkout: `sb init` once per machine, then `sb add [PATH]`. In MCP use `link_repo`
    with `path` (absolute checkout path) and optional `link_agent_files` (default false).
    Existing dossier notes are preserved. Request the missing checkout if you cannot read its files.
+   If the repository will be on GitHub, add its `origin` remote first; if it was added later, run
+   `sb relink <identity>` in the checkout so the dossier takes the GitHub identity.
 2. Read repository instructions, tracked files, README and architecture docs, manifests and
    lockfiles, CI workflows, test configuration and release/deployment scripts. Trace the main
    entry points through the implementation, data and external interfaces. Sample representative
    tests and inspect Git status and relevant history to establish the current baseline.
+   When AGENTS.md, CLAUDE.md, GEMINI.md, Cursor or Copilot files already hold rules, preview
+   `sb import --dry-run` in the checkout and, if the user agrees, run `sb import` to copy them into
+   the dossier's rules. It does not change the repository.
 3. Verify the documented setup, build and test commands where feasible. Record what you ran and
    its result. Record missing access, inputs and checks as open questions. For a new or empty
    repository, capture the user's stated intent and actual scaffold and leave unknown choices open.

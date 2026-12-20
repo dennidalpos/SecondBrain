@@ -615,7 +615,13 @@ pub fn link_checkout(
         if dossier.add_path(&root) {
             dossier.save_meta()?;
         }
-        let mut result = format!("{} {identity}\n", if created { "Added" } else { "Already added:" });
+        let own = dossier.meta.identity.clone();
+        let mut result = format!("{} {own}\n", if created { "Added" } else { "Already added:" });
+        if own.starts_with("local/") && !identity.starts_with("local/") {
+            result.push_str(&format!(
+                "This checkout now has the remote {identity}: run `sb relink {own}` here so the dossier takes that identity.\n"
+            ));
+        }
         if !files.is_empty() {
             for message in link_files(root_path, &home.rules(), files)? {
                 result.push_str(&format!("- {message}\n"));
@@ -634,18 +640,22 @@ pub fn link_checkout(
     })
 }
 
-/// Points an existing local dossier (a repository without a GitHub remote) at the folder it
-/// moved to. The identity of a local repository follows its folder, so a moved or renamed
-/// checkout would otherwise get a new, empty dossier. Folders that no longer exist are forgotten.
+/// Points a dossier at the folder it moved to, or renames it when the checkout gained or lost its
+/// GitHub remote. The identity of a local repository follows its folder, so a moved or renamed
+/// checkout would otherwise get a new, empty dossier, and so would a second clone of a repository
+/// published after it was added. Folders that no longer exist are forgotten.
 pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
     home.require()?;
     let (root, identity) = checkout(folder)?;
     let root_path = Path::new(&root);
     let mut target = home.resolve_repo(Some(spec), folder)?;
-    // A dossier with a GitHub identity is only relinked when this checkout has no GitHub remote
-    // any more (removed, or never existed): the dossier then takes the checkout's local identity.
-    let migrate = !target.meta.identity.starts_with("local/");
-    if migrate && !identity.starts_with("local/") {
+    // The dossier takes the checkout's identity when exactly one of the two has a GitHub remote:
+    // the remote was removed, or it was added after the repository. Two GitHub identities have
+    // nothing to relink, and two local ones keep the dossier's.
+    let from_local = target.meta.identity.starts_with("local/");
+    let publish = from_local && !identity.starts_with("local/");
+    let migrate = publish || !from_local;
+    if !from_local && !identity.starts_with("local/") {
         bail!(
             "{} has a GitHub remote; its dossier follows the remote, so there is nothing to relink",
             target.meta.identity
@@ -671,11 +681,31 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
             target.meta.identity
         );
     }
+    // Once renamed, the dossier is found by its remote only, so a recorded checkout without that
+    // remote would lose it.
+    if publish {
+        for path in target.meta.paths.iter().map(Path::new) {
+            if path == root_path {
+                continue;
+            }
+            if let Some(other) = git::repo_root(path)
+                && git::identity(&other) != identity
+            {
+                bail!(
+                    "{} also records {}, which does not have the remote {identity}; add that remote there or run `sb unlink` in it first",
+                    target.meta.identity,
+                    path.display()
+                );
+            }
+        }
+    }
     let new_dir = migrate.then(|| home.repos_dir().join(crate::store::slug(&identity)));
     if let Some(new_dir) = &new_dir
         && new_dir.exists()
     {
-        bail!("a dossier for {identity} already exists; resolve it before relinking");
+        bail!(
+            "a dossier for {identity} already exists; resolve it before relinking (`sb forget {identity}` deletes one that is not used, after a backup)"
+        );
     }
     let current = home
         .find_checkout(&identity, root_path)?

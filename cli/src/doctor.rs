@@ -464,6 +464,17 @@ fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::Pa
                 {
                     // Reported once every folder is known, since the advice depends on them all.
                     reused.push((p.clone(), actual));
+                } else if checkout_key(&ops::native_path(&root)) == checkout_key(&p)
+                    && identity.starts_with("local/")
+                    && !actual.starts_with("local/")
+                    && d.same_history(&root)
+                {
+                    cx.manual(
+                        &identity,
+                        format!(
+                            "{p} now has the remote {actual}: run `sb relink {identity}` inside it so the dossier, with its context, decisions and tasks, takes that identity"
+                        ),
+                    );
                 } else if checkout_key(&ops::native_path(&root)) != checkout_key(&p)
                     || !d.matches_checkout(&actual, &root)
                 {
