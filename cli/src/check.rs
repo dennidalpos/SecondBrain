@@ -464,13 +464,24 @@ pub fn scan_line(
 /// fingerprint at the start of each line left out: a secret pasted into it is published.
 fn scan_text(path: &str, text: &str, surface: &str, scope: &Scope, out: &mut Vec<Finding>) {
     for (i, line) in text.lines().enumerate() {
-        let line = if path == IGNORE_FILE {
-            without_fingerprint(line)
-        } else {
-            line.into()
-        };
-        out.extend(scan_line(path, i + 1, &line, surface, scope));
+        scan_file_line(path, i + 1, line, surface, scope, out);
     }
+}
+
+fn scan_file_line(
+    path: &str,
+    line_no: usize,
+    line: &str,
+    surface: &str,
+    scope: &Scope,
+    out: &mut Vec<Finding>,
+) {
+    let line = if path == IGNORE_FILE {
+        without_fingerprint(line)
+    } else {
+        line.into()
+    };
+    out.extend(scan_line(path, line_no, &line, surface, scope));
 }
 
 /// An ignore-file line with its leading fingerprint blanked out.
@@ -597,7 +608,9 @@ impl BlobReader {
         })
     }
 
-    fn blob(&mut self, object: &str) -> Result<Vec<u8>> {
+    /// Calls `each` with the number and text of every line of a blob, or not at all when it has
+    /// a NUL in its first 8 KiB. Only one line is held in memory, whatever the blob's size.
+    fn lines(&mut self, object: &str, each: impl FnMut(usize, &str)) -> Result<()> {
         use std::io::{BufRead, Write};
         writeln!(self.input, "{object}").context("writing to git cat-file")?;
         self.input.flush().context("writing to git cat-file")?;
@@ -615,15 +628,45 @@ impl BlobReader {
         if kind != "blob" {
             bail!("git object {object} is a {kind}, not a blob");
         }
-        let size: usize = size.parse().context("git cat-file object size")?;
-        // The content, then one line feed.
-        let mut content = vec![0; size + 1];
+        let size: u64 = size.parse().context("git cat-file object size")?;
+        text_lines((&mut self.output).take(size), each).context("reading from git cat-file")?;
+        // One line feed follows the content; a missing one means the content was cut short.
+        let mut end = [0];
         self.output
-            .read_exact(&mut content)
+            .read_exact(&mut end)
             .context("reading from git cat-file")?;
-        content.pop();
-        Ok(content)
+        Ok(())
     }
+}
+
+/// Reads `content` to its end and passes on its lines, split as `str::lines` does; invalid UTF-8
+/// is replaced. Content with a NUL in the first 8 KiB is binary: it is read and dropped.
+fn text_lines(
+    mut content: impl std::io::BufRead,
+    mut each: impl FnMut(usize, &str),
+) -> std::io::Result<()> {
+    use std::io::BufRead as _;
+    let mut start = Vec::new();
+    (&mut content).take(8192).read_to_end(&mut start)?;
+    if start.contains(&0) {
+        std::io::copy(&mut content, &mut std::io::sink())?;
+        return Ok(());
+    }
+    let mut content = start.as_slice().chain(content);
+    let mut line = Vec::new();
+    let mut number = 0;
+    while content.read_until(b'\n', &mut line)? > 0 {
+        number += 1;
+        if line.last() == Some(&b'\n') {
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+        }
+        each(number, &String::from_utf8_lossy(&line));
+        line.clear();
+    }
+    Ok(())
 }
 
 impl Drop for BlobReader {
@@ -699,11 +742,9 @@ pub(crate) fn scan_git_commits(
                 Some(reader) => reader,
                 None => blobs.insert(BlobReader::start(root)?),
             };
-            let blob = reader.blob(object)?;
-            if blob.iter().take(8192).any(|byte| *byte == 0) {
-                continue;
-            }
-            scan_text(&name, &String::from_utf8_lossy(&blob), commit, scope, out);
+            reader.lines(object, |number, line| {
+                scan_file_line(&name, number, line, commit, scope, out);
+            })?;
         }
     }
     Ok(count)
@@ -1542,6 +1583,38 @@ mod tests {
             upgraded_hook(&old_file).unwrap(),
             format!("#!/bin/sh\n{HOOK_MARKER}\n{HOOK_EXEC}\n")
         );
+    }
+
+    #[test]
+    fn blob_lines_match_str_lines_and_binary_is_dropped() {
+        let long = "x".repeat(9000);
+        for text in [
+            "",
+            "a",
+            "a\n",
+            "a\r\nb\r",
+            "\n\nc",
+            &format!("{long}\r\n{long}"),
+            &format!("{}\r\nnext\n", "y".repeat(8191)),
+        ] {
+            let mut lines = Vec::new();
+            text_lines(text.as_bytes(), |n, line| lines.push((n, line.to_string()))).unwrap();
+            let expected: Vec<(usize, String)> = text
+                .lines()
+                .enumerate()
+                .map(|(i, line)| (i + 1, line.to_string()))
+                .collect();
+            assert_eq!(lines, expected);
+        }
+        let mut seen = 0;
+        let mut binary: &[u8] = b"text\n\0more\n";
+        text_lines(&mut binary, |_, _| seen += 1).unwrap();
+        assert_eq!(seen, 0);
+        assert!(binary.is_empty(), "read to the end");
+        text_lines(&b"bad \xff byte"[..], |_, line| {
+            assert_eq!(line, "bad \u{fffd} byte")
+        })
+        .unwrap();
     }
 
     #[test]

@@ -56,6 +56,7 @@ fn serve_io(
                 )),
                 Ok(line) if line.trim().is_empty() => None,
                 Ok(line) => match serde_json::from_str::<Value>(line) {
+                    Ok(Value::Array(batch)) => handle_batch(home, cwd, &batch),
                     Ok(msg) => handle(home, cwd, &msg),
                     Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
                 },
@@ -66,6 +67,32 @@ fn serve_io(
             output.flush()?;
         }
     }
+}
+
+/// Answers a JSON-RPC batch with one array of replies, or nothing when it holds only
+/// notifications. Protocol 2025-03-26 requires servers to accept batches; later revisions
+/// removed them. `initialize` must not be part of one.
+fn handle_batch(home: &Home, cwd: &Path, batch: &[Value]) -> Option<Value> {
+    if batch.is_empty() {
+        return Some(error(Value::Null, -32600, "invalid request: empty batch"));
+    }
+    let replies: Vec<Value> = batch
+        .iter()
+        .filter_map(|msg| match msg.get("method").and_then(Value::as_str) {
+            None => Some(error(
+                Value::Null,
+                -32600,
+                "invalid request: a batch entry needs a method",
+            )),
+            Some("initialize") => Some(error(
+                msg.get("id").cloned().unwrap_or(Value::Null),
+                -32600,
+                "invalid request: initialize cannot be part of a batch",
+            )),
+            Some(_) => handle(home, cwd, msg),
+        })
+        .collect();
+    (!replies.is_empty()).then_some(Value::Array(replies))
 }
 
 /// Answers one JSON-RPC message; notifications get no answer.
@@ -165,6 +192,44 @@ fn bad_lines_get_errors_and_the_server_keeps_serving() {
     assert_eq!(replies[2]["id"], Value::Null);
     assert_eq!(replies[3]["id"], 7);
     assert!(replies[3].get("result").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn batches_get_one_array_of_replies() {
+    let home = Home {
+        root: PathBuf::from("nonexistent-mcp-fixture"),
+    };
+    let input = concat!(
+        r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},5,{"foo":"boo"},{"jsonrpc":"2.0","id":"b","method":"nope"},{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}]"#,
+        "\n",
+        r#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#,
+        "\n[]\n",
+        r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#,
+        "\n",
+    );
+    let mut output = Vec::new();
+    serve_io(&home, Path::new("."), &mut input.as_bytes(), &mut output).unwrap();
+    let replies: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    let batch = replies[0].as_array().unwrap();
+    assert_eq!(batch.len(), 5, "{batch:?}");
+    assert_eq!(batch[0], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    for invalid in &batch[1..3] {
+        assert_eq!(invalid["error"]["code"], -32600);
+        assert_eq!(invalid["id"], Value::Null);
+    }
+    assert_eq!(batch[3]["error"]["code"], -32601);
+    assert_eq!(batch[3]["id"], "b");
+    assert_eq!(batch[4]["error"]["code"], -32600);
+    assert_eq!(batch[4]["id"], 3);
+    assert_eq!(replies[1]["error"]["code"], -32600);
+    assert_eq!(replies[1]["id"], Value::Null);
+    assert_eq!(replies[2]["id"], 9);
 }
 
 #[cfg(test)]

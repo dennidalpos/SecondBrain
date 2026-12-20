@@ -480,7 +480,22 @@ fn without_credentials(command: &mut Command) {
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env("GIT_CONFIG_COUNT", (count + 1).to_string())
         .env(format!("GIT_CONFIG_KEY_{count}"), "credential.helper")
-        .env(format!("GIT_CONFIG_VALUE_{count}"), "");
+        .env(format!("GIT_CONFIG_VALUE_{count}"), "")
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            without_helpers(std::env::var_os("GIT_CONFIG_PARAMETERS")),
+        );
+}
+
+/// Git reads GIT_CONFIG_PARAMETERS (what `git -c` sets) after the GIT_CONFIG_COUNT entries, so
+/// a credential helper in it would survive a reset made only there: the reset goes last here too.
+fn without_helpers(parameters: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    let mut parameters = parameters.unwrap_or_default();
+    if !parameters.is_empty() {
+        parameters.push(" ");
+    }
+    parameters.push("'credential.helper='");
+    parameters
 }
 
 /// A custom agent: `program arg ...`, double quotes group words.
@@ -503,15 +518,21 @@ pub fn custom_agent(command: &str) -> Result<Agent> {
     })
 }
 
-/// Finds a program on the PATH (with the Windows executable extensions).
+/// Finds a program on the PATH. On Windows the executable extensions are tried, unless the
+/// name already ends in one.
 pub fn which(name: &str) -> Option<PathBuf> {
-    let exts: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat", ".com"]
+    which_in(&std::env::var_os("PATH")?, name)
+}
+
+fn which_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    const WINDOWS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+    let lower = name.to_ascii_lowercase();
+    let exts = if cfg!(windows) && !WINDOWS.iter().any(|ext| lower.ends_with(ext)) {
+        WINDOWS
     } else {
         &[""]
     };
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    for dir in std::env::split_paths(path) {
         for ext in exts {
             let candidate = dir.join(format!("{name}{ext}"));
             if candidate.is_file() {
@@ -1511,6 +1532,16 @@ pub fn run(
         };
         attempted.push(task.key.clone());
         let programs = allowed_programs(&task, &opts.allow_cmd);
+        let absent = missing_programs(&programs);
+        if !absent.is_empty() {
+            let why = format!(
+                "preflight: {} not on the PATH, so the task cannot be built or verified here",
+                absent.join(", ")
+            );
+            progress(&format!("#{} {} skipped: {why}", task.id, task.title));
+            summary.push(format!("#{} skipped: {why}", task.id));
+            continue;
+        }
         let mut policy = None;
         if !custom
             && agent.name == "gemini"
@@ -1523,16 +1554,6 @@ pub fn run(
         }
         let (task_agent, shell) =
             with_allowed_policy(agent.clone(), &programs, custom, policy.as_deref());
-        let absent = missing_programs(&programs);
-        if !absent.is_empty() {
-            let why = format!(
-                "preflight: {} not on the PATH, so the task cannot be built or verified here",
-                absent.join(", ")
-            );
-            progress(&format!("#{} {} skipped: {why}", task.id, task.title));
-            summary.push(format!("#{} skipped: {why}", task.id));
-            continue;
-        }
         progress(&format!("#{} {} ({})", task.id, task.title, agent.label()));
         let head = git_timed(&root_path, &["rev-parse", "HEAD"], hook_timeout)?;
         let lease = opts
@@ -2570,6 +2591,44 @@ python
             );
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn which_accepts_a_name_with_its_extension() {
+        let dir = std::env::temp_dir().join(format!("sb-which-{}", crate::store::unique_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["tool.exe", "script.CMD", "notes.txt"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let find = |name: &str| which_in(dir.as_os_str(), name);
+        assert_eq!(find("tool.exe"), Some(dir.join("tool.exe")));
+        assert_eq!(find("script.CMD"), Some(dir.join("script.CMD")));
+        assert_eq!(find("missing.exe"), None);
+        if cfg!(windows) {
+            assert_eq!(find("tool"), Some(dir.join("tool.exe")));
+            assert_eq!(find("notes.txt"), None, "not a program");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_helper_from_git_parameters_does_not_survive_the_sandbox() {
+        let helpers = |parameters: std::ffi::OsString| {
+            let out = Command::new("git")
+                .args(["config", "--get-all", "credential.helper"])
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "")
+                .env("GIT_CONFIG_PARAMETERS", parameters)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let given = std::ffi::OsString::from("'credential.helper=from-parameters'");
+        assert!(helpers(given.clone()).contains("from-parameters"));
+        // An empty value clears every helper read before it, so it must be the last one.
+        let reset = helpers(without_helpers(Some(given)));
+        assert_eq!(reset.lines().last(), Some(""), "{reset:?}");
+        assert_eq!(helpers(without_helpers(None)).lines().last(), Some(""));
     }
 
     #[test]

@@ -120,7 +120,15 @@ fn capture_limited(
     let mut dropped = [0u64; 2];
     let mut exited_at: Option<Instant> = None;
     let status = loop {
-        let status = child.try_wait()?;
+        let status = match child.try_wait() {
+            Ok(status) => status,
+            Err(error) => {
+                // Nothing waits for the child after this, so do not leave its tree running.
+                tree.terminate();
+                let _ = child.kill();
+                return Err(error).context("waiting for the child process");
+            }
+        };
         if status.is_some() && remaining == 0 {
             break status;
         }

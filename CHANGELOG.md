@@ -6,6 +6,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - `sb run` keeps only the last 8 MiB of standard output and of standard error from each agent, acceptance command and Git step. Before, everything was held in memory until the process ended or timed out, so a command that kept printing could grow sb's memory for the whole timeout. The result and review lines are at the end and are still read, and the run log says how many earlier bytes were dropped.
+- `sb mcp` answers JSON-RPC batches, which protocol 2025-03-26 requires servers to accept: each request in the array gets its reply in one array, and an invalid entry, an empty array or an `initialize` inside a batch gets an "invalid request" error. Before, an array got no reply at all and the client kept waiting.
+- `sb run --sandbox` also clears a credential helper set through `git -c` (`GIT_CONFIG_PARAMETERS`) in the environment sb was started from. Git reads that variable last, so such a helper stayed available to the acceptance command and Git hooks.
+- `sb sync` no longer publishes the policy files `sb run` writes for Gemini CLI 0.68 and later (`policies/` in a dossier), and a task skipped because a program is missing no longer leaves one behind. Files a data folder already tracks stay tracked until you remove them with `git rm --cached`.
+- The commit scan of `sb check`, the pre-push hook and `sb sync` reads blobs line by line instead of holding each one in memory. Every text blob is still scanned, whatever its size.
+- On Windows, `sb run` finds a program named with its extension, such as `claude.exe` in `--agent-cmd` or in a task's commands. Before, it looked for `claude.exe.exe`.
+- `sb run` stops the process tree it started when checking on the process fails, instead of leaving it running.
 
 ## [2.0.6] - 2026-12-19
 

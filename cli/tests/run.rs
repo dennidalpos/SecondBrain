@@ -782,6 +782,65 @@ fn all_builtin_launchers_complete_the_same_review_flow_with_local_fixtures() {
 }
 
 #[test]
+fn a_gemini_policy_file_stays_local_and_is_not_written_for_a_skipped_task() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/gemini-policy.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home.create("example.invalid/owner/gemini-policy").unwrap();
+    let task = dossier
+        .add_task("Use a policy file", "", None, false)
+        .unwrap();
+    support::confirm_with_commit(&home, &dossier, task.id, false);
+    let bin = temp("gemini-policy-fixture");
+    let program = bin.join(if cfg!(windows) {
+        "gemini.cmd"
+    } else {
+        "gemini"
+    });
+    let script = if cfg!(windows) {
+        "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo 0.68.0\r\n  exit /b 0\r\n)\r\nmore >nul\r\necho SB-RESULT: done\r\n"
+    } else {
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 0.68.0; exit 0; fi\ncat >/dev/null\necho 'SB-RESULT: done'\n"
+    };
+    fs::write(&program, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let run = |allowed: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .arg("--home")
+            .arg(&home_dir)
+            .args(["run", "--agent", "gemini", "--model", "default"])
+            .args(["--limit", "1", "--allow-cmd", allowed])
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        )
+    };
+    let policies = dossier.dir.join("policies");
+    let out = run("sb-no-such-program");
+    assert!(out.contains("not on the PATH"), "{out}");
+    assert!(!policies.exists(), "a skipped task leaves no policy file");
+
+    let out = run("git");
+    let policy = policies.join(format!("{}.toml", task.id));
+    assert!(policy.is_file(), "{out}");
+    let untracked = git(&home_dir, &["status", "--porcelain", "-uall"]);
+    assert!(!untracked.contains("policies"), "{untracked}");
+}
+
+#[test]
 fn changes_outside_the_reviewed_tree_cannot_enter_the_commit() {
     for during_hook in [false, true] {
         let (repo, home_dir) = repo_with_home("https://example.invalid/owner/reviewed-tree.git");
