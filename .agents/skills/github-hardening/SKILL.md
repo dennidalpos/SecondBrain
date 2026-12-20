@@ -5,7 +5,7 @@ description: Hardens a GitHub repository and its workflows (branch rulesets, sec
 
 # GitHub hardening
 
-> Sources: GitHub Docs, "Secure use reference" for GitHub Actions (docs.github.com/en/actions/reference/security/secure-use), and GitHub's repository security features.
+> Sources, checked 2026-12-20: GitHub Docs, "Secure use reference" for GitHub Actions (docs.github.com/en/actions/reference/security/secure-use), and GitHub's repository security features.
 
 ## Repository
 1. Default branch and release tags protected by rulesets: required status checks, no force push, no deletion, pull request or review where a second person exists.

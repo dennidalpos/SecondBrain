@@ -11,7 +11,7 @@ Scope first: list the entry points (HTTP, CLI, files, IPC, queues, database, web
 
 ## Checklist (OWASP Top 10:2025, ASVS 5.0 chapters in brackets)
 
-1. **A01 Broken Access Control** (V8, V4, V3): authorization on every entry point and object (IDOR, BOLA), function-level checks (BFLA), deny by default, no client-side-only checks, CORS, path traversal, forced browsing.
+1. **A01 Broken Access Control** (V8, V4, V3): authorization on every entry point and object (IDOR, BOLA), function-level checks (BFLA), deny by default, no client-side-only checks, CORS, CSRF, path traversal, forced browsing, SSRF (allow-list outbound targets, block internal ranges and metadata endpoints, no raw user URLs fetched server-side).
 2. **A02 Security Misconfiguration** (V13, V3): debug off, default accounts removed, security headers, no verbose errors, no open storage or ports, least-privilege CI tokens and workflow permissions.
 3. **A03 Software Supply Chain Failures** (V15): dependencies from official registries only, lockfiles committed, versions pinned and changed on purpose, new dependencies approved, ecosystem audit run (`npm audit`, `pip-audit`, `cargo audit`, `govulncheck`, `dotnet list package --vulnerable`, `composer audit`), unmaintained or typo-squatted packages flagged, third-party CI actions pinned to a full commit SHA, build and release pipeline protected.
 4. **A04 Cryptographic Failures** (V11, V12, V14): TLS everywhere, no secrets or personal data in clear text or logs, vetted libraries and modern algorithms, passwords hashed with Argon2id, scrypt or bcrypt, no hard-coded keys or IVs.
@@ -24,7 +24,6 @@ Scope first: list the entry points (HTTP, CLI, files, IPC, queues, database, web
 
 ## Also
 
-- SSRF: allow-list outbound targets, block internal ranges and metadata endpoints, no raw user URLs fetched server-side.
 - Secrets: none in code, config, logs, history or fixtures; read from the environment or a secret store; rotate anything that leaked. Run the repository's secret or publication check before any push.
 - Files and processes: least privilege, temporary files created safely, atomic writes, no world-writable paths (V5 for uploads and file handling).
 - Client-side rules never replace server-side validation.

@@ -27,8 +27,9 @@ The lockfile records the exact versions for all direct and transitive dependenci
 ## Referenced projects
 
 - [ECC (Everything Claude Code)](https://github.com/affaan-m/ECC) by Affaan Mustafa, MIT: the bundled skill `ecc` links to it and describes when to use it. No ECC code or text is copied or redistributed, and SecondBrain is not affiliated with the project.
-- [billion-context](https://github.com/ranxianglei/billion-context) by ranxianglei, MIT: the bundled skill `billion-context` links to it and describes when to use it. Nothing is copied or redistributed, and SecondBrain is not affiliated with the project.
-- [Anthropic skills](https://github.com/anthropics/skills) by Anthropic, Apache-2.0: the bundled skill `anthropic-skills` links to them and describes when to use them. Nothing is copied or redistributed.
+- [billion-context](https://github.com/ranxianglei/billion-context) by ranxianglei, MIT plus an attribution term for products that use it: the bundled skill `billion-context` links to it and describes when to use it. Nothing is copied or redistributed, and SecondBrain is not affiliated with the project.
+- [Anthropic skills](https://github.com/anthropics/skills) by Anthropic, Apache-2.0: the bundled skill `official-skills` links to them and describes when to use them. Nothing is copied or redistributed.
+- [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent, MIT, [Vercel agent skills](https://github.com/vercel-labs/agent-skills) by Vercel, MIT as stated in its README, [Cursor plugins](https://github.com/cursor/plugins) by Cursor, MIT for the `cursor-team-kit` plugin, and [No Slop UI](https://github.com/LeoStehlik/no-slop-ui) by Leo Stehlik, MIT: the bundled skill `community-skills` links to them and describes when to use them. Nothing is copied or redistributed, and SecondBrain is not affiliated with these projects.
 - [MarkItDown](https://github.com/microsoft/markitdown) by Microsoft, MIT, and [Docling](https://github.com/docling-project/docling), MIT: the bundled skill `file-to-markdown` describes when and how to run them. Neither is bundled, copied or redistributed, and SecondBrain is not affiliated with either project.
 
 ## Trademarks

@@ -13,10 +13,6 @@ const BUNDLED: &[(&str, &str)] = &[
         include_str!("../../.claude/skills/android-kotlin-checks/SKILL.md"),
     ),
     (
-        "anthropic-skills",
-        include_str!("../../.claude/skills/anthropic-skills/SKILL.md"),
-    ),
-    (
         "billion-context",
         include_str!("../../.claude/skills/billion-context/SKILL.md"),
     ),
@@ -27,6 +23,10 @@ const BUNDLED: &[(&str, &str)] = &[
     (
         "code-audit",
         include_str!("../../.claude/skills/code-audit/SKILL.md"),
+    ),
+    (
+        "community-skills",
+        include_str!("../../.claude/skills/community-skills/SKILL.md"),
     ),
     (
         "database-work",
@@ -60,6 +60,10 @@ const BUNDLED: &[(&str, &str)] = &[
     (
         "node-ts-checks",
         include_str!("../../.claude/skills/node-ts-checks/SKILL.md"),
+    ),
+    (
+        "official-skills",
+        include_str!("../../.claude/skills/official-skills/SKILL.md"),
     ),
     (
         "php-web-checks",
@@ -106,6 +110,12 @@ const BUNDLED: &[(&str, &str)] = &[
         include_str!("../../.claude/skills/web-ui-audit/SKILL.md"),
     ),
 ];
+
+/// Names no longer shipped, with the SHA-256 of the last normalized text stored under them.
+const RETIRED: &[(&str, &str)] = &[(
+    "anthropic-skills",
+    "bb0f7c0cbd9e5ff99bbd067140ef3272e96234d3c1d7c1b70d2ac8b9e5e7d774",
+)];
 
 fn normalized(text: &str) -> String {
     format!("{}\n", text.replace("\r\n", "\n").trim_end())
@@ -154,7 +164,30 @@ fn stored_skill(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Bundled skills that are missing from the data folder or differ from this build's text.
+/// Whether the folder still holds the unchanged text of a skill that is no longer shipped.
+fn holds_retired(root: &Path, name: &str, hash: &str) -> Result<bool> {
+    Ok(stored_skill(root, name)?.is_some_and(|stored| {
+        std::str::from_utf8(&stored)
+            .is_ok_and(|text| crate::kb::text_hash(&normalized(text)) == hash)
+    }))
+}
+
+/// Removes an unchanged retired skill. An edited copy and any backups stay.
+fn remove_retired(root: &Path, name: &str, hash: &str) -> Result<bool> {
+    if !holds_retired(root, name, hash)? {
+        return Ok(false);
+    }
+    let dir = root.join(name);
+    let file = dir.join("SKILL.md");
+    fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+    if fs::read_dir(&dir)?.next().is_none() {
+        fs::remove_dir(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    }
+    Ok(true)
+}
+
+/// Bundled skills that are missing from the data folder or differ from this build's text, and
+/// unchanged copies of skills no longer shipped.
 pub fn outdated(home: &Home) -> Vec<&'static str> {
     let root = home.skills_dir();
     let available = ordinary_path(&root, true).unwrap_or(false);
@@ -166,6 +199,14 @@ pub fn outdated(home: &Home) -> Vec<&'static str> {
                     .is_ok_and(|stored| stored.is_some_and(|stored| matches_bundle(&stored, text)))
         })
         .map(|(name, _)| *name)
+        .chain(
+            RETIRED
+                .iter()
+                .filter(|(name, hash)| {
+                    available && holds_retired(&root, name, hash).unwrap_or(false)
+                })
+                .map(|(name, _)| *name),
+        )
         .collect()
 }
 
@@ -179,12 +220,19 @@ pub(crate) fn only_bundled_defaults(root: &Path) -> Result<bool> {
         if entry.file_name() == ".lock" && entry.file_type()?.is_file() {
             continue;
         }
+        let single = || -> Result<bool> { Ok(fs::read_dir(entry.path())?.count() == 1) };
+        if let Some((name, hash)) = RETIRED.iter().find(|(name, _)| entry.file_name() == *name)
+            && holds_retired(root, name, hash).unwrap_or(false)
+            && single()?
+        {
+            continue;
+        }
         let Some((name, text)) = BUNDLED.iter().find(|(name, _)| entry.file_name() == *name) else {
             return Ok(false);
         };
         if !stored_skill(root, name)
             .is_ok_and(|stored| stored.is_some_and(|stored| matches_bundle(&stored, text)))
-            || fs::read_dir(entry.path())?.count() != 1
+            || !single()?
         {
             return Ok(false);
         }
@@ -195,6 +243,7 @@ pub(crate) fn only_bundled_defaults(root: &Path) -> Result<bool> {
 #[derive(Default)]
 pub(crate) struct Refresh {
     pub updated: Vec<&'static str>,
+    pub removed: Vec<&'static str>,
     pub failed: Vec<(&'static str, String)>,
 }
 
@@ -212,6 +261,13 @@ pub(crate) fn refresh(home: &Home) -> Result<Refresh> {
         for &(name, text) in BUNDLED {
             match refresh_one(root, name, text) {
                 Ok(true) => result.updated.push(name),
+                Ok(false) => {}
+                Err(error) => result.failed.push((name, format!("{error:#}"))),
+            }
+        }
+        for &(name, hash) in RETIRED {
+            match remove_retired(root, name, hash) {
+                Ok(true) => result.removed.push(name),
                 Ok(false) => {}
                 Err(error) => result.failed.push((name, format!("{error:#}"))),
             }
@@ -254,6 +310,9 @@ pub fn update(home: &Home, check: bool) -> Result<String> {
         let result = refresh(home)?;
         for name in result.updated {
             s.push_str(&format!("updated: {name}\n"));
+        }
+        for name in result.removed {
+            s.push_str(&format!("removed: {name} (no longer shipped)\n"));
         }
         if !result.failed.is_empty() {
             for (name, error) in result.failed {
@@ -410,8 +469,48 @@ mod tests {
     fn bundled_skills_are_valid() {
         for (name, text) in BUNDLED {
             assert!(valid_name(name));
-            assert!(!description(text).is_empty(), "{name} needs a description");
+            let described = description(text);
+            assert!(!described.is_empty(), "{name} needs a description");
+            assert!(described.chars().count() <= 1024, "{name}: description");
+            assert!(!described.contains(['<', '>']), "{name}: XML tags");
+            assert!(
+                text.lines().any(|line| line == format!("name: {name}")),
+                "{name}: the front matter must use the folder name"
+            );
+            // Anthropic's skill rules reserve these words in names.
+            for reserved in ["anthropic", "claude"] {
+                assert!(!name.contains(reserved), "{name} uses '{reserved}'");
+            }
         }
+        for (name, hash) in RETIRED {
+            assert!(!is_bundled(name) && valid_name(name) && hash.len() == 64);
+        }
+    }
+
+    #[test]
+    fn retired_skills_go_only_when_unchanged() {
+        let root = std::env::temp_dir().join(format!("sb-retired-{}", unique_token()));
+        let file = root.join("old-name").join("SKILL.md");
+        let text = "---\nname: old-name\ndescription: Old\n---\nBody\n";
+        let hash = crate::kb::text_hash(text);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        fs::write(&file, format!("{text}Edited\n")).unwrap();
+        assert!(!remove_retired(&root, "old-name", &hash).unwrap());
+        assert!(file.is_file());
+
+        fs::write(&file, text.replace('\n', "\r\n")).unwrap();
+        let backup = file.with_file_name("SKILL.md.bak");
+        fs::write(&backup, "mine").unwrap();
+        assert!(remove_retired(&root, "old-name", &hash).unwrap());
+        assert!(!file.exists() && backup.is_file());
+
+        fs::remove_file(&backup).unwrap();
+        fs::write(&file, text).unwrap();
+        assert!(remove_retired(&root, "old-name", &hash).unwrap());
+        assert!(!file.parent().unwrap().exists());
+        assert!(!remove_retired(&root, "old-name", &hash).unwrap());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

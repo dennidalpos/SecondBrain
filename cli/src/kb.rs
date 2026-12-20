@@ -363,7 +363,7 @@ impl ExactSeen {
 
 /// Hex SHA-256 of `text`: the text hash that source deduplication compares. A collision-resistant
 /// hash keeps crafted text from matching a different source.
-fn text_hash(text: &str) -> String {
+pub(crate) fn text_hash(text: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(text.as_bytes())
         .iter()

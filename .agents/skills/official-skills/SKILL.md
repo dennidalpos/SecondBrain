@@ -1,9 +1,9 @@
 ---
-name: anthropic-skills
+name: official-skills
 description: Points to Anthropic's official agent skills (github.com/anthropics/skills, Apache 2.0), above all skill-creator, webapp-testing and mcp-builder. Use when writing or improving a skill, testing a local web app in a browser, building an MCP server, or when a document task (PDF, Word, Excel, PowerPoint) needs a reference workflow.
 ---
 
-# Anthropic skills support skill
+# Official Anthropic skills support skill
 
 The skills live in <https://github.com/anthropics/skills> (Apache License 2.0 per skill folder, checked 2026-12-18; 19 skills on that day). They are not part of SecondBrain, and SecondBrain does not copy or redistribute them; this skill only tells you when and how to use them.
 

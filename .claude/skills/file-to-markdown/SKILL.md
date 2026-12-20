@@ -10,7 +10,7 @@ Read documents as converted text, and only the part you need. Never attach a who
 > Sources, checked 2026-12-18: Claude docs on PDF support (platform.claude.com/docs/en/build-with-claude/pdf-support) and vision (.../build-with-claude/vision); MarkItDown by Microsoft (github.com/microsoft/markitdown, MIT, v0.1.10); Docling (github.com/docling-project/docling, MIT, v2.159). Check the current release before relying on a flag.
 
 ## Why
-- A PDF sent as a document costs roughly 1,500-3,000 text tokens per page plus up to about 1,600 image tokens per page, because every page is also sent as an image.
+- A PDF sent as a document costs roughly 1,500-3,000 text tokens per page plus the image tokens of each page (the limits are under Images), because every page is also sent as an image.
 - Converted Markdown keeps the text and tables, drops the page images, and can be searched so only the relevant section enters the context.
 
 ## Pick the tool
@@ -45,7 +45,8 @@ Read documents as converted text, and only the part you need. Never attach a who
 - Converting a large sheet to Markdown produces a huge table (2,000 rows by 3 columns is about 50,000 characters). Instead, list the sheets and columns, export the needed sheet to CSV in a temporary folder, and answer with a query (pandas, DuckDB, or `sqlite3`) that prints only the result.
 
 ## Images
-- The API scales large images down and bills by pixel area. Resize so the long edge is at most 1568 px (Pillow: `im.thumbnail((1568, 1568))`) and crop to the region the task needs: a crop of a quarter of the area costs about a quarter of the tokens.
+- The Claude API bills about one token per 28 by 28 px patch and scales down what exceeds the model's limits: 2576 px on the long edge and 4,784 tokens on Claude 4.7 and later, 1568 px and 1,568 tokens on earlier models (vision docs, checked 2026-12-20). Other providers differ.
+- To save tokens, resize so the long edge is at most 1568 px (Pillow: `im.thumbnail((1568, 1568))`). Keep more resolution, up to the model's limit, for dense screenshots or small text. Either way crop to the region the task needs: a crop of a quarter of the area costs about a quarter of the tokens.
 - Do not compress text-bearing images so hard that the text becomes unreadable.
 
 ## Long logs and command output

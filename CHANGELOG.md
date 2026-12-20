@@ -4,7 +4,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Added
+- New bundled skill `community-skills`: points to reviewed third-party skills for test-driven development and debugging (Superpowers), React and web interface guidelines (Vercel), cleanup of AI-generated code (Cursor) and dashboards, forms and tables (No Slop UI). It copies nothing and asks before installing.
+
 ### Changed
+- The bundled skill `anthropic-skills` is now `official-skills`: Anthropic's skill rules reserve `anthropic` and `claude`, so a client may refuse the old name. `sb start` and `sb skill update` remove the old copy when it is unchanged; a copy you edited stays as your own skill, and `sb skill remove anthropic-skills` deletes it.
+- Bundled skills corrected: `rust-checks` covers every package of a workspace, `file-to-markdown` gives the image limits of current Claude models, `billion-context` names the attribution term in its license, `security-review` lists SSRF and CSRF under A01, `web-ui-audit` checks reflow at 320 px, `ui-ux-review` separates the contrast thresholds, `dotnet-wpf-checks` and `repo-map` know `.slnx`, and `github-hardening` dates its sources.
 - Dependencies updated: `rusqlite` 0.44.0 and `toml_edit` 0.25.22. No change in behavior.
 
 ## [2.0.7] - 2026-12-20

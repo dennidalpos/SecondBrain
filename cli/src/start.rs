@@ -641,6 +641,10 @@ impl SkillsStatus {
                 "{} bundled skill(s) installed or refreshed.",
                 result.updated.len()
             ),
+            Self::Checked(result) if !result.removed.is_empty() => format!(
+                "{} skill(s) no longer shipped removed.",
+                result.removed.len()
+            ),
             Self::Checked(_) => "bundled skills are up to date.".into(),
             Self::Unavailable(error) => format!("check unavailable ({error})"),
         }
@@ -1178,6 +1182,9 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
         if let SkillsStatus::Checked(result) = skills {
             if !result.updated.is_empty() {
                 row(&mut s, "Updated", result.updated.join(", "));
+            }
+            if !result.removed.is_empty() {
+                row(&mut s, "Removed", result.removed.join(", "));
             }
             for (name, error) in &result.failed {
                 row(&mut s, "Skill error", format!("{name}: {error}"));
