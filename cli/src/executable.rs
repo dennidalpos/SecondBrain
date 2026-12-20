@@ -19,7 +19,7 @@ const MARKER: &str = env!("SB_BUILD_MARKER");
 /// information inside the file and passed 64 MiB, so leave room for it.
 const LIMIT: u64 = 256 * 1024 * 1024;
 static SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"SB_BUILD_V1\|([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?\|([0-9]{1,39})\|([a-f0-9]{16})\|END_SB_BUILD")
+    Regex::new(r"SB_BUILD_V1\|([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?\|([0-9]{1,39})\|([a-f0-9]{16})\|END_SB_BUILD(?:\|(release|debug)\|)?")
         .expect("valid build marker pattern")
 });
 
@@ -28,6 +28,14 @@ struct Build {
     version: String,
     stamp: u128,
     source: String,
+    /// `None` for builds up to 2.0.8, whose marker does not name the profile.
+    profile: Option<Profile>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Profile {
+    Release,
+    Debug,
 }
 
 impl Build {
@@ -42,6 +50,10 @@ impl Build {
             version: text(1)?.into(),
             stamp: text(2)?.parse().ok()?,
             source: text(3)?.into(),
+            profile: text(4).map(|name| match name {
+                "release" => Profile::Release,
+                _ => Profile::Debug,
+            }),
         })
     }
 
@@ -52,6 +64,20 @@ impl Build {
     fn newer_than(&self, other: &Self) -> bool {
         (self.version != other.version || self.source != other.source)
             && self.compare(other).is_gt()
+    }
+
+    fn is_release(&self) -> bool {
+        self.profile == Some(Profile::Release)
+    }
+
+    /// Whether the trusted updater may install this build over `installed`: a newer build, or
+    /// the release build of the source `installed` is a debug build of, whenever it was made.
+    fn replaces(&self, installed: &Self) -> bool {
+        self.newer_than(installed)
+            || (self.version == installed.version
+                && self.source == installed.source
+                && self.is_release()
+                && installed.profile == Some(Profile::Debug))
     }
 
     /// Version, build time and source together name one artifact.
@@ -265,6 +291,44 @@ mod tests {
         let tree =
             crate::source_id::source_id(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
         assert_eq!(build.source, tree);
+    }
+
+    fn build(marker: &str) -> super::Build {
+        super::Build::in_bytes(marker.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn the_build_marker_names_the_profile_after_its_original_end() {
+        let own = build(super::MARKER);
+        assert!(own.profile.is_some());
+        // Updaters up to 2.0.8 match the marker up to END_SB_BUILD.
+        let (old, _) = super::MARKER.split_once("|END_SB_BUILD").unwrap();
+        let old = build(&format!("{old}|END_SB_BUILD"));
+        assert_eq!(old.profile, None);
+        assert_eq!(old.id(), own.id());
+    }
+
+    #[test]
+    fn only_a_release_build_replaces_a_debug_build_of_the_same_source() {
+        let marker = |stamp: u8, source: &str, profile: &str| {
+            build(&format!(
+                "SB_BUILD_V1|1.0.0|{stamp}|{}|END_SB_BUILD{profile}",
+                source.repeat(16)
+            ))
+        };
+        let debug = marker(5, "a", "|debug|");
+        let release = marker(3, "a", "|release|");
+        assert!(release.replaces(&debug));
+        assert!(marker(7, "a", "|release|").replaces(&debug));
+        assert!(!release.newer_than(&debug));
+        assert!(!debug.replaces(&release));
+        assert!(!marker(7, "a", "|release|").replaces(&release));
+        assert!(!marker(7, "a", "|debug|").replaces(&debug));
+        assert!(!marker(7, "a", "").replaces(&debug));
+        assert!(!release.replaces(&marker(5, "a", "")));
+        // Other source: only a newer build counts, whatever its profile.
+        assert!(!marker(3, "b", "|release|").replaces(&debug));
+        assert!(marker(7, "b", "|debug|").replaces(&release));
     }
 
     #[test]

@@ -2135,6 +2135,17 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         (2..=most).contains(&backups.len()),
         "{backups:?} left after: {screen}"
     );
+
+    // A release build is installed before a newer debug build of the same source.
+    reinstall();
+    compile(
+        &release_exe,
+        &fixture("99999999999999999998", &id, "fail-release")
+            .replace("END_SB_BUILD", "END_SB_BUILD|release|"),
+    );
+    let screen = start(&[]);
+    assert!(screen.contains("Updated SecondBrain"), "{screen}");
+    assert!(fs::read(&installed).unwrap() == fs::read(&release_exe).unwrap());
     reinstall();
     assert!(start(&["--forget-update-source"]).contains("Disabled automatic updates"));
     assert!(!start(&[]).contains("dashboard from"));

@@ -23,9 +23,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(env::VarError::NotPresent) => SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
         Err(error) => return Err(error.into()),
     };
+    // The profile follows END_SB_BUILD so that updaters up to 2.0.8 still read the marker.
     println!(
-        "cargo:rustc-env=SB_BUILD_MARKER=SB_BUILD_V1|{}|{stamp}|{source}|END_SB_BUILD",
-        env::var("CARGO_PKG_VERSION")?
+        "cargo:rustc-env=SB_BUILD_MARKER=SB_BUILD_V1|{}|{stamp}|{source}|END_SB_BUILD|{}|",
+        env::var("CARGO_PKG_VERSION")?,
+        env::var("PROFILE")?
     );
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! Update only the running PATH installation, from an explicitly trusted local checkout.
 
 use super::consent;
-use super::{Build, MARKER, executable_bytes, file_build, is_executable};
+use super::{Build, MARKER, compare_versions, executable_bytes, file_build, is_executable};
 use crate::store::unique_token;
 use anyhow::{Context, Result, bail, ensure};
 use std::env;
@@ -80,8 +80,9 @@ fn installation(running: &Path) -> Option<PathBuf> {
     (first == running.canonicalize().ok()?).then_some(first)
 }
 
-/// Newer builds in the checkout's target folders, newest first; with `source`, only builds of
-/// that source identity.
+/// Builds in the checkout's target folders that may replace `installed`: the latest version
+/// first, then a release build before a debug one, then the newest. With `source`, only builds
+/// of that source identity.
 fn candidates(
     root: &Path,
     installed: &Build,
@@ -103,13 +104,17 @@ fn candidates(
             let bytes = executable_bytes(&path)?;
             let build = Build::in_bytes(&bytes)?;
             // A build that already failed to start was rolled back; do not try it again.
-            (build.newer_than(installed)
+            (build.replaces(installed)
                 && !rejected.contains(&build.id())
                 && source.is_none_or(|source| build.source == source))
             .then_some((build, bytes))
         })
         .collect();
-    builds.sort_by(|(left, _), (right, _)| right.compare(left));
+    builds.sort_by(|(left, _), (right, _)| {
+        compare_versions(&right.version, &left.version)
+            .then_with(|| right.is_release().cmp(&left.is_release()))
+            .then_with(|| right.compare(left))
+    });
     builds
 }
 
@@ -628,6 +633,48 @@ mod tests {
             &format!("other.backup-{token}{suffix}")
         ));
         assert!(!is_backup_name("sb", "sb.sb-update-lock"));
+    }
+
+    #[test]
+    fn a_release_build_comes_first_and_replaces_a_debug_build_of_its_source() {
+        let root = std::env::temp_dir().join(format!("sb-candidates-{}", unique_token()));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let source = "a".repeat(16);
+        let marker = |stamp: u8, profile: &str| {
+            format!("SB_BUILD_V1|1.0.0|{stamp}|{source}|END_SB_BUILD|{profile}|")
+        };
+        let build = |text: &str| Build::in_bytes(text.as_bytes()).unwrap();
+        for (profile, stamp) in [("release", 3), ("debug", 5)] {
+            let dir = root.join("cli/target").join(profile);
+            fs::create_dir_all(&dir).unwrap();
+            // Joined in one piece, as `candidates` compares the canonical path.
+            let exe = dir.join(format!("sb{}", env::consts::EXE_SUFFIX));
+            fs::write(&exe, marker(stamp, profile)).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let release = build(&marker(3, "release"));
+        let debug = build(&marker(5, "debug"));
+        let found = |installed: &Build, rejected: &[String]| -> Vec<Build> {
+            candidates(&root, installed, rejected, Some(&source))
+                .into_iter()
+                .map(|(build, _)| build)
+                .collect()
+        };
+        let older = build(&format!(
+            "SB_BUILD_V1|1.0.0|1|{}|END_SB_BUILD|release|",
+            "b".repeat(16)
+        ));
+        assert_eq!(found(&older, &[]), [release.clone(), debug.clone()]);
+        assert_eq!(found(&debug, &[]), std::slice::from_ref(&release));
+        assert!(found(&release, &[]).is_empty());
+        // A release build that failed to start is not tried again over the debug build.
+        assert!(found(&debug, &[release.id()]).is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
