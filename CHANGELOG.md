@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.0.7] - 2026-12-20
+
 ### Fixed
 - `sb run` keeps only the last 8 MiB of standard output and of standard error from each agent, acceptance command and Git step. Before, everything was held in memory until the process ended or timed out, so a command that kept printing could grow sb's memory for the whole timeout. The result and review lines are at the end and are still read, and the run log says how many earlier bytes were dropped.
 - `sb mcp` answers JSON-RPC batches, which protocol 2025-03-26 requires servers to accept: each request in the array gets its reply in one array, and an invalid entry, an empty array or an `initialize` inside a batch gets an "invalid request" error. Before, an array got no reply at all and the client kept waiting.
