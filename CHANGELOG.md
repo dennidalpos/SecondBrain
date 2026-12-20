@@ -6,6 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - `sb start` with a trusted checkout installs the release build when `cli/target/release` and `cli/target/debug` both hold a build of the current source, and a release build replaces an installed debug build of the same source. Before, the newest build won whatever its profile, and once a debug build was installed the release build of that source was ignored. Builds now name their profile in the build marker; earlier versions still read it.
+- `sb run` reaps, in the background, a child it stopped because its status could not be read, as it already did after a timeout, so no defunct process stays behind on Unix. A test now covers that path.
 
 ## [2.0.8] - 2026-12-20
 

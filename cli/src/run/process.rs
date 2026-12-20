@@ -73,14 +73,16 @@ const DRAIN_GRACE: Duration = Duration::from_secs(3);
 /// once the child has exited, output is drained for a short grace period, then whatever still
 /// holds the pipes is stopped and the child's own status is returned.
 pub(super) fn capture(command: Command, input: Option<&str>, timeout: Duration) -> Result<Capture> {
-    capture_limited(command, input, timeout, OUTPUT_LIMIT)
+    capture_limited(command, input, timeout, OUTPUT_LIMIT, Child::try_wait)
 }
 
+/// `wait` is [`Child::try_wait`] outside tests, which replace it to reach its error branch.
 fn capture_limited(
     mut command: Command,
     input: Option<&str>,
     timeout: Duration,
     limit: usize,
+    mut wait: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
 ) -> Result<Capture> {
     let started = Instant::now();
     let mut tree = Tree::new(&mut command)?;
@@ -120,12 +122,16 @@ fn capture_limited(
     let mut dropped = [0u64; 2];
     let mut exited_at: Option<Instant> = None;
     let status = loop {
-        let status = match child.try_wait() {
+        let status = match wait(&mut child) {
             Ok(status) => status,
             Err(error) => {
                 // Nothing waits for the child after this, so do not leave its tree running.
                 tree.terminate();
                 let _ = child.kill();
+                // Reap it in the background, as on a timeout, so no zombie is left behind.
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
                 return Err(error).context("waiting for the child process");
             }
         };
@@ -367,7 +373,14 @@ mod tests {
             command = Command::new("sh");
             command.args(["-c", "head -c 300000 /dev/zero | tr '\\0' a; printf END"]);
         }
-        let result = capture_limited(command, None, Duration::from_secs(20), 1000).unwrap();
+        let result = capture_limited(
+            command,
+            None,
+            Duration::from_secs(20),
+            1000,
+            Child::try_wait,
+        )
+        .unwrap();
         assert!(result.status.is_some_and(|status| status.success()));
         assert_eq!(result.stdout.len(), 1000);
         assert!(result.stdout.ends_with(b"aEND"));
@@ -424,5 +437,70 @@ mod tests {
         assert_eq!(result.status.and_then(|status| status.code()), Some(3));
         assert!(String::from_utf8_lossy(&result.stdout).contains("out"));
         assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    /// Whether a process with this id still runs.
+    fn running(pid: u32) -> bool {
+        if cfg!(windows) {
+            let output = Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+        } else {
+            Command::new("sh")
+                .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+                .status()
+                .unwrap()
+                .success()
+        }
+    }
+
+    #[test]
+    fn a_failed_wait_stops_the_whole_tree_and_returns_the_error() {
+        let dir = std::env::temp_dir().join(format!("sb-wait-{}", crate::store::unique_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("descendant");
+        // The direct child starts a long-running descendant, records its id and waits for it.
+        let mut command;
+        if cfg!(windows) {
+            command = Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "$p = Start-Process ping -ArgumentList '-n','60','127.0.0.1' -NoNewWindow -PassThru; \
+                     Set-Content -LiteralPath '{}' -Value $p.Id; $p.WaitForExit()",
+                    file.display()
+                ),
+            ]);
+        } else {
+            command = Command::new("sh");
+            command.args(["-c", "sleep 60 & echo $! > \"$1\"; wait", "sh"]);
+            command.arg(&file);
+        }
+        let read = || -> Option<u32> { std::fs::read_to_string(&file).ok()?.trim().parse().ok() };
+        // Fail the wait only once the descendant runs, so the error branch has a tree to stop.
+        let failing = |child: &mut Child| match read() {
+            Some(_) => Err(std::io::Error::other("injected wait failure")),
+            None => child.try_wait(),
+        };
+        let started = Instant::now();
+        let error = capture_limited(command, None, Duration::from_secs(30), 1000, failing)
+            .err()
+            .expect("the injected failure is returned");
+        assert!(
+            format!("{error:#}").contains("injected wait failure"),
+            "{error:#}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let descendant = read().unwrap();
+        let stopping = Instant::now();
+        while running(descendant) && stopping.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!running(descendant), "descendant {descendant} still runs");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
