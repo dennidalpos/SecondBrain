@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Changed
+- Dependencies updated: `rusqlite` 0.44.0 and `toml_edit` 0.25.22. No change in behavior.
+
 ## [2.0.7] - 2026-12-20
 
 ### Fixed
