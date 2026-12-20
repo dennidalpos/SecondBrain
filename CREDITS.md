@@ -10,10 +10,14 @@ SecondBrain is distributed under the [MIT](LICENSE) license. These are its direc
 | --- | --- | --- |
 | [anyhow](https://github.com/dtolnay/anyhow) | MIT OR Apache-2.0 | Error handling |
 | [clap](https://github.com/clap-rs/clap) (derive) | MIT OR Apache-2.0 | Command-line parsing |
+| [clap_complete](https://github.com/clap-rs/clap) | MIT OR Apache-2.0 | Shell completion scripts (`sb completions`) |
+| [jsonc-parser](https://github.com/dprint/jsonc-parser) | MIT | Editing JSON client configurations in place |
 | [regex](https://github.com/rust-lang/regex) | MIT OR Apache-2.0 | Publication check rules |
 | [rusqlite](https://github.com/rusqlite/rusqlite) (`bundled`) | MIT | SQLite FTS5 search index (SQLite itself is public domain) |
 | [serde](https://github.com/serde-rs/serde) | MIT OR Apache-2.0 | Serialization |
 | [serde_json](https://github.com/serde-rs/json) (`preserve_order`) | MIT OR Apache-2.0 | JSON for MCP and client configuration files |
+| [sha2](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0 | SHA-256 hashes of stored sources and skills |
+| [toml_edit](https://github.com/toml-rs/toml) | MIT OR Apache-2.0 | Editing TOML client configurations in place |
 
 The lockfile records the exact versions for all direct and transitive dependencies. Release archives include the applicable upstream notices in `THIRD-PARTY-LICENSES.txt`.
 

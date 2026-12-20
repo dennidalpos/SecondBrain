@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.0.8] - 2026-12-20
+
 ### Added
 - New bundled skill `community-skills`: points to reviewed third-party skills for test-driven development and debugging (Superpowers), React and web interface guidelines (Vercel), cleanup of AI-generated code (Cursor) and dashboards, forms and tables (No Slop UI). It copies nothing and asks before installing.
 
@@ -12,6 +14,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - Bundled skills corrected: `rust-checks` covers every package of a workspace, `file-to-markdown` gives the image limits of current Claude models, `billion-context` names the attribution term in its license, `security-review` lists SSRF and CSRF under A01, `web-ui-audit` checks reflow at 320 px, `ui-ux-review` separates the contrast thresholds, `dotnet-wpf-checks` and `repo-map` know `.slnx`, and `github-hardening` dates its sources.
 - Dependencies updated: `rusqlite` 0.44.0 and `toml_edit` 0.25.22. No change in behavior.
 - `sb guide onboarding` (MCP `get_guide`) includes `sb import`, which copies the rules an existing repository already has into its dossier.
+- `CREDITS.md` lists every direct dependency; `clap_complete`, `jsonc-parser`, `sha2` and `toml_edit` were missing.
 
 ### Fixed
 - `sb relink` renames a local dossier to the GitHub identity when the checkout got its remote after `sb add`. Before, it reported success but the dossier stayed local, `sb doctor` kept reporting it, and a second clone started with an empty dossier. It refuses when a dossier for that remote exists, the Git history differs, or another recorded checkout lacks the remote. `sb doctor` and `sb add` now name the command, and `sb add` reports the identity the dossier really has.
