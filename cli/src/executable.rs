@@ -5,6 +5,8 @@ pub(crate) mod update;
 #[cfg(windows)]
 mod windows_stage;
 
+#[cfg(all(test, unix))]
+pub(crate) use consent::tests::in_own_home;
 use regex::bytes::Regex;
 use std::cmp::Ordering;
 use std::collections::HashSet;

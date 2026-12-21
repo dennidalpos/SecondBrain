@@ -903,20 +903,24 @@ fn claude_command(program: impl AsRef<std::ffi::OsStr>, dirs: &Dirs, args: &[&st
     command
 }
 
-fn claude_cli(dirs: &Dirs, args: &[&str]) -> Result<(bool, String)> {
-    claude_cli_with_input(dirs, args, None)
+fn claude_program() -> Result<PathBuf> {
+    crate::run::which("claude")
+        .ok_or_else(|| anyhow!("claude is not on the PATH; install Claude Code first"))
+}
+
+fn claude_cli(program: &Path, dirs: &Dirs, args: &[&str]) -> Result<(bool, String)> {
+    claude_cli_with_input(program, dirs, args, None)
 }
 
 /// Runs `claude` with `input`, when given, on standard input.
 fn claude_cli_with_input(
+    program: &Path,
     dirs: &Dirs,
     args: &[&str],
     input: Option<&str>,
 ) -> Result<(bool, String)> {
     use std::io::Write as _;
     use std::process::Stdio;
-    let program = crate::run::which("claude")
-        .ok_or_else(|| anyhow!("claude is not on the PATH; install Claude Code first"))?;
     let mut command = claude_command(program, dirs, args);
     command
         .stdin(if input.is_some() {
@@ -982,22 +986,27 @@ pub fn registered(
             if !external {
                 return None;
             }
-            let (ok, text) = claude_cli(dirs, &["mcp", "get", SERVER]).ok()?;
-            if !ok {
-                return None;
-            }
-            let mut command = None;
-            let mut home = None;
-            for line in text.lines().map(str::trim) {
-                if let Some(c) = line.strip_prefix("Command:") {
-                    command = Some(c.trim().to_string());
-                } else if let Some(h) = line.strip_prefix("SB_HOME=") {
-                    home = Some(h.trim().to_string());
-                }
-            }
-            Some((command?, home))
+            claude_registered(&claude_program().ok()?, dirs)
         }
     }
+}
+
+/// What `claude mcp get` reports for `secondbrain`: the command and `SB_HOME`.
+fn claude_registered(program: &Path, dirs: &Dirs) -> Option<(String, Option<String>)> {
+    let (ok, text) = claude_cli(program, dirs, &["mcp", "get", SERVER]).ok()?;
+    if !ok {
+        return None;
+    }
+    let mut command = None;
+    let mut home = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(c) = line.strip_prefix("Command:") {
+            command = Some(c.trim().to_string());
+        } else if let Some(h) = line.strip_prefix("SB_HOME=") {
+            home = Some(h.trim().to_string());
+        }
+    }
+    Some((command?, home))
 }
 
 /// The user-scope `secondbrain` entry in Claude Code's own configuration, as stored.
@@ -1054,54 +1063,66 @@ fn json_registration(path: &Path, key: &str) -> Option<(String, Option<String>)>
 
 const RESTART: &str = "Restart the client so it loads the change.";
 
+fn claude_install(program: &Path, client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> {
+    // `claude mcp add` refuses an existing name, so the old entry goes first; keep a
+    // copy so a failed add can put it back.
+    let previous = claude_user_entry(dirs);
+    let removed = matches!(
+        claude_cli(program, dirs, &["mcp", "remove", "--scope", "user", SERVER]),
+        Ok((true, _))
+    );
+    let mut args = vec!["mcp", "add", "--scope", "user"];
+    let env;
+    if let Some(h) = &launch.sb_home {
+        env = format!("SB_HOME={h}");
+        args.extend(["-e", env.as_str()]);
+    }
+    args.extend([
+        "--transport",
+        "stdio",
+        SERVER,
+        "--",
+        launch.command.as_str(),
+        "mcp",
+    ]);
+    let (ok, text) = match claude_cli(program, dirs, &args) {
+        Ok(result) => result,
+        Err(e) if !removed => return Err(e),
+        Err(e) => (false, format!("{e:#}")),
+    };
+    if !ok {
+        return Err(claude_add_failure(
+            &text,
+            removed,
+            previous.as_ref(),
+            &mut |json| {
+                claude_cli_with_input(
+                    program,
+                    dirs,
+                    &["mcp", "add-json", "--scope", "user", SERVER, "-"],
+                    Some(json),
+                )
+            },
+        ));
+    }
+    Ok(format!(
+        "Registered {SERVER} with {} (claude mcp add --scope user). {RESTART}\n",
+        client.name
+    ))
+}
+
+/// Whether `claude mcp remove` removed the registration; false when there was none.
+fn claude_uninstall(program: &Path, dirs: &Dirs) -> Result<bool> {
+    let (ok, text) = claude_cli(program, dirs, &["mcp", "remove", "--scope", "user", SERVER])?;
+    if !ok && !text.to_lowercase().contains("no ") {
+        bail!("claude mcp remove failed: {text}");
+    }
+    Ok(ok)
+}
+
 pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> {
     match client.format {
-        Format::ClaudeCli => {
-            // `claude mcp add` refuses an existing name, so the old entry goes first; keep a
-            // copy so a failed add can put it back.
-            let previous = claude_user_entry(dirs);
-            let removed = matches!(
-                claude_cli(dirs, &["mcp", "remove", "--scope", "user", SERVER]),
-                Ok((true, _))
-            );
-            let mut args = vec!["mcp", "add", "--scope", "user"];
-            let env;
-            if let Some(h) = &launch.sb_home {
-                env = format!("SB_HOME={h}");
-                args.extend(["-e", env.as_str()]);
-            }
-            args.extend([
-                "--transport",
-                "stdio",
-                SERVER,
-                "--",
-                launch.command.as_str(),
-                "mcp",
-            ]);
-            let (ok, text) = match claude_cli(dirs, &args) {
-                Ok(result) => result,
-                Err(e) if !removed => return Err(e),
-                Err(e) => (false, format!("{e:#}")),
-            };
-            if !ok {
-                return Err(claude_add_failure(
-                    &text,
-                    removed,
-                    previous.as_ref(),
-                    &mut |json| {
-                        claude_cli_with_input(
-                            dirs,
-                            &["mcp", "add-json", "--scope", "user", SERVER, "-"],
-                            Some(json),
-                        )
-                    },
-                ));
-            }
-            Ok(format!(
-                "Registered {SERVER} with {} (claude mcp add --scope user). {RESTART}\n",
-                client.name
-            ))
-        }
+        Format::ClaudeCli => claude_install(&claude_program()?, client, dirs, launch),
         format => {
             let path = config_path(client, dirs).expect("file-based client");
             ensure_regular_or_missing(&path)?;
@@ -1136,13 +1157,7 @@ pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> 
 
 pub fn uninstall(client: &Client, dirs: &Dirs) -> Result<String> {
     let changed = match client.format {
-        Format::ClaudeCli => {
-            let (ok, text) = claude_cli(dirs, &["mcp", "remove", "--scope", "user", SERVER])?;
-            if !ok && !text.to_lowercase().contains("no ") {
-                bail!("claude mcp remove failed: {text}");
-            }
-            ok
-        }
+        Format::ClaudeCli => claude_uninstall(&claude_program()?, dirs)?,
         format => {
             let path = config_path(client, dirs).expect("file-based client");
             ensure_regular_or_missing(&path)?;
@@ -1589,6 +1604,134 @@ mod tests {
             local: None,
             overrides: Overrides::default(),
         }
+    }
+
+    /// A `claude` that notes its arguments in `calls` of its profile, saves what `add-json`
+    /// reads in `restored`, prints `<subcommand>.out` and fails when `<subcommand>.fail` exists.
+    fn fake_claude(dirs: &Dirs) -> PathBuf {
+        #[cfg(windows)]
+        let (name, script) = (
+            "claude.cmd",
+            concat!(
+                "@echo off\r\n",
+                "cd /d \"%CLAUDE_CONFIG_DIR%\" || exit /b 9\r\n",
+                ">>calls echo %*\r\n",
+                "if \"%~2\"==\"add-json\" findstr \"^\" >restored\r\n",
+                "if exist \"%~2.out\" type \"%~2.out\"\r\n",
+                "if exist \"%~2.fail\" exit /b 1\r\n",
+                "exit /b 0\r\n",
+            ),
+        );
+        #[cfg(not(windows))]
+        let (name, script) = (
+            "claude",
+            concat!(
+                "#!/bin/sh\n",
+                "cd \"$CLAUDE_CONFIG_DIR\" || exit 9\n",
+                "printf '%s\\n' \"$*\" >>calls\n",
+                "if [ \"$2\" = add-json ]; then cat >restored; fi\n",
+                "if [ -e \"$2.out\" ]; then cat \"$2.out\"; fi\n",
+                "[ ! -e \"$2.fail\" ]\n",
+            ),
+        );
+        let program = dirs.home.join(name);
+        fs::write(&program, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        program
+    }
+
+    #[test]
+    fn claude_code_is_registered_through_its_own_command() {
+        // Writes a program and runs it: no other test may fork meanwhile.
+        #[cfg(unix)]
+        if !crate::executable::in_own_home(
+            "mcp_install::tests::claude_code_is_registered_through_its_own_command",
+        ) {
+            return;
+        }
+        let dirs = temp_dirs("claude");
+        let program = fake_claude(&dirs);
+        let client = find("claude-code").unwrap();
+        let set = |name: &str, text: &str| fs::write(dirs.home.join(name), text).unwrap();
+        let unset = |name: &str| fs::remove_file(dirs.home.join(name)).unwrap();
+        // The calls since the last look; the batch file keeps the quotes of its command line.
+        let calls = || -> Vec<String> {
+            let text = fs::read_to_string(dirs.home.join("calls")).unwrap();
+            unset("calls");
+            text.lines().map(|l| l.trim().replace('"', "")).collect()
+        };
+        let remove = "mcp remove --scope user secondbrain";
+        let add = r"mcp add --scope user --transport stdio secondbrain -- C:\Tools\sb.exe mcp";
+
+        // Add: nothing to remove yet.
+        set("remove.out", "No MCP server found\n");
+        set("remove.fail", "");
+        let out = claude_install(&program, &client, &dirs, &launch(None)).unwrap();
+        assert!(out.starts_with("Registered secondbrain"), "{out}");
+        assert_eq!(calls(), [remove, add]);
+
+        // A failed add with nothing removed only reports the failure.
+        set("add.out", "boom\n");
+        set("add.fail", "");
+        let error = claude_install(&program, &client, &dirs, &launch(None)).unwrap_err();
+        assert_eq!(error.to_string(), "claude mcp add failed: boom");
+        assert_eq!(calls(), [remove, add]);
+
+        // A failed add after a removal puts the old registration back, unchanged.
+        unset("remove.fail");
+        let previous = json!({"type": "stdio", "command": "C:/old/sb.exe", "args": ["mcp"]});
+        set(
+            ".claude.json",
+            &json!({"mcpServers": {SERVER: previous}}).to_string(),
+        );
+        let error = claude_install(&program, &client, &dirs, &launch(None)).unwrap_err();
+        assert!(error.to_string().contains("was restored"), "{error}");
+        assert_eq!(
+            calls(),
+            [remove, add, "mcp add-json --scope user secondbrain -"]
+        );
+        let restored = fs::read_to_string(dirs.home.join("restored")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&restored).unwrap(), previous);
+
+        // Replace, with a data folder that is not the default one.
+        unset("add.fail");
+        claude_install(&program, &client, &dirs, &launch(Some("D:/brain"))).unwrap();
+        let add_home = add.replace("user ", "user -e SB_HOME=D:/brain ");
+        assert_eq!(calls(), [remove, add_home.as_str()]);
+
+        // Get: the details Claude Code prints, no command, and no registration.
+        set(
+            "get.out",
+            "secondbrain:\n  Type: stdio\n  Command: D:/bin/sb.exe\n  Args: mcp\n  Environment:\n    SB_HOME=D:/brain\n",
+        );
+        assert_eq!(
+            claude_registered(&program, &dirs),
+            Some(("D:/bin/sb.exe".into(), Some("D:/brain".into())))
+        );
+        assert_eq!(calls(), ["mcp get secondbrain"]);
+        set("get.out", "secondbrain:\n  Type: http\n");
+        assert_eq!(claude_registered(&program, &dirs), None);
+        set("get.fail", "");
+        assert_eq!(claude_registered(&program, &dirs), None);
+        calls();
+
+        // Remove: done, nothing there, and a real failure.
+        assert!(claude_uninstall(&program, &dirs).unwrap());
+        assert_eq!(calls(), [remove]);
+        set("remove.fail", "");
+        assert!(!claude_uninstall(&program, &dirs).unwrap());
+        set("remove.out", "access denied\n");
+        let error = claude_uninstall(&program, &dirs).unwrap_err();
+        assert_eq!(error.to_string(), "claude mcp remove failed: access denied");
+
+        // A program that does not start is an error.
+        let error = claude_uninstall(&dirs.home.join("missing"), &dirs).unwrap_err();
+        assert_eq!(error.to_string(), "running claude mcp");
+        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]

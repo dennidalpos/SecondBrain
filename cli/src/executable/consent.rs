@@ -350,7 +350,7 @@ pub(super) mod tests {
     /// written to the user's own profile. `test` is its full path. Returns whether this is that
     /// process.
     #[cfg(unix)]
-    pub(in crate::executable) fn in_own_home(test: &str) -> bool {
+    pub(crate) fn in_own_home(test: &str) -> bool {
         use std::os::unix::fs::DirBuilderExt;
         const MARK: &str = "SB_TEST_OWN_HOME";
         if std::env::var_os(MARK).is_some() {
