@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Fixed
+- On Windows, `sb start` tries for up to two seconds to replace the installed executable when another process, such as an antivirus scan, still has it open. Before, an update or its rollback could fail at once with os error 32.
+
 ## [2.0.9] - 2026-12-20
 
 ### Fixed

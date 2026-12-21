@@ -298,6 +298,36 @@ fn restore(exe: &Path, backup: &Path) -> Result<()> {
     fs::rename(backup, exe).context("restoring the previous executable")
 }
 
+/// How long a replacement waits for a file that another process still has open.
+#[cfg(windows)]
+const IN_USE_WAIT: Duration = Duration::from_secs(2);
+
+/// Repeats `operation` for up to `wait` while it fails because a file is in use. Windows, or an
+/// antivirus scan, can hold an executable for a moment after it was written or its process
+/// ended. Both files keep their names after such a failure, so trying again is safe.
+#[cfg(windows)]
+fn retry_in_use(
+    wait: Duration,
+    mut operation: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    let deadline = Instant::now() + wait;
+    loop {
+        match operation() {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(SHARING_VIOLATION | LOCK_VIOLATION)
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 #[cfg(windows)]
 fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
     use std::ffi::c_void;
@@ -324,20 +354,26 @@ fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
     };
     let (target, replacement, prior) = (wide(exe), wide(staged), wide(backup));
     // All buffers are NUL-terminated and live for the call. The reserved arguments must be null.
-    if unsafe {
-        ReplaceFileW(
-            target.as_ptr(),
-            replacement.as_ptr(),
-            prior.as_ptr(),
-            0,
-            null_mut(),
-            null_mut(),
-        )
-    } != 0
-    {
+    let replaced = retry_in_use(IN_USE_WAIT, || {
+        let ok = unsafe {
+            ReplaceFileW(
+                target.as_ptr(),
+                replacement.as_ptr(),
+                prior.as_ptr(),
+                0,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    });
+    let Err(error) = replaced else {
         return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
+    };
     // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 can leave the original under its backup name.
     if error.raw_os_error() == Some(1177) {
         fs::rename(backup, exe).with_context(|| {
@@ -709,5 +745,117 @@ mod tests {
         assert!(unrelated.exists() && exe.exists());
         assert_eq!(prune_backups(&exe, &new), 0, "nothing left to remove");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A new folder with an installed `sb` (content `old`) and a staged build (content `new`).
+    fn installed_and_staged() -> (PathBuf, PathBuf, Staged, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sb-replace-{}", unique_token()));
+        fs::create_dir_all(&dir).unwrap();
+        let suffix = env::consts::EXE_SUFFIX;
+        let exe = dir.join(format!("sb{suffix}"));
+        fs::write(&exe, "old").unwrap();
+        let staged = stage(&exe, sibling(&exe, &format!(".stage-1{suffix}")), b"new").unwrap();
+        let backup = sibling(&exe, &format!(".backup-1{suffix}"));
+        (dir, exe, staged, backup)
+    }
+
+    #[test]
+    fn a_replaced_executable_can_be_restored_from_its_backup() {
+        let (dir, exe, staged, backup) = installed_and_staged();
+        assert_eq!(fs::read(&staged.path).unwrap(), b"new");
+        replace(&exe, &staged.path, &backup).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        drop(staged);
+        restore(&exe, &backup).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        // Nothing staged stays behind; on Windows the backup does, as it can still be running.
+        let left = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(left, if cfg!(windows) { 2 } else { 1 });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_stage_leaves_nothing_behind() {
+        let (dir, exe, staged, _) = installed_and_staged();
+        drop(staged);
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_replacement_waits_for_a_file_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, exe, staged, backup) = installed_and_staged();
+        // Sharing only reads blocks the replacement, as a scan of a new executable does.
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&exe)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        replace(&exe, &staged.path, &backup).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        drop(staged);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_file_in_use_is_tried_again() {
+        let attempts = |code: i32, wait: Duration| {
+            let mut count = 0;
+            let result = retry_in_use(wait, || {
+                count += 1;
+                Err(std::io::Error::from_raw_os_error(code))
+            });
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(code));
+            count
+        };
+        assert!(attempts(32, Duration::from_millis(200)) > 1);
+        assert_eq!(attempts(32, Duration::ZERO), 1);
+        for code in [2, 5, 1177] {
+            assert_eq!(attempts(code, Duration::from_secs(5)), 1, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_build_that_reports_no_version_is_refused() {
+        // The test runner knows no `--version`, so it stands in for a broken build.
+        let build = Build::in_bytes(MARKER.as_bytes()).unwrap();
+        let error = check_version(&env::current_exe().unwrap(), &build).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("did not report the expected version"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn uncommitted_changes_are_counted_only_where_builds_come_from() {
+        let root = std::env::temp_dir().join(format!("sb-uncommitted-{}", unique_token()));
+        fs::create_dir_all(root.join("cli/target")).unwrap();
+        let outside = uncommitted(&root).unwrap();
+        assert!(outside.contains("Git cannot confirm"), "{outside}");
+        let status = crate::git::command()
+            .arg("-C")
+            .arg(&root)
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::write(root.join("notes.txt"), "").unwrap();
+        fs::write(root.join("cli/target/sb"), "").unwrap();
+        assert_eq!(uncommitted(&root), None);
+        fs::write(root.join("cli/main.rs"), "").unwrap();
+        let changed = uncommitted(&root).unwrap();
+        assert!(changed.contains("has 1 uncommitted change"), "{changed}");
+        fs::remove_dir_all(&root).unwrap();
     }
 }
