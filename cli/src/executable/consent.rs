@@ -334,7 +334,7 @@ mod platform {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Removes the record of `0` even when an assertion fails.
@@ -347,9 +347,10 @@ mod tests {
     }
 
     /// Runs the calling test again in a process whose home is a new folder, so no record is
-    /// written to the user's own profile. Returns whether this is that process.
+    /// written to the user's own profile. `test` is its full path. Returns whether this is that
+    /// process.
     #[cfg(unix)]
-    fn in_own_home(test: &str) -> bool {
+    pub(in crate::executable) fn in_own_home(test: &str) -> bool {
         use std::os::unix::fs::DirBuilderExt;
         const MARK: &str = "SB_TEST_OWN_HOME";
         if std::env::var_os(MARK).is_some() {
@@ -361,8 +362,12 @@ mod tests {
             .mode(0o700)
             .create(&home)
             .unwrap();
+        // A test that compiles a fixture still needs the toolchains of the real home.
+        let rustup = std::env::var_os("RUSTUP_HOME")
+            .map_or_else(|| std::env::home_dir().unwrap().join(".rustup"), Into::into);
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("executable::consent::tests::{test}")])
+            .args(["--exact", test])
+            .env("RUSTUP_HOME", rustup)
             .env("HOME", &home)
             .env(MARK, "1")
             .output()
@@ -380,7 +385,9 @@ mod tests {
     #[test]
     fn a_consent_is_kept_per_installation_until_forgotten() {
         #[cfg(unix)]
-        if !in_own_home("a_consent_is_kept_per_installation_until_forgotten") {
+        if !in_own_home(
+            "executable::consent::tests::a_consent_is_kept_per_installation_until_forgotten",
+        ) {
             return;
         }
         // On Windows the record is a registry value of the current user, named after this path.

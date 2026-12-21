@@ -279,3 +279,29 @@ pub fn text(topic: Option<&str>) -> Result<String, String> {
     };
     Ok(t.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_topic_has_its_own_text_and_the_error_names_them_all() {
+        let mut seen = std::collections::HashSet::new();
+        let error = text(Some("onbording")).unwrap_err();
+        assert!(error.starts_with("unknown topic 'onbording'"), "{error}");
+        for topic in TOPICS {
+            let guide = text(Some(topic)).unwrap();
+            assert!(!guide.trim().is_empty(), "{topic}");
+            assert!(seen.insert(guide), "{topic} repeats another topic");
+            assert!(error.contains(topic), "{topic} is missing from: {error}");
+        }
+    }
+
+    #[test]
+    fn the_overview_is_the_default_and_topics_ignore_case_and_spaces() {
+        let overview = text(None).unwrap();
+        assert_eq!(text(Some("")).unwrap(), overview);
+        assert_eq!(text(Some(" Overview ")).unwrap(), overview);
+        assert_eq!(text(Some("RUN\n")).unwrap(), text(Some("run")).unwrap());
+    }
+}

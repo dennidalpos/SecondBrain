@@ -394,28 +394,43 @@ pub(crate) fn start(
     requested: Option<&Path>,
     forget: bool,
 ) -> Result<Started> {
-    let dashboard = || Started::Dashboard {
-        note: String::new(),
-    };
     let Some(exe) = installation(running) else {
         ensure!(
             requested.is_none() && !forget,
             "configure updates using the first native sb on PATH"
         );
-        return Ok(dashboard());
+        return Ok(Started::Dashboard {
+            note: String::new(),
+        });
     };
-    if requested.is_none() && !forget && consent::get(&exe)?.is_none() {
+    start_installed(&exe, running, cwd, home, details, requested, forget)
+}
+
+/// [`start`] for `exe`, the canonical path of the installation that is `running`.
+fn start_installed(
+    exe: &Path,
+    running: &Path,
+    cwd: &Path,
+    home: Option<&Path>,
+    details: bool,
+    requested: Option<&Path>,
+    forget: bool,
+) -> Result<Started> {
+    let dashboard = || Started::Dashboard {
+        note: String::new(),
+    };
+    if requested.is_none() && !forget && consent::get(exe)?.is_none() {
         return Ok(dashboard());
     }
     let lock = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(sibling(&exe, ".sb-update-lock"))
+        .open(sibling(exe, ".sb-update-lock"))
         .context("opening the installation lock")?;
     lock.lock().context("locking the installation")?;
     if forget {
-        consent::forget(&exe)?;
+        consent::forget(exe)?;
         return Ok(Started::Shown(format!(
             "Disabled automatic updates for {}.\n",
             running.display()
@@ -431,17 +446,17 @@ pub(crate) fn start(
             "no cli/Cargo.toml under {}",
             root.display()
         );
-        consent::set(&exe, &root)?;
+        consent::set(exe, &root)?;
         root
-    } else if let Some(root) = consent::get(&exe)? {
+    } else if let Some(root) = consent::get(exe)? {
         root
     } else {
         return Ok(dashboard());
     };
     let embedded = Build::in_bytes(MARKER.as_bytes()).expect("valid embedded build marker");
     let installed =
-        file_build(&exe).context("the installed executable has no valid build marker")?;
-    let mut rejected = consent::rejected(&exe)?;
+        file_build(exe).context("the installed executable has no valid build marker")?;
+    let mut rejected = consent::rejected(exe)?;
     let consent_note = || {
         requested.map(|_| {
             format!(
@@ -484,7 +499,7 @@ pub(crate) fn start(
         if installed != embedded {
             // The installed build shows the same note above its own dashboard.
             return Ok(Started::Shown(launch(
-                &exe,
+                exe,
                 cwd,
                 home,
                 details,
@@ -502,7 +517,7 @@ pub(crate) fn start(
     let mut skipped = String::new();
     let mut failure: Option<anyhow::Error> = None;
     loop {
-        let prepared = match prepare(&exe, &root, &installed, &rejected, &source) {
+        let prepared = match prepare(exe, &root, &installed, &rejected, &source) {
             Ok(prepared) => prepared,
             Err(error) => return Err(failure.unwrap_or(error)),
         };
@@ -514,7 +529,7 @@ pub(crate) fn start(
                 return Ok(consent_note().map_or_else(dashboard, Started::Shown));
             }
             return Ok(Started::Shown(launch(
-                &exe,
+                exe,
                 cwd,
                 home,
                 details,
@@ -523,7 +538,7 @@ pub(crate) fn start(
                 None,
             )??));
         };
-        replace(&exe, &staged.path, &backup)?;
+        replace(exe, &staged.path, &backup)?;
         let message = format!(
             "{skipped}Updated SecondBrain at {} to {}.\nPrevious build: {}\n\n",
             running.display(),
@@ -531,7 +546,7 @@ pub(crate) fn start(
             crate::portable::plain(&backup).display()
         );
         match launch(
-            &exe,
+            exe,
             cwd,
             home,
             details,
@@ -542,8 +557,8 @@ pub(crate) fn start(
             Ok(mut out) => {
                 // Prune under the lock, and only while this build is still the installed one:
                 // a start that replaced it meanwhile may still need its own backup to roll back.
-                if lock.lock().is_ok() && file_build(&exe).as_ref() == Some(&build) {
-                    let removed = prune_backups(&exe, &backup);
+                if lock.lock().is_ok() && file_build(exe).as_ref() == Some(&build) {
+                    let removed = prune_backups(exe, &backup);
                     if removed > 0 {
                         out.push_str(&format!(
                             "\nRemoved {removed} older backup(s) of {}.\n",
@@ -556,7 +571,7 @@ pub(crate) fn start(
             Err(error) => {
                 // The previous build is back in place. Remember this one so neither this nor
                 // a later start launches it again, and try the next eligible build.
-                consent::reject(&exe, &build.id())?;
+                consent::reject(exe, &build.id())?;
                 rejected.push(build.id());
                 skipped.push_str(&format!(
                     "Skipped SecondBrain {}: {error:#}. The previous build was restored, and this build will not be tried again.\n",
@@ -857,5 +872,325 @@ mod tests {
         let changed = uncommitted(&root).unwrap();
         assert!(changed.contains("has 1 uncommitted change"), "{changed}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Removes the consent of `0` even when an assertion fails.
+    struct Consented(PathBuf);
+
+    impl Drop for Consented {
+        fn drop(&mut self) {
+            let _ = consent::forget(&self.0);
+        }
+    }
+
+    /// Runs the calling test in a process of its own on Unix: the consent stays out of the
+    /// user's profile, and no other test forks while an executable is being written, which
+    /// would make running it fail with "text file busy".
+    fn alone(test: &str) -> bool {
+        #[cfg(unix)]
+        return consent::tests::in_own_home(&format!("executable::update::tests::{test}"));
+        #[cfg(not(unix))]
+        {
+            let _ = test;
+            true
+        }
+    }
+
+    /// A new folder with an installed `sb` that only carries this build's marker, and a
+    /// checkout next to it. Returns the folder, the installation and the checkout.
+    fn installation_and_checkout() -> (PathBuf, Consented, PathBuf) {
+        let dir = env::temp_dir().join(format!("sb-update-{}", unique_token()));
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::create_dir_all(dir.join("checkout/cli/src")).unwrap();
+        fs::write(dir.join("checkout/cli/Cargo.toml"), "").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let exe = dir
+            .join("bin")
+            .join(format!("sb{}", env::consts::EXE_SUFFIX));
+        fs::write(&exe, MARKER).unwrap();
+        let checkout = dir.join("checkout");
+        (dir, Consented(exe), checkout)
+    }
+
+    /// Commits the files a source identity covers and returns that identity.
+    fn commit_source(checkout: &Path) -> String {
+        for (file, text) in [
+            (".gitignore", "cli/target/\n"),
+            ("cli/build.rs", "fn main() {}\n"),
+            ("cli/Cargo.lock", ""),
+            ("cli/src/main.rs", "fn main() {}\n"),
+            (".claude/skills/demo/SKILL.md", "demo\n"),
+        ] {
+            let path = checkout.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "checkout"],
+        ] {
+            let status = crate::git::command()
+                .arg("-C")
+                .arg(checkout)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        crate::source_id::source_id(&checkout.join("cli")).unwrap()
+    }
+
+    /// Where the checkout keeps its debug build.
+    fn debug_build(checkout: &Path) -> PathBuf {
+        let target = checkout.join("cli/target/debug");
+        fs::create_dir_all(&target).unwrap();
+        target
+            .canonicalize()
+            .unwrap()
+            .join(format!("sb{}", env::consts::EXE_SUFFIX))
+    }
+
+    fn write_executable(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn shown(started: Result<Started>) -> String {
+        match started.unwrap() {
+            Started::Shown(out) => out,
+            Started::Dashboard { note } => panic!("expected output, got the dashboard: {note}"),
+        }
+    }
+
+    fn note(started: Result<Started>) -> String {
+        match started.unwrap() {
+            Started::Dashboard { note } => note,
+            Started::Shown(out) => panic!("expected the dashboard, got: {out}"),
+        }
+    }
+
+    fn failure(started: Result<Started>) -> String {
+        match started {
+            Err(error) => format!("{error:#}"),
+            Ok(Started::Shown(out)) => panic!("expected an error, got: {out}"),
+            Ok(Started::Dashboard { note }) => panic!("expected an error, got: {note}"),
+        }
+    }
+
+    #[test]
+    fn a_checkout_is_trusted_until_it_is_forgotten() {
+        if !alone("a_checkout_is_trusted_until_it_is_forgotten") {
+            return;
+        }
+        let (dir, installed, checkout) = installation_and_checkout();
+        let exe = &installed.0;
+        let run = |requested: Option<&str>, forget| {
+            start_installed(
+                exe,
+                exe,
+                &dir,
+                None,
+                false,
+                requested.map(Path::new),
+                forget,
+            )
+        };
+
+        assert_eq!(note(run(None, false)), "");
+        assert!(
+            !sibling(exe, ".sb-update-lock").exists(),
+            "nothing is written without a consent"
+        );
+        let error = failure(run(Some("missing"), false));
+        assert!(error.contains("resolving the update checkout"), "{error}");
+        let error = failure(run(Some("bin"), false));
+        assert!(error.contains("no cli/Cargo.toml under"), "{error}");
+        assert!(consent::get(exe).unwrap().is_none());
+
+        let screen = shown(run(Some("checkout"), false));
+        assert!(screen.starts_with("Trusted local builds from"), "{screen}");
+        assert_eq!(consent::get(exe).unwrap().as_ref(), Some(&checkout));
+        assert_eq!(note(run(None, false)), "", "no build to install");
+
+        fs::write(exe, "no marker").unwrap();
+        let error = failure(run(None, false));
+        assert!(error.contains("no valid build marker"), "{error}");
+        // Another build was installed under the running one, and it cannot run.
+        fs::write(exe, marker("1.0.0", 1, &"a".repeat(16))).unwrap();
+        let error = failure(run(None, false));
+        assert!(error.contains("starting the updated executable"), "{error}");
+
+        let screen = shown(run(None, true));
+        assert!(
+            screen.starts_with("Disabled automatic updates for"),
+            "{screen}"
+        );
+        assert!(consent::get(exe).unwrap().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn marker(version: &str, stamp: u8, source: &str) -> String {
+        format!("SB_BUILD_V1|{version}|{stamp}|{source}|END_SB_BUILD|debug|")
+    }
+
+    #[test]
+    fn a_newer_build_waits_for_committed_source_and_a_version_check() {
+        if !alone("a_newer_build_waits_for_committed_source_and_a_version_check") {
+            return;
+        }
+        let (dir, installed, checkout) = installation_and_checkout();
+        let exe = &installed.0;
+        let run = |requested: Option<&Path>| {
+            start_installed(exe, exe, &dir, None, false, requested, false)
+        };
+        let candidate = debug_build(&checkout);
+        write_executable(&candidate, &marker("99.0.0", 1, &"b".repeat(16)));
+
+        let screen = shown(run(Some(&checkout)));
+        assert!(
+            screen.starts_with("Trusted local builds from")
+                && screen.contains("Update skipped: ")
+                && screen.contains("Git cannot confirm"),
+            "{screen}"
+        );
+        assert!(note(run(None)).starts_with("Update skipped: "));
+
+        let id = commit_source(&checkout);
+        let skipped = note(run(None));
+        assert!(
+            skipped.contains("no newer build in") && skipped.contains(&id),
+            "{skipped}"
+        );
+
+        // The right source, but not a program: it never replaces the installed build.
+        write_executable(&candidate, &marker("99.0.0", 1, &id));
+        failure(run(None));
+        assert_eq!(fs::read_to_string(exe).unwrap(), MARKER);
+        assert!(consent::rejected(exe).unwrap().is_empty());
+        let left = fs::read_dir(dir.join("bin")).unwrap().count();
+        assert_eq!(left, 2, "only the installation and its lock stay");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_build_with_a_failing_dashboard_is_rolled_back_once() {
+        if !alone("a_build_with_a_failing_dashboard_is_rolled_back_once") {
+            return;
+        }
+        let (dir, installed, checkout) = installation_and_checkout();
+        let exe = &installed.0;
+        let id = commit_source(&checkout);
+        let candidate = debug_build(&checkout);
+        let code = r#"fn main() {
+            std::hint::black_box("MARKER");
+            let args: Vec<_> = std::env::args().skip(1).collect();
+            if args == ["--version"] {
+                println!("sb 99.0.0");
+            } else if std::path::Path::new("fail").exists() {
+                println!("broken dashboard");
+                std::process::exit(9);
+            } else {
+                println!("dashboard {}", args.join(" "));
+            }
+        }"#
+        .replace("MARKER", &marker("99.0.0", 1, &id));
+        let source = dir.join("candidate.rs");
+        fs::write(&source, code).unwrap();
+        let output = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .arg(crate::portable::plain(&source))
+            .arg("-o")
+            .arg(crate::portable::plain(&candidate))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let home = dir.join("home");
+        let run = |requested: Option<&Path>| {
+            start_installed(exe, exe, &dir, Some(&home), true, requested, false)
+        };
+
+        fs::write(dir.join("fail"), "").unwrap();
+        let error = failure(run(Some(&checkout)));
+        assert!(
+            error.contains("was rolled back and will not be tried again")
+                && error.contains("broken dashboard"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(exe).unwrap(), MARKER);
+        assert_eq!(consent::rejected(exe).unwrap().len(), 1);
+
+        // It stays skipped once it could work, until the checkout is trusted again.
+        fs::remove_file(dir.join("fail")).unwrap();
+        assert_eq!(note(run(None)), "");
+        let screen = shown(run(Some(&checkout)));
+        assert!(
+            screen.starts_with("Updated SecondBrain at") && screen.contains("dashboard --home"),
+            "{screen}"
+        );
+        assert!(screen.contains("start --details"), "{screen}");
+        assert_eq!(fs::read(exe).unwrap(), fs::read(&candidate).unwrap());
+        // The process that installed it is still the previous build: it shows the new one's.
+        let screen = shown(run(None));
+        assert!(screen.starts_with("dashboard --home"), "{screen}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_launch_restores_the_backup_only_over_its_own_build() {
+        if !alone("a_failed_launch_restores_the_backup_only_over_its_own_build") {
+            return;
+        }
+        let (dir, installed, _) = installation_and_checkout();
+        let exe = &installed.0;
+        let backup = sibling(exe, ".backup");
+        let own = Build::in_bytes(MARKER.as_bytes()).unwrap();
+        let other = Build::in_bytes(marker("99.0.0", 1, &"c".repeat(16)).as_bytes()).unwrap();
+        let run = |rollback| {
+            // A failure can leave the lock held, so each launch gets a handle of its own.
+            let lock = fs::File::create(dir.join("lock")).unwrap();
+            lock.lock().unwrap();
+            launch(exe, &dir, Some(&dir), false, &lock, String::new(), rollback)
+        };
+
+        // Not a program at all: the error is fatal, and the previous build is back.
+        fs::write(&backup, "previous").unwrap();
+        let error = run(Some((&own, &backup))).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("starting the updated executable"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(exe).unwrap(), "previous");
+
+        // The test runner knows no `--home`, so it stands in for a dashboard that fails.
+        let install = || {
+            fs::remove_file(exe).unwrap();
+            fs::copy(env::current_exe().unwrap(), exe).unwrap();
+            fs::write(&backup, "previous").unwrap();
+        };
+        install();
+        let error = run(None).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("updated build exited"),
+            "{error:#}"
+        );
+        // Another build was installed meanwhile: it stays.
+        let error = run(Some((&other, &backup))).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("updated build exited"),
+            "{error:#}"
+        );
+        assert_ne!(fs::read(exe).unwrap(), b"previous");
+        let error = run(Some((&own, &backup))).unwrap().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("updated build exited"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(exe).unwrap(), "previous");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

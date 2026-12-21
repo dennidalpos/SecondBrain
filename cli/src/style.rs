@@ -189,4 +189,38 @@ mod tests {
             .replace(RED, "");
         assert_eq!(plain, text);
     }
+
+    #[test]
+    fn keeps_line_ends_and_colors_only_the_first_line_as_a_title() {
+        assert_eq!(paint(""), "");
+        assert_eq!(paint("\n  \n"), "\n  \n");
+        assert_eq!(paint("one\ntwo"), format!("{BOLD}one{RESET}\ntwo"));
+        // A Markdown heading or an indented line is no title, even when it comes first.
+        assert_eq!(paint("# Notes\n"), "# Notes\n");
+        assert_eq!(paint("  one\n"), "  one\n");
+        assert_eq!(
+            paint("x\nTasks: 2 open\n"),
+            format!("{BOLD}x{RESET}\n{BOLD}Tasks: 2 open{RESET}\n")
+        );
+    }
+
+    #[test]
+    fn colors_every_occurrence_but_not_inside_longer_words() {
+        assert_eq!(
+            color_word("ready, ready", "ready", GREEN),
+            format!("{GREEN}ready{RESET}, {GREEN}ready{RESET}")
+        );
+        for line in ["already", "readying", "ready-made", "not-ready", "none"] {
+            assert_eq!(color_word(line, "ready", GREEN), line);
+        }
+        assert_eq!(
+            paint_line("#7 blocked, waits for #3", false),
+            format!("#7 {RED}blocked{RESET}, {RED}waits for{RESET} #3")
+        );
+    }
+
+    #[test]
+    fn an_error_line_is_bold_red_and_reset() {
+        assert_eq!(error("sb: no"), format!("{RED}{BOLD}sb: no{RESET}"));
+    }
 }
