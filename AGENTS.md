@@ -22,9 +22,11 @@ Run `typos` from the repository root (settings in [_typos.toml](_typos.toml)). C
 
 After changing command or parameter help in `cli/src/cli.rs`, or an MCP tool, its parameters or the `EXAMPLES` map in `cli/src/mcp.rs`, refresh the generated tables of COMMANDS.md with `SB_BLESS=1 cargo test --locked --test flow commands_md` (the test fails while they differ).
 
-Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security.
+Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security. The last line must not say `dossier text not checked`: a build outside the checkout, for example with `CARGO_TARGET_DIR` elsewhere, does not find the dossiers and skips that part.
 
 A failing CI job is reproduced locally from `cli/` with the same cargo step; CI runs on Ubuntu, macOS and Windows, so note which platforms fail. A macOS job cancelled after about 15 minutes with no steps never got a runner: rerun it with `gh run rerun <id> --failed` instead of looking for a cause in the change. Every push to a branch gets a run of its own, so check the run of each commit you pushed.
+
+The updater gives a staged build the permissions of the installed file, so on Unix a test that installs a build needs an executable fake installation; Windows does not show the mistake. A test that writes a program and runs it goes through `alone` in `cli/src/executable/update.rs`, which keeps other tests from forking meanwhile.
 
 When reviewing a change here, also check: files are written with `store::write_atomic`; `VERSION`, `cli/Cargo.toml` and `CHANGELOG.md` change together; the two skill folders stay identical; `COMMANDS.md` and the READMEs match the commands.
 

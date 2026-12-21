@@ -4,7 +4,7 @@ Private context, decisions and tasks for your coding agents, kept outside your r
 
 ## Purpose
 
-`sb` is a single program for Windows, macOS and Linux. It keeps one plain-Markdown dossier per Git repository in a private folder and shares it with your agents (Claude Code, Codex, Gemini CLI, Cursor, VS Code and others) through the shell or MCP. The dossier never lives in the repository, and `sb check` scans a push for secrets, personal data and copied dossier text. Version 1.0.0.
+`sb` is a single program for Windows, macOS and Linux. It keeps one plain-Markdown dossier per Git repository in a private folder and shares it with your agents (Claude Code, Codex, Gemini CLI, Cursor, VS Code and others) through the shell or MCP. The dossier never lives in the repository, and `sb check` scans a push for secrets, personal data and copied dossier text. The current version is in [VERSION](VERSION), its changes in the [changelog](CHANGELOG.md).
 
 ```mermaid
 flowchart LR
