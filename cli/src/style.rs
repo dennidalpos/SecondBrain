@@ -5,6 +5,7 @@
 //! `dumb`. `SB_COLOR=always` or `SB_COLOR=never` overrides that, also for clap's help and
 //! parse errors.
 
+use std::ffi::OsStr;
 use std::io::IsTerminal;
 
 const RESET: &str = "\x1b[0m";
@@ -33,26 +34,42 @@ const HEADINGS: &[&str] = &[
 
 /// Whether text written to standard output (or standard error) should be colored.
 pub fn enabled(stderr: bool) -> bool {
-    match std::env::var("SB_COLOR").ok().as_deref() {
-        Some("always") => return enable_virtual_terminal(stderr),
-        Some("never") => return false,
-        _ => {}
-    }
     let terminal = if stderr {
         std::io::stderr().is_terminal()
     } else {
         std::io::stdout().is_terminal()
     };
-    terminal
-        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
-        && !std::env::var("TERM").is_ok_and(|term| term == "dumb")
-        && enable_virtual_terminal(stderr)
+    wanted(
+        std::env::var("SB_COLOR").ok().as_deref(),
+        std::env::var_os("NO_COLOR").as_deref(),
+        std::env::var("TERM").ok().as_deref(),
+        terminal,
+    ) && enable_virtual_terminal(stderr)
+}
+
+/// The rule behind [`enabled`], from the values of `SB_COLOR`, `NO_COLOR` and `TERM` and
+/// whether the stream is a terminal.
+fn wanted(
+    sb_color: Option<&str>,
+    no_color: Option<&OsStr>,
+    term: Option<&str>,
+    terminal: bool,
+) -> bool {
+    match sb_color {
+        Some("always") => true,
+        Some("never") => false,
+        _ => terminal && no_color.is_none_or(OsStr::is_empty) && term != Some("dumb"),
+    }
 }
 
 /// The color choice for clap's own help and parse errors: `SB_COLOR` when it is `always` or
 /// `never`, otherwise `None`, so clap keeps its own detection (terminal, `NO_COLOR`).
 pub fn clap_color() -> Option<clap::ColorChoice> {
-    match std::env::var("SB_COLOR").ok().as_deref() {
+    clap_choice(std::env::var("SB_COLOR").ok().as_deref())
+}
+
+fn clap_choice(sb_color: Option<&str>) -> Option<clap::ColorChoice> {
+    match sb_color {
         Some("always") => Some(clap::ColorChoice::Always),
         Some("never") => Some(clap::ColorChoice::Never),
         _ => None,
@@ -222,5 +239,34 @@ mod tests {
     #[test]
     fn an_error_line_is_bold_red_and_reset() {
         assert_eq!(error("sb: no"), format!("{RED}{BOLD}sb: no{RESET}"));
+    }
+
+    #[test]
+    fn colors_need_a_terminal_that_allows_them_unless_sb_color_decides() {
+        let no_color = Some(OsStr::new("1"));
+        assert!(wanted(None, None, None, true));
+        assert!(wanted(None, None, Some("xterm-256color"), true));
+        assert!(!wanted(None, None, None, false));
+        assert!(!wanted(None, no_color, None, true));
+        // An empty NO_COLOR counts as not set.
+        assert!(wanted(None, Some(OsStr::new("")), None, true));
+        assert!(!wanted(None, None, Some("dumb"), true));
+
+        assert!(wanted(Some("always"), no_color, Some("dumb"), false));
+        assert!(!wanted(Some("never"), None, None, true));
+        // Any other value leaves the decision to the terminal.
+        for other in ["", "auto", "ALWAYS"] {
+            assert!(wanted(Some(other), None, None, true));
+            assert!(!wanted(Some(other), None, None, false));
+        }
+    }
+
+    #[test]
+    fn clap_follows_only_always_and_never() {
+        assert_eq!(clap_choice(Some("always")), Some(clap::ColorChoice::Always));
+        assert_eq!(clap_choice(Some("never")), Some(clap::ColorChoice::Never));
+        for other in [None, Some(""), Some("auto")] {
+            assert_eq!(clap_choice(other), None);
+        }
     }
 }
