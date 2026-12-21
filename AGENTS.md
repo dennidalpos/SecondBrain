@@ -6,7 +6,7 @@ SecondBrain is a single Rust binary, `sb`, in `cli/`. Everything else in the rep
 - [README.md](README.md) contains the quick start, [COMMANDS.md](COMMANDS.md) the complete command reference, and [cli/README.md](cli/README.md) the workflows and MCP setup.
 - [cli/src/](cli/src/) contains the Rust CLI, persistence, task runner, sync, publication scanner and MCP server.
 - [cli/tests/](cli/tests/) contains integration tests that use temporary data folders and Git repositories.
-- `.github/workflows/cli.yml`: fmt, clippy, tests and a release smoke run on Ubuntu, macOS and Windows.
+- `.github/workflows/cli.yml`: fmt, clippy, tests and a release smoke run on Ubuntu, macOS and Windows; minimum Rust version, dependency audit, cargo-deny and typos on Ubuntu.
 - `.github/workflows/release.yml` and `.github/scripts/third_party_licenses.py`: build the six release archives and attach them to a published release (or by hand, for an existing tag).
 - `.claude/skills/` and `.agents/skills/`: the same skills for Claude Code and for other agents; keep the two copies identical (a test checks it). The skills built into `sb` are listed in `BUNDLED` in `cli/src/skills.rs` and installed by `sb skill update`; a new one also needs its `cli/README.md` list, a `CHANGELOG.md` line and, for a third-party project, a `CREDITS.md` entry (link only, never copy upstream text). Bundled skills are installed for every repository, so keep them generic: rules that only apply to SecondBrain belong in this file.
 - `.github/` also holds Dependabot, CODEOWNERS and the issue and pull request templates. The root holds `VERSION`, `CHANGELOG.md`, `CREDITS.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md` and `LICENSE`.
@@ -16,6 +16,9 @@ Run from `cli/` before every commit:
 - `cargo fmt --check`
 - `cargo clippy --locked --all-targets -- -D warnings`
 - `cargo test --locked`
+- `cargo deny check` (settings in [cli/deny.toml](cli/deny.toml))
+
+Run `typos` from the repository root (settings in [_typos.toml](_typos.toml)). CI runs both and fails on their findings; the versions it installs are pinned in `.github/workflows/cli.yml`. To install them: `cargo install --locked cargo-deny typos-cli`.
 
 After changing command or parameter help in `cli/src/cli.rs`, or an MCP tool, its parameters or the `EXAMPLES` map in `cli/src/mcp.rs`, refresh the generated tables of COMMANDS.md with `SB_BLESS=1 cargo test --locked --test flow commands_md` (the test fails while they differ).
 

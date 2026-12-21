@@ -46,7 +46,7 @@ Also: decisions (`sb decide`), sources and search (`sb kb add`, `sb search`), sk
 
 ## Build and test
 
-From `cli/`: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. See [Contributing](CONTRIBUTING.md).
+From `cli/`: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` and `cargo deny check`. From the root: `typos`. See [Contributing](CONTRIBUTING.md).
 
 ## Documentation and security
 

@@ -35,6 +35,27 @@ jobs:
           cargo +stable install cargo-audit --locked --version 0.23.0
           cargo audit
 
+  policy:
+    name: Dependency policy and spelling
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny and typos
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install cargo-deny --locked --version 0.22.3
+          cargo +stable install typos-cli --locked --version 1.53.0
+      - name: Check licenses, advisories, bans and sources
+        working-directory: cli
+        run: cargo deny check
+      - name: Check spelling
+        if: ${{ !cancelled() }}
+        run: typos
+
   test:
     name: sb on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
