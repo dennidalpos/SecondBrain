@@ -127,3 +127,48 @@ fn open_directory(path: &Path, share: u32) -> Result<File> {
         .open(path)
         .with_context(|| format!("opening directory {}", path.display()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_staging_directory_is_private_held_and_removed() {
+        let parent =
+            std::env::temp_dir().join(format!("sb-stage-{}", crate::store::unique_token()));
+        fs::create_dir_all(&parent).unwrap();
+        let path = parent.join("stage.dir");
+        let directory = create(path.clone()).unwrap();
+        let payload = path.join("payload.exe");
+        fs::write(&payload, "payload").unwrap();
+        assert_eq!(fs::read(&payload).unwrap(), b"payload");
+
+        let output = std::process::Command::new("icacls")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let acl = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_eq!(acl.matches("(OI)(CI)(F)").count(), 2, "{acl}");
+        assert!(!acl.contains("(I)"), "nothing inherited: {acl}");
+
+        assert!(fs::rename(&path, parent.join("moved.dir")).is_err());
+        let error = create(path.clone()).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("creating a private staging directory"),
+            "{error:#}"
+        );
+        assert!(payload.exists(), "an existing directory is left alone");
+
+        fs::remove_file(&payload).unwrap();
+        drop(directory);
+        assert!(!path.exists());
+        fs::remove_dir_all(&parent).unwrap();
+        let error = create(path).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("opening directory"),
+            "{error:#}"
+        );
+    }
+}

@@ -332,3 +332,115 @@ mod platform {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Removes the record of `0` even when an assertion fails.
+    struct Record(PathBuf);
+
+    impl Drop for Record {
+        fn drop(&mut self) {
+            let _ = forget(&self.0);
+        }
+    }
+
+    /// Runs the calling test again in a process whose home is a new folder, so no record is
+    /// written to the user's own profile. Returns whether this is that process.
+    #[cfg(unix)]
+    fn in_own_home(test: &str) -> bool {
+        use std::os::unix::fs::DirBuilderExt;
+        const MARK: &str = "SB_TEST_OWN_HOME";
+        if std::env::var_os(MARK).is_some() {
+            return true;
+        }
+        let home =
+            std::env::temp_dir().join(format!("sb-consent-home-{}", crate::store::unique_token()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&home)
+            .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("executable::consent::tests::{test}")])
+            .env("HOME", &home)
+            .env(MARK, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+        false
+    }
+
+    #[test]
+    fn a_consent_is_kept_per_installation_until_forgotten() {
+        #[cfg(unix)]
+        if !in_own_home("a_consent_is_kept_per_installation_until_forgotten") {
+            return;
+        }
+        // On Windows the record is a registry value of the current user, named after this path.
+        let dir = std::env::temp_dir().join(format!("sb-consent-{}", crate::store::unique_token()));
+        let record = Record(dir.join("sb"));
+        let exe = &record.0;
+        let checkout = dir.join("checkout");
+
+        assert!(get(exe).unwrap().is_none());
+        assert!(rejected(exe).unwrap().is_empty());
+        // Without a consent there is nothing to remember a failed build in.
+        reject(exe, "early").unwrap();
+        assert!(get(exe).unwrap().is_none());
+        forget(exe).unwrap();
+
+        set(exe, &checkout).unwrap();
+        assert_eq!(get(exe).unwrap().as_ref(), Some(&checkout));
+        assert!(get(&dir.join("other")).unwrap().is_none());
+
+        for n in 0..REJECTED + 2 {
+            reject(exe, &format!("build-{n}")).unwrap();
+        }
+        reject(exe, "build-5").unwrap();
+        let known = rejected(exe).unwrap();
+        assert_eq!(known.len(), REJECTED);
+        assert_eq!(known.first().map(String::as_str), Some("build-2"));
+        assert_eq!(get(exe).unwrap().as_ref(), Some(&checkout));
+
+        // Trusting the checkout again clears the failed builds.
+        set(exe, &checkout).unwrap();
+        assert!(rejected(exe).unwrap().is_empty());
+
+        // A record that names another executable, or a relative checkout, is refused.
+        for (executable, checkout) in [
+            (dir.join("other"), checkout.clone()),
+            (exe.clone(), "checkout".into()),
+        ] {
+            let record = Consent {
+                executable,
+                checkout,
+                rejected: Vec::new(),
+            };
+            write(exe, &record).unwrap();
+            let error = get(exe).unwrap_err().to_string();
+            assert!(error.contains("does not match the installation"), "{error}");
+        }
+
+        let error = reject_oversized(exe, &checkout).to_string();
+        assert!(error.contains("size limit"), "{error}");
+
+        forget(exe).unwrap();
+        assert!(get(exe).unwrap().is_none());
+    }
+
+    fn reject_oversized(exe: &Path, checkout: &Path) -> anyhow::Error {
+        let consent = Consent {
+            executable: exe.into(),
+            checkout: checkout.into(),
+            rejected: vec!["x".repeat(LIMIT)],
+        };
+        write(exe, &consent).unwrap_err()
+    }
+}

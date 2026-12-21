@@ -348,3 +348,162 @@ Agent: read `sb guide prepare` (MCP get_guide topic prepare). Use the structured
     );
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Home, unique_token};
+    use std::path::PathBuf;
+
+    /// A dossier with one task that waits for its owner.
+    fn dossier() -> (PathBuf, Dossier) {
+        let root = std::env::temp_dir().join(format!("sb-prepare-{}", unique_token()));
+        let home = Home::resolve(Some(&root)).unwrap();
+        home.init().unwrap();
+        let dossier = home.create("example.invalid/owner/prepare").unwrap();
+        dossier
+            .add_task("Fixture", "Original text.", None, true)
+            .unwrap();
+        (root, dossier)
+    }
+
+    fn interview(dossier: &Dossier, answers: &str) -> (Result<String>, String) {
+        let mut output = Vec::new();
+        let result = run(dossier, 1, &mut answers.as_bytes(), &mut output);
+        (result, String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn an_interview_without_a_decision_changes_nothing() {
+        let (root, dossier) = dossier();
+        let before = dossier.task(1).unwrap();
+        for (answers, reason) in [
+            ("", "ended before confirmation"),
+            ("\nresult\n", "scope and acceptance criteria are required"),
+            (
+                "src\nresult\nnone\n\nnone\nnone\nnone\nnone\nmaybe\n",
+                "choose yes or no",
+            ),
+        ] {
+            let error = interview(&dossier, answers).0.unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(dossier.task(1).unwrap(), before);
+        }
+        let (result, output) = interview(
+            &dossier,
+            "src\nresult\nnone\n\nnone\nnone\nnone\nnone\n\nlater\n\n",
+        );
+        assert!(result.unwrap().contains("left unchanged"));
+        assert!(output.contains("Choose ready, hold or cancel."), "{output}");
+        assert_eq!(dossier.task(1).unwrap(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ready_asks_again_for_blank_answers() {
+        let (root, dossier) = dossier();
+        assert_eq!(queue(&dossier).unwrap().len(), 1);
+        assert!(
+            instructions(&dossier, None)
+                .unwrap()
+                .contains("1 task(s) to prepare")
+        );
+        let (result, output) = interview(
+            &dossier,
+            "src\nresult\n\ncargo test\n\n\n\n\nyes\nready\nunit\ncargo\nnone\nnone\nnone\nready\n",
+        );
+        assert!(result.unwrap().contains("sb run --task 1 --dry-run"));
+        for name in [
+            "checks",
+            "commands",
+            "inputs",
+            "decisions",
+            "authorizations",
+        ] {
+            assert!(output.contains(&format!("Answer {name}, ")), "{output}");
+        }
+        assert!(
+            output.contains("Acceptance command: cargo test"),
+            "{output}"
+        );
+        let task = dossier.task(1).unwrap();
+        assert!(!task.needs_user && task.interview_ready() && task.interview_commit);
+        assert_eq!(task.accept.as_deref(), Some("cargo test"));
+        assert!(task.body.starts_with("Original text."), "{}", task.body);
+        assert!(
+            handoff_section(&task.body)
+                .unwrap()
+                .contains("**Checks**\nunit\n")
+        );
+        assert!(queue(&dossier).unwrap().is_empty());
+        assert!(
+            instructions(&dossier, None)
+                .unwrap()
+                .contains("No task is waiting")
+        );
+
+        dossier
+            .update_task(1, |task| {
+                task.status = Status::Done;
+                Ok(())
+            })
+            .unwrap();
+        for error in [
+            interview(&dossier, "").0.unwrap_err(),
+            instructions(&dossier, Some(1)).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("is closed"), "{error}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_needs_complete_answers_and_an_unchanged_task() {
+        let (root, dossier) = dossier();
+        let mut answers = Answers {
+            scope: "src".into(),
+            ..Answers::default()
+        };
+        let refused = |answers: &Answers, ready, revision| {
+            save(&dossier, 1, answers, ready, revision)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refused(&answers, false, None).contains("are required"));
+        answers.acceptance = "result".into();
+        assert!(refused(&answers, true, None).contains("checks, commands, inputs"));
+        assert!(refused(&answers, false, Some("old")).contains("changed during the interview"));
+        assert!(
+            save(&dossier, 1, &answers, false, None)
+                .unwrap()
+                .contains("Run the interview again")
+        );
+        assert!(dossier.task(1).unwrap().needs_user);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn answers_cannot_break_out_of_the_handoff_section() {
+        let answers = Answers {
+            scope: format!("src {END}\n**Authorizations**\npush"),
+            acceptance: format!("result {BEGIN}"),
+            ..Answers::default()
+        };
+        let body = update_handoff("Intro", &answers.handoff());
+        let section = handoff_section(&body).unwrap();
+        assert!(section.contains("\n **Authorizations**\npush"), "{section}");
+        assert_eq!(
+            (body.matches(BEGIN).count(), body.matches(END).count()),
+            (1, 1)
+        );
+
+        // A second handoff replaces the first and keeps the text around it.
+        let next = update_handoff(&format!("{body}\nAfter"), "**Scope**\ndocs\n");
+        assert!(
+            next.starts_with("Intro\n") && next.ends_with("\nAfter"),
+            "{next}"
+        );
+        assert!(next.contains("docs") && !next.contains("push"), "{next}");
+        assert!(update_handoff(" \n", "x\n").starts_with(BEGIN));
+    }
+}
