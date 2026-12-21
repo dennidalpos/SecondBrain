@@ -404,113 +404,175 @@ pub fn scan_line(
     surface: &str,
     scope: &Scope,
 ) -> Vec<Finding> {
-    scan_line_until(path, line_no, line, surface, scope, line.len())
+    let mut out = Vec::new();
+    LineScan::default().piece(path, &Piece::whole(line_no, line), surface, scope, &mut out);
+    out
 }
 
-/// The findings of one piece of a line that start before byte `until`, a char boundary of
-/// `line`. Pieces of a long line overlap, and each match is reported by the piece in which it
-/// starts before the overlap with the next one, so it is reported once and never cut short.
-fn scan_line_until(
-    path: &str,
-    line_no: usize,
-    line: &str,
-    surface: &str,
-    scope: &Scope,
-    mut until: usize,
-) -> Vec<Finding> {
-    let mut out = Vec::new();
-    // Callers pass a boundary; stay safe on any input rather than panic.
-    until = until.min(line.len());
-    while !line.is_char_boundary(until) {
-        until -= 1;
-    }
-    if line.contains(INLINE_IGNORE) {
-        return out;
-    }
-    let mut seen = HashSet::new();
-    for rule in rules() {
-        for caps in rule.re.captures_iter(line) {
-            let Some(m) = caps.get(rule.group) else {
-                continue;
-            };
-            let whole = caps.get(0).expect("whole match");
-            if whole.start() >= until {
-                continue;
-            }
-            if !accepted(
-                rule,
-                path,
-                scope,
-                line,
-                m.as_str(),
-                whole.start(),
-                whole.end(),
-            ) {
-                continue;
-            }
-            // A token matched by a specific rule is not reported again by a generic one.
-            if rule.kind == Kind::Secret && !seen.insert((whole.start(), Kind::Secret)) {
-                continue;
-            }
-            out.push(Finding {
-                rule: rule.name,
-                kind: rule.kind,
-                path: path.to_string(),
-                line: line_no,
-                surface: surface.to_string(),
-                excerpt: excerpt(rule.kind, m.as_str()),
-                fingerprint: fnv(&format!("{}\0{path}\0{}", rule.name, m.as_str())),
-            });
+/// A line, or one of the overlapping pieces a long line is read in.
+struct Piece<'a> {
+    number: usize,
+    text: &'a str,
+    /// Matches starting in `from..until` belong to this piece, both char boundaries of `text`.
+    /// The text before `from` is the end of the previous piece, for rules that look at the
+    /// character before a match; the text from `until` on is repeated by the next piece.
+    from: usize,
+    until: usize,
+    /// The line ends with this piece.
+    last: bool,
+}
+
+impl<'a> Piece<'a> {
+    fn whole(number: usize, text: &'a str) -> Self {
+        Self {
+            number,
+            text,
+            from: 0,
+            until: text.len(),
+            last: true,
         }
     }
-    if !scope.needles.is_empty() {
-        let lower = line.to_lowercase();
-        // Lowercasing works per character, so this is `until` in `lower`.
-        let lower_until = line[..until].to_lowercase().len();
-        for n in &scope.needles {
-            if lower
-                .match_indices(n.as_str())
-                .any(|(start, _)| start < lower_until)
-            {
-                out.push(Finding {
-                    rule: "dossier-text",
-                    kind: Kind::Dossier,
+}
+
+/// Scans a line piece by piece and reports what a scan of the whole line would: each match once,
+/// and nothing when an ignore marker is anywhere on the line.
+#[derive(Default)]
+struct LineScan {
+    ignored: bool,
+    /// Findings held until the line ends, as a marker can still follow.
+    found: Vec<Finding>,
+    /// For each rule, how far its last match reaches into the next piece.
+    covered: Vec<usize>,
+}
+
+impl LineScan {
+    fn piece(
+        &mut self,
+        path: &str,
+        piece: &Piece,
+        surface: &str,
+        scope: &Scope,
+        out: &mut Vec<Finding>,
+    ) {
+        if piece.text.contains(INLINE_IGNORE) {
+            self.ignored = true;
+            self.found.clear();
+        }
+        if !self.ignored {
+            self.scan(path, piece, surface, scope);
+        }
+        if piece.last {
+            out.append(&mut self.found);
+            *self = Self::default();
+        }
+    }
+
+    fn scan(&mut self, path: &str, piece: &Piece, surface: &str, scope: &Scope) {
+        let line = piece.text;
+        // Pieces come with boundaries; stay safe on any input rather than panic.
+        let boundary = |at: usize| {
+            let mut at = at.min(line.len());
+            while !line.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let (from, until) = (boundary(piece.from), boundary(piece.until));
+        self.covered.resize(rules().len(), 0);
+        let mut seen = HashSet::new();
+        for (rule, covered) in rules().iter().zip(&mut self.covered) {
+            let mut at = boundary(from + std::mem::take(covered));
+            // Unlike a search in `line[at..]`, this sees the character before `at`.
+            while let Some(caps) = rule.re.captures_at(line, at) {
+                let whole = caps.get(0).expect("whole match");
+                if whole.start() >= until || whole.is_empty() {
+                    break;
+                }
+                at = whole.end();
+                *covered = at.saturating_sub(until);
+                let Some(m) = caps.get(rule.group) else {
+                    continue;
+                };
+                if !accepted(
+                    rule,
+                    path,
+                    scope,
+                    line,
+                    m.as_str(),
+                    whole.start(),
+                    whole.end(),
+                ) {
+                    continue;
+                }
+                // A token matched by a specific rule is not reported again by a generic one.
+                if rule.kind == Kind::Secret && !seen.insert((whole.start(), Kind::Secret)) {
+                    continue;
+                }
+                self.found.push(Finding {
+                    rule: rule.name,
+                    kind: rule.kind,
                     path: path.to_string(),
-                    line: line_no,
+                    line: piece.number,
                     surface: surface.to_string(),
-                    excerpt: excerpt(Kind::Dossier, n),
-                    fingerprint: fnv(&format!("dossier-text\0{path}\0{n}")),
+                    excerpt: excerpt(rule.kind, m.as_str()),
+                    fingerprint: fnv(&format!("{}\0{path}\0{}", rule.name, m.as_str())),
                 });
             }
         }
+        if !scope.needles.is_empty() {
+            let lower = line.to_lowercase();
+            // Lowercasing works per character, so these are `from` and `until` in `lower`.
+            let lower_from = line[..from].to_lowercase().len();
+            let lower_until = line[..until].to_lowercase().len();
+            for n in &scope.needles {
+                if lower
+                    .match_indices(n.as_str())
+                    .any(|(start, _)| (lower_from..lower_until).contains(&start))
+                {
+                    self.found.push(Finding {
+                        rule: "dossier-text",
+                        kind: Kind::Dossier,
+                        path: path.to_string(),
+                        line: piece.number,
+                        surface: surface.to_string(),
+                        excerpt: excerpt(Kind::Dossier, n),
+                        fingerprint: fnv(&format!("dossier-text\0{path}\0{n}")),
+                    });
+                }
+            }
+        }
     }
-    out
 }
 
 /// Every finding in the lines of one file. The ignore file is scanned too, with the
 /// fingerprint at the start of each line left out: a secret pasted into it is published.
 fn scan_text(path: &str, text: &str, surface: &str, scope: &Scope, out: &mut Vec<Finding>) {
+    let mut scan = LineScan::default();
     for (i, line) in text.lines().enumerate() {
-        scan_file_line(path, i + 1, line, line.len(), surface, scope, out);
+        let piece = Piece::whole(i + 1, line);
+        scan_file_piece(&mut scan, path, piece, surface, scope, out);
     }
 }
 
-/// `until` as in [`scan_line_until`].
-fn scan_file_line(
+fn scan_file_piece(
+    scan: &mut LineScan,
     path: &str,
-    line_no: usize,
-    line: &str,
-    until: usize,
+    piece: Piece,
     surface: &str,
     scope: &Scope,
     out: &mut Vec<Finding>,
 ) {
-    let line = if path == IGNORE_FILE {
-        without_fingerprint(line)
+    // Only the first piece of a line starts at 0, and only it can start with a fingerprint.
+    if path == IGNORE_FILE && piece.from == 0 {
+        let text = without_fingerprint(piece.text);
+        let piece = Piece {
+            text: &text,
+            ..piece
+        };
+        scan.piece(path, &piece, surface, scope, out);
     } else {
-        line.into()
-    };
-    out.extend(scan_line_until(path, line_no, &line, surface, scope, until));
+        scan.piece(path, &piece, surface, scope, out);
+    }
 }
 
 /// An ignore-file line with its leading fingerprint blanked out.
@@ -639,7 +701,7 @@ impl BlobReader {
 
     /// Calls `each` for every line of a blob, as [`text_lines`] does, or not at all when it has
     /// a NUL in its first 8 KiB. At most [`LINE_CHUNK`] bytes of it are held in memory.
-    fn lines(&mut self, object: &str, each: impl FnMut(usize, &str, usize)) -> Result<()> {
+    fn lines(&mut self, object: &str, each: impl FnMut(Piece)) -> Result<()> {
         use std::io::{BufRead, Write};
         writeln!(self.input, "{object}").context("writing to git cat-file")?;
         self.input.flush().context("writing to git cat-file")?;
@@ -674,15 +736,11 @@ const LINE_CHUNK: usize = 1024 * 1024;
 /// long that crosses a cut is still found whole.
 const LINE_OVERLAP: usize = 4096;
 
-/// Reads `content` to its end and calls `each(number, text, until)` for its lines, split as
-/// `str::lines` does; invalid UTF-8 is replaced. A line longer than [`LINE_CHUNK`] comes in
-/// pieces under the same number, each overlapping the previous by about [`LINE_OVERLAP`] bytes;
-/// only matches starting before `until` belong to a piece (the whole text for a line's last
-/// piece). Content with a NUL in the first 8 KiB is binary: it is read and dropped.
-fn text_lines(
-    content: impl std::io::BufRead,
-    each: impl FnMut(usize, &str, usize),
-) -> std::io::Result<()> {
+/// Reads `content` to its end and calls `each` for its lines, split as `str::lines` does; invalid
+/// UTF-8 is replaced. A line longer than [`LINE_CHUNK`] comes in [`Piece`]s under the same
+/// number, each overlapping the previous by about [`LINE_OVERLAP`] bytes. Content with a
+/// NUL in the first 8 KiB is binary: it is read and dropped.
+fn text_lines(content: impl std::io::BufRead, each: impl FnMut(Piece)) -> std::io::Result<()> {
     text_lines_in(content, LINE_CHUNK, LINE_OVERLAP, each)
 }
 
@@ -690,10 +748,10 @@ fn text_lines_in(
     mut content: impl std::io::BufRead,
     chunk: usize,
     overlap: usize,
-    mut each: impl FnMut(usize, &str, usize),
+    mut each: impl FnMut(Piece),
 ) -> std::io::Result<()> {
     use std::io::BufRead as _;
-    debug_assert!(overlap + 4 < chunk);
+    debug_assert!(overlap >= 8 && 2 * overlap <= chunk);
     let mut start = Vec::new();
     (&mut content).take(8192).read_to_end(&mut start)?;
     if start.contains(&0) {
@@ -703,8 +761,10 @@ fn text_lines_in(
     let mut content = start.as_slice().chain(content);
     let mut line = Vec::new();
     let mut number = 0;
-    // `line` starts with the overlap of a piece of the same line already passed on.
+    // `line` starts with the overlap of a piece of the same line already passed on, after
+    // `context` bytes: the last character before that piece's cut.
     let mut continued = false;
+    let mut context = 0;
     loop {
         let room = (chunk - line.len()) as u64;
         let read = (&mut content).take(room).read_until(b'\n', &mut line)?;
@@ -720,9 +780,19 @@ fn text_lines_in(
             while cut > 0 && line.len() - cut < overlap + 4 && line[cut] & 0xC0 == 0x80 {
                 cut -= 1;
             }
-            let until = String::from_utf8_lossy(&line[..cut]).len();
-            each(number, &String::from_utf8_lossy(&line), until);
-            line.drain(..cut);
+            each(Piece {
+                number,
+                text: &String::from_utf8_lossy(&line),
+                from: String::from_utf8_lossy(&line[..context]).len(),
+                until: String::from_utf8_lossy(&line[..cut]).len(),
+                last: false,
+            });
+            let mut before = cut - 1;
+            while cut - before < 4 && line[before] & 0xC0 == 0x80 {
+                before -= 1;
+            }
+            line.drain(..before);
+            context = cut - before;
             continued = true;
             continue;
         }
@@ -733,9 +803,13 @@ fn text_lines_in(
             }
         }
         let text = String::from_utf8_lossy(&line);
-        each(number, &text, text.len());
+        each(Piece {
+            from: String::from_utf8_lossy(&line[..context]).len(),
+            ..Piece::whole(number, &text)
+        });
         line.clear();
         continued = false;
+        context = 0;
     }
 }
 
@@ -812,8 +886,9 @@ pub(crate) fn scan_git_commits(
                 Some(reader) => reader,
                 None => blobs.insert(BlobReader::start(root)?),
             };
-            reader.lines(object, |number, line, until| {
-                scan_file_line(&name, number, line, until, commit, scope, out);
+            let mut scan = LineScan::default();
+            reader.lines(object, |piece| {
+                scan_file_piece(&mut scan, &name, piece, commit, scope, out);
             })?;
         }
     }
@@ -1668,9 +1743,10 @@ mod tests {
             &format!("{}\r\nnext\n", "y".repeat(8191)),
         ] {
             let mut lines = Vec::new();
-            text_lines(text.as_bytes(), |n, line, until| {
-                assert_eq!(until, line.len());
-                lines.push((n, line.to_string()))
+            text_lines(text.as_bytes(), |piece| {
+                assert_eq!((piece.from, piece.until), (0, piece.text.len()));
+                assert!(piece.last);
+                lines.push((piece.number, piece.text.to_string()))
             })
             .unwrap();
             let expected: Vec<(usize, String)> = text
@@ -1682,11 +1758,11 @@ mod tests {
         }
         let mut seen = 0;
         let mut binary: &[u8] = b"text\n\0more\n";
-        text_lines(&mut binary, |_, _, _| seen += 1).unwrap();
+        text_lines(&mut binary, |_| seen += 1).unwrap();
         assert_eq!(seen, 0);
         assert!(binary.is_empty(), "read to the end");
-        text_lines(&b"bad \xff byte"[..], |_, line, _| {
-            assert_eq!(line, "bad \u{fffd} byte")
+        text_lines(&b"bad \xff byte"[..], |piece| {
+            assert_eq!(piece.text, "bad \u{fffd} byte")
         })
         .unwrap();
     }
@@ -1699,12 +1775,9 @@ mod tests {
         let accented = format!("{}é{}", "x".repeat(47), "y".repeat(80));
         for text in [line.clone(), accented] {
             let mut pieces = Vec::new();
-            text_lines_in(
-                format!("one\n{text}\r\nthree").as_bytes(),
-                64,
-                16,
-                |n, piece, until| pieces.push((n, piece.to_string(), until)),
-            )
+            text_lines_in(format!("one\n{text}\r\nthree").as_bytes(), 64, 16, |p| {
+                pieces.push((p.number, p.text.to_string(), p.from..p.until, p.last))
+            })
             .unwrap();
             assert_eq!(pieces.first().map(|p| p.1.as_str()), Some("one"));
             assert_eq!(
@@ -1716,17 +1789,24 @@ mod tests {
             assert!(
                 middle
                     .iter()
-                    .all(|(n, piece, _)| *n == 2 && piece.len() <= 64)
+                    .all(|(n, piece, ..)| *n == 2 && piece.len() <= 64)
             );
             let joined: String = middle
                 .iter()
-                .map(|(_, piece, until)| &piece[..*until])
+                .map(|(_, piece, own, _)| &piece[own.clone()])
                 .collect();
             assert_eq!(joined, text);
-            // Each piece repeats the end of the previous one.
+            // Each piece repeats the end of the previous one, after the character before it.
+            assert_eq!(middle[0].2.start, 0);
             for pair in middle.windows(2) {
-                assert!(pair[1].1.starts_with(&pair[0].1[pair[0].2..]));
+                let ((_, first, own, _), (_, second, next, _)) = (&pair[0], &pair[1]);
+                assert!(second[next.start..].starts_with(&first[own.end..]));
+                let before = second[..next.start].chars().collect::<Vec<_>>();
+                assert_eq!(before, [first[..own.end].chars().next_back().unwrap()]);
             }
+            let ends: Vec<bool> = middle.iter().map(|p| p.3).collect();
+            assert_eq!(ends.iter().filter(|last| **last).count(), 1);
+            assert_eq!(ends.last(), Some(&true));
         }
     }
 
@@ -1744,13 +1824,70 @@ mod tests {
             });
         }
         let mut pieces = 0;
-        text_lines_in(bytes.as_slice(), 64, 16, |n, piece, until| {
+        let (mut scan, mut found) = (LineScan::default(), Vec::new());
+        text_lines_in(bytes.as_slice(), 64, 16, |piece| {
             pieces += 1;
-            assert!(piece.is_char_boundary(until));
-            scan_line_until("f.txt", n, piece, "c", &Scope::default(), until);
+            assert!(piece.text.is_char_boundary(piece.from));
+            assert!(piece.text.is_char_boundary(piece.until));
+            scan.piece("f.txt", &piece, "c", &Scope::default(), &mut found);
         })
         .unwrap();
         assert!(pieces > 10);
+    }
+
+    /// What a scan of `text` finds when it reads lines in pieces of 64 bytes.
+    fn in_pieces(path: &str, text: &str, overlap: usize, scope: &Scope) -> Vec<Finding> {
+        let (mut scan, mut found) = (LineScan::default(), Vec::new());
+        text_lines_in(text.as_bytes(), 64, overlap, |piece| {
+            scan_file_piece(&mut scan, path, piece, "c", scope, &mut found);
+        })
+        .unwrap();
+        found
+    }
+
+    #[test]
+    fn a_long_line_has_the_findings_of_the_whole_line_wherever_it_is_cut() {
+        let samples = [
+            // No match on the whole line: a cut before the slash must not act as a line start.
+            j(&["docs/ho", "me/mario/x"]),
+            j(&["xAKIA", "ABCDEFGHIJKLMNOP"]),
+            // One match, and not a second one for the part after a cut.
+            j(&["mario.ro", "ssi@azienda", ".it"]),
+            j(&["é /ho", "me/mario/x"]),
+            j(&["AKIA", "ABCDEFGHIJKLMNOP"]),
+        ];
+        for (sample, matches) in samples.iter().zip([0, 0, 1, 1, 1]) {
+            for offset in 0..130 {
+                let line = format!("{} {sample} {}", "-".repeat(offset), " -".repeat(80));
+                let summary = |found: Vec<Finding>| -> Vec<_> {
+                    found
+                        .into_iter()
+                        .map(|f| (f.rule, f.line, f.fingerprint))
+                        .collect()
+                };
+                let whole = summary(scan_line("f.txt", 1, &line, "c", &Scope::default()));
+                let pieces = summary(in_pieces("f.txt", &line, 32, &Scope::default()));
+                assert_eq!(pieces, whole, "{sample} at {offset}");
+                assert_eq!(whole.len(), matches, "{sample} at {offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_ignore_marker_covers_a_long_line_and_only_that_line() {
+        let key = j(&["AKIA", "ABCDEFGHIJKLMNOP"]);
+        for offset in 0..130 {
+            let gap = " ".repeat(offset);
+            for line in [
+                format!("{gap}{INLINE_IGNORE} {} {key} -", "-".repeat(150)),
+                format!("{key} {}{gap}{INLINE_IGNORE}", "- ".repeat(75)),
+            ] {
+                let text = format!("{key} a\n{line}\n{key} b\n");
+                let found = in_pieces("f.txt", &text, 32, &Scope::default());
+                let lines: Vec<_> = found.iter().map(|f| f.line).collect();
+                assert_eq!(lines, [1, 3], "offset {offset}");
+            }
+        }
     }
 
     #[test]
@@ -1769,11 +1906,7 @@ mod tests {
                 " ".repeat(200)
             );
             let text = format!("first\n{line}\nlast\n");
-            let mut found = Vec::new();
-            text_lines_in(text.as_bytes(), 64, 32, |n, piece, until| {
-                found.extend(scan_line_until("f.txt", n, piece, "c", &scope, until))
-            })
-            .unwrap();
+            let found = in_pieces("f.txt", &text, 32, &scope);
             let rules: Vec<_> = found.iter().map(|f| (f.rule, f.line)).collect();
             assert_eq!(
                 rules,

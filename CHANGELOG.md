@@ -6,6 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - On Windows, `sb start` tries for up to two seconds to replace the installed executable when another process, such as an antivirus scan, still has it open. Before, an update or its rollback could fail at once with os error 32.
+- `sb check` reports the same findings for a committed line over 1 MiB as for a short one: the start of a piece no longer counts as the start of the line or of a word, which could report a path or part of an address that is not there, and an inline ignore marker covers the whole line instead of its piece.
 
 ## [2.0.9] - 2026-12-20
 
