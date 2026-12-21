@@ -24,7 +24,7 @@ After changing command or parameter help in `cli/src/cli.rs`, or an MCP tool, it
 
 Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security.
 
-A failing CI job is reproduced locally from `cli/` with the same cargo step; CI runs on Ubuntu, macOS and Windows, so note which platforms fail. A macOS job cancelled after about 15 minutes with no steps never got a runner: rerun it with `gh run rerun <id> --failed` instead of looking for a cause in the change. Pushes to a branch are tested one at a time: a pending run waits for the previous one, and a further push cancels it, so check that the last commit has a green run.
+A failing CI job is reproduced locally from `cli/` with the same cargo step; CI runs on Ubuntu, macOS and Windows, so note which platforms fail. A macOS job cancelled after about 15 minutes with no steps never got a runner: rerun it with `gh run rerun <id> --failed` instead of looking for a cause in the change. Every push to a branch gets a run of its own, so check the run of each commit you pushed.
 
 When reviewing a change here, also check: files are written with `store::write_atomic`; `VERSION`, `cli/Cargo.toml` and `CHANGELOG.md` change together; the two skill folders stay identical; `COMMANDS.md` and the READMEs match the commands.
 

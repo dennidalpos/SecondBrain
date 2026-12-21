@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: cli-${{ github.ref }}
-  # Superseded pull request runs are cancelled; every push to a branch keeps its result.
+  # Superseded pull request runs are cancelled. Every push to a branch has a group of its own: in
+  # a shared one GitHub keeps a single pending run, and a further push would cancel it.
+  group: cli-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
