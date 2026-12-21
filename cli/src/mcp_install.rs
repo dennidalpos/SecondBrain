@@ -109,6 +109,42 @@ pub struct Dirs {
     /// %APPDATA% on Windows, ~/Library/Application Support on macOS, $XDG_CONFIG_HOME or ~/.config elsewhere.
     pub config: PathBuf,
     pub local: Option<PathBuf>,
+    pub overrides: Overrides,
+}
+
+/// Folders that the clients' own variables put in place of the default ones. Read once in
+/// [`Dirs::from_env`], so that a `Dirs` built by hand never reaches the user's profiles.
+#[derive(Default)]
+pub struct Overrides {
+    /// CLAUDE_CONFIG_DIR
+    pub claude: Option<PathBuf>,
+    /// CLAUDE_DESKTOP_CONFIG_DIR
+    pub claude_desktop: Option<PathBuf>,
+    /// CODEX_HOME
+    pub codex: Option<PathBuf>,
+    /// COPILOT_HOME
+    pub copilot: Option<PathBuf>,
+    /// DEVIN_CONFIG_HOME, or XDG_CONFIG_HOME on macOS
+    pub devin: Option<PathBuf>,
+    /// GEMINI_CLI_HOME
+    pub gemini: Option<PathBuf>,
+}
+
+impl Overrides {
+    fn read(var: impl Fn(&str) -> Option<PathBuf>) -> Overrides {
+        Overrides {
+            claude: var("CLAUDE_CONFIG_DIR"),
+            claude_desktop: var("CLAUDE_DESKTOP_CONFIG_DIR"),
+            codex: var("CODEX_HOME"),
+            copilot: var("COPILOT_HOME"),
+            devin: var("DEVIN_CONFIG_HOME").or_else(|| {
+                cfg!(target_os = "macos")
+                    .then(|| var("XDG_CONFIG_HOME"))
+                    .flatten()
+            }),
+            gemini: var("GEMINI_CLI_HOME"),
+        }
+    }
 }
 
 impl Dirs {
@@ -132,6 +168,7 @@ impl Dirs {
             home,
             config,
             local,
+            overrides: Overrides::read(env_path),
         })
     }
 }
@@ -143,14 +180,18 @@ fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 fn claude_user_config(dirs: &Dirs) -> PathBuf {
-    env_path("CLAUDE_CONFIG_DIR")
-        .unwrap_or_else(|| dirs.home.clone())
+    dirs.overrides
+        .claude
+        .as_ref()
+        .unwrap_or(&dirs.home)
         .join(".claude.json")
 }
 
 /// Claude Code's user settings, where its permission rules live.
 pub fn claude_settings_path(dirs: &Dirs) -> PathBuf {
-    env_path("CLAUDE_CONFIG_DIR")
+    dirs.overrides
+        .claude
+        .clone()
         .unwrap_or_else(|| dirs.home.join(".claude"))
         .join("settings.json")
 }
@@ -306,14 +347,19 @@ pub fn find(id: &str) -> Result<Client> {
 
 /// The configuration file of a client (None for clients configured through their own command).
 pub fn config_path(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
+    let overrides = &dirs.overrides;
     Some(match client.id {
         "claude-desktop" => claude_desktop_path(dirs),
-        "codex" => env_path("CODEX_HOME")
+        "codex" => overrides
+            .codex
+            .clone()
             .unwrap_or_else(|| dirs.home.join(".codex"))
             .join("config.toml"),
         "cursor" => dirs.home.join(".cursor").join("mcp.json"),
         "vscode-local" => dirs.config.join("Code").join("User").join("mcp.json"),
-        "copilot" => env_path("COPILOT_HOME")
+        "copilot" => overrides
+            .copilot
+            .clone()
             .unwrap_or_else(|| dirs.home.join(".copilot"))
             .join("mcp-config.json"),
         "windsurf" => dirs
@@ -322,17 +368,19 @@ pub fn config_path(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
             .join("windsurf")
             .join("mcp_config.json"),
         "devin" => {
-            let config = env_path("DEVIN_CONFIG_HOME").unwrap_or_else(|| {
+            let config = overrides.devin.clone().unwrap_or_else(|| {
                 if cfg!(target_os = "macos") {
-                    env_path("XDG_CONFIG_HOME").unwrap_or_else(|| dirs.home.join(".config"))
+                    dirs.home.join(".config")
                 } else {
                     dirs.config.clone()
                 }
             });
             config.join("devin/mcp_config.json")
         }
-        "gemini" => env_path("GEMINI_CLI_HOME")
-            .unwrap_or_else(|| dirs.home.clone())
+        "gemini" => overrides
+            .gemini
+            .as_ref()
+            .unwrap_or(&dirs.home)
             .join(".gemini")
             .join("settings.json"),
         _ => return None,
@@ -341,7 +389,7 @@ pub fn config_path(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
 
 fn claude_desktop_path(dirs: &Dirs) -> PathBuf {
     const FILE: &str = "claude_desktop_config.json";
-    if let Some(profile) = env_path("CLAUDE_DESKTOP_CONFIG_DIR") {
+    if let Some(profile) = &dirs.overrides.claude_desktop {
         return profile.join(FILE);
     }
     let roaming = dirs.config.join("Claude").join(FILE);
@@ -1286,13 +1334,11 @@ mod tests {
             home: dir.clone(),
             config: dir.clone(),
             local: None,
+            overrides: Overrides::default(),
         };
         let found = claude_user_entry(&dirs);
         fs::remove_dir_all(&dir).unwrap();
-        // CLAUDE_CONFIG_DIR, when set, moves the file elsewhere.
-        if std::env::var_os("CLAUDE_CONFIG_DIR").is_none() {
-            assert_eq!(found, Some(json!({"command": "sb", "args": ["mcp"]})));
-        }
+        assert_eq!(found, Some(json!({"command": "sb", "args": ["mcp"]})));
     }
 
     #[test]
@@ -1517,6 +1563,7 @@ mod tests {
             home: PathBuf::from("/tmp/iso"),
             config: PathBuf::from("/tmp/iso/cfg"),
             local: None,
+            overrides: Overrides::default(),
         };
         let command = claude_command("claude", &dirs, &["mcp", "list"]);
         let envs: std::collections::HashMap<_, _> = command
@@ -1526,7 +1573,7 @@ mod tests {
         for key in ["HOME", "USERPROFILE"] {
             assert_eq!(envs[key], Some(PathBuf::from("/tmp/iso")));
         }
-        assert!(envs["CLAUDE_CONFIG_DIR"].is_some());
+        assert_eq!(envs["CLAUDE_CONFIG_DIR"], Some(PathBuf::from("/tmp/iso")));
     }
 
     fn temp_dirs(name: &str) -> Dirs {
@@ -1540,6 +1587,7 @@ mod tests {
             config: home.join("cfg"),
             home,
             local: None,
+            overrides: Overrides::default(),
         }
     }
 
@@ -1560,30 +1608,29 @@ mod tests {
     #[test]
     fn install_registers_and_uninstall_forgets_file_based_clients() {
         let dirs = temp_dirs("round-trip");
-        // Clients whose path no environment variable can move out of the temporary folder.
-        for id in ["cursor", "windsurf", "vscode-local"] {
-            let client = find(id).unwrap();
-            assert_eq!(registered(&client, &dirs, false), None, "{id}");
+        for client in CLIENTS.iter().filter(|c| c.format != Format::ClaudeCli) {
+            let id = client.id;
+            assert_eq!(registered(client, &dirs, false), None, "{id}");
             let with_home = launch(Some("D:/brain"));
-            let out = install(&client, &dirs, &with_home).unwrap();
+            let out = install(client, &dirs, &with_home).unwrap();
             assert!(out.contains("Added secondbrain to"), "{out}");
             assert_eq!(
-                registered(&client, &dirs, false),
+                registered(client, &dirs, false),
                 Some((with_home.command.clone(), Some("D:/brain".into()))),
                 "{id}"
             );
-            let out = install(&client, &dirs, &with_home).unwrap();
+            let out = install(client, &dirs, &with_home).unwrap();
             assert!(out.contains("already has secondbrain"), "{out}");
             // The default data folder needs no SB_HOME: a stale one goes away.
-            install(&client, &dirs, &launch(None)).unwrap();
+            install(client, &dirs, &launch(None)).unwrap();
             assert_eq!(
-                registered(&client, &dirs, false),
+                registered(client, &dirs, false),
                 Some((with_home.command, None)),
                 "{id}"
             );
-            assert!(uninstall(&client, &dirs).unwrap().contains("Removed"));
-            assert_eq!(registered(&client, &dirs, false), None, "{id}");
-            assert!(uninstall(&client, &dirs).unwrap().contains("has no"));
+            assert!(uninstall(client, &dirs).unwrap().contains("Removed"));
+            assert_eq!(registered(client, &dirs, false), None, "{id}");
+            assert!(uninstall(client, &dirs).unwrap().contains("has no"));
         }
         fs::remove_dir_all(&dirs.home).unwrap();
     }
@@ -1802,6 +1849,7 @@ mod tests {
             home: PathBuf::from("/h"),
             config: PathBuf::from("/c"),
             local: None,
+            overrides: Overrides::default(),
         };
         let p = |id| {
             config_path(&find(id).unwrap(), &dirs).map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -1811,9 +1859,7 @@ mod tests {
             "/c/Claude/claude_desktop_config.json"
         );
         assert_eq!(p("vscode-local").unwrap(), "/c/Code/User/mcp.json");
-        let copilot = env_path("COPILOT_HOME")
-            .unwrap_or_else(|| dirs.home.join(".copilot"))
-            .join("mcp-config.json");
+        let copilot = dirs.home.join(".copilot").join("mcp-config.json");
         let client = find("copilot").unwrap();
         assert_eq!(config_path(&client, &dirs), Some(copilot.clone()));
         let vscode = find("vscode").unwrap();
@@ -1823,12 +1869,49 @@ mod tests {
         assert_eq!(config["type"], "stdio");
         assert_eq!(config["tools"], json!(["*"]));
         assert_eq!(p("cursor").unwrap(), "/h/.cursor/mcp.json");
-        let codex = env_path("CODEX_HOME")
-            .unwrap_or_else(|| dirs.home.join(".codex"))
-            .join("config.toml");
-        assert_eq!(config_path(&find("codex").unwrap(), &dirs), Some(codex));
+        assert_eq!(p("codex").unwrap(), "/h/.codex/config.toml");
+        assert_eq!(p("gemini").unwrap(), "/h/.gemini/settings.json");
         assert!(p("claude-code").is_none());
         assert!(find("nope").is_err());
+    }
+
+    #[test]
+    fn client_variables_move_the_paths() {
+        let dirs = Dirs {
+            home: PathBuf::from("/h"),
+            config: PathBuf::from("/c"),
+            local: None,
+            overrides: Overrides::read(|name| Some(PathBuf::from("/o").join(name))),
+        };
+        let text = |path: PathBuf| path.to_string_lossy().replace('\\', "/");
+        for (id, expected) in [
+            (
+                "claude-desktop",
+                "/o/CLAUDE_DESKTOP_CONFIG_DIR/claude_desktop_config.json",
+            ),
+            ("codex", "/o/CODEX_HOME/config.toml"),
+            ("copilot", "/o/COPILOT_HOME/mcp-config.json"),
+            ("devin", "/o/DEVIN_CONFIG_HOME/devin/mcp_config.json"),
+            ("gemini", "/o/GEMINI_CLI_HOME/.gemini/settings.json"),
+        ] {
+            let path = config_path(&find(id).unwrap(), &dirs).unwrap();
+            assert_eq!(text(path), expected, "{id}");
+        }
+        assert_eq!(
+            text(claude_user_config(&dirs)),
+            "/o/CLAUDE_CONFIG_DIR/.claude.json"
+        );
+        assert_eq!(
+            text(claude_settings_path(&dirs)),
+            "/o/CLAUDE_CONFIG_DIR/settings.json"
+        );
+
+        // Devin follows XDG_CONFIG_HOME on macOS only; elsewhere `config` already does.
+        let xdg = Overrides::read(|name| (name == "XDG_CONFIG_HOME").then(|| "/x".into()));
+        assert_eq!(
+            xdg.devin,
+            cfg!(target_os = "macos").then(|| PathBuf::from("/x"))
+        );
     }
 }
 #[test]

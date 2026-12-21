@@ -3,7 +3,7 @@
 use clap::Parser;
 use secondbrain::cli::{Cli, run};
 use secondbrain::doctor::{self, Options, State};
-use secondbrain::mcp_install::{Dirs, Launch};
+use secondbrain::mcp_install::{Dirs, Launch, Overrides};
 use secondbrain::store::Home;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,6 +71,7 @@ fn dirs() -> Dirs {
     Dirs {
         config: home.join("config"),
         local: None,
+        overrides: Overrides::default(),
         home,
     }
 }
@@ -286,6 +287,51 @@ fn repairs_an_mcp_entry_that_points_nowhere() {
     assert!(text.contains("\"other\""), "other servers are kept");
     assert!(!text.contains("nowhere"));
     assert!(check(&home, &d, false).is_empty());
+}
+
+#[test]
+fn client_variables_do_not_lead_a_repair_out_of_the_temporary_folders() {
+    // A profile whose registration is broken for every client that a variable can move.
+    let profile = temp("profile");
+    let json = r#"{"mcpServers":{"secondbrain":{"command":"C:/nowhere/sb.exe","args":["mcp"]}}}"#;
+    let toml = "[mcp_servers.secondbrain]\ncommand = 'C:/nowhere/sb.exe'\nargs = ['mcp']\n";
+    let files = [
+        (".claude.json", json),
+        ("claude_desktop_config.json", json),
+        ("config.toml", toml),
+        ("mcp-config.json", json),
+        ("devin/mcp_config.json", json),
+        (".gemini/settings.json", json),
+    ];
+    for (name, text) in files {
+        let path = profile.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", "repairs_an_mcp_entry_that_points_nowhere"]);
+    for name in [
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_DESKTOP_CONFIG_DIR",
+        "CODEX_HOME",
+        "COPILOT_HOME",
+        "DEVIN_CONFIG_HOME",
+        "GEMINI_CLI_HOME",
+    ] {
+        child.env(name, &profile);
+    }
+    let output = child.output().unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "{out}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for (name, text) in files {
+        assert_eq!(fs::read_to_string(profile.join(name)).unwrap(), text);
+    }
+    // Four files and two folders: no backup or settings file was added.
+    assert_eq!(fs::read_dir(&profile).unwrap().count(), files.len());
 }
 
 #[test]

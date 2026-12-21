@@ -4,7 +4,7 @@
 use clap::Parser;
 use secondbrain::cli::{Cli, run};
 use secondbrain::doctor::{self, Options, State};
-use secondbrain::mcp_install::{Dirs, Launch};
+use secondbrain::mcp_install::{Dirs, Launch, Overrides};
 use secondbrain::store::Home;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -320,6 +320,7 @@ fn doctor_fix_does_not_create_pointer_files_left_out() {
     let dirs = Dirs {
         config: user.join("config"),
         local: None,
+        overrides: Overrides::default(),
         home: user,
     };
     let launch = Launch {
