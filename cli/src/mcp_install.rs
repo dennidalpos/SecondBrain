@@ -1117,13 +1117,28 @@ fn claude_install(program: &Path, client: &Client, dirs: &Dirs, launch: &Launch)
     ))
 }
 
-/// Whether `claude mcp remove` removed the registration; false when there was none.
+/// Whether `claude mcp remove` removed the registration; false when there was none. The user
+/// configuration tells a missing entry from a failure, because the message can change.
 fn claude_uninstall(program: &Path, dirs: &Dirs) -> Result<bool> {
     let (ok, text) = claude_cli(program, dirs, &["mcp", "remove", "--scope", "user", SERVER])?;
-    if !ok && !text.to_lowercase().contains("no ") {
+    if ok {
+        return Ok(true);
+    }
+    let path = claude_user_config(dirs);
+    let unknown = || {
+        format!(
+            "claude mcp remove failed: {text}\nCannot tell whether {SERVER} is still registered in {}",
+            path.display()
+        )
+    };
+    let Some(config) = read_optional(&path).with_context(unknown)? else {
+        return Ok(false);
+    };
+    let root: Value = serde_json::from_str(split_bom(&config).0).with_context(unknown)?;
+    if root.get("mcpServers").and_then(|s| s.get(SERVER)).is_some() {
         bail!("claude mcp remove failed: {text}");
     }
-    Ok(ok)
+    Ok(false)
 }
 
 pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> {
@@ -1753,14 +1768,41 @@ mod tests {
         assert_eq!(claude_registered(&program, &dirs), None);
         calls();
 
-        // Remove: done, nothing there, and a real failure.
+        // Remove: done, then a failure with the entry still there, whatever the text says.
         assert!(claude_uninstall(&program, &dirs).unwrap());
         assert_eq!(calls(), [remove]);
         set("remove.fail", "");
+        for text in ["access denied", "no permission", "No MCP server found"] {
+            set("remove.out", text);
+            let error = claude_uninstall(&program, &dirs).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("claude mcp remove failed: {text}")
+            );
+        }
+
+        // Nothing there: another server, no servers, or no configuration at all.
+        set("remove.out", "not registered\n");
+        for config in [r#"{"mcpServers": {"other": {"command": "x"}}}"#, "{}"] {
+            set(".claude.json", config);
+            assert!(!claude_uninstall(&program, &dirs).unwrap(), "{config}");
+        }
+        unset(".claude.json");
         assert!(!claude_uninstall(&program, &dirs).unwrap());
-        set("remove.out", "access denied\n");
-        let error = claude_uninstall(&program, &dirs).unwrap_err();
-        assert_eq!(error.to_string(), "claude mcp remove failed: access denied");
+
+        // A configuration that is not JSON or cannot be read does not prove the entry is gone.
+        let unknown = |error: anyhow::Error| {
+            let error = error.to_string();
+            assert!(
+                error.starts_with("claude mcp remove failed: not registered\nCannot tell"),
+                "{error}"
+            );
+        };
+        set(".claude.json", "{");
+        unknown(claude_uninstall(&program, &dirs).unwrap_err());
+        unset(".claude.json");
+        fs::create_dir(dirs.home.join(".claude.json")).unwrap();
+        unknown(claude_uninstall(&program, &dirs).unwrap_err());
 
         // A program that does not start is an error.
         let error = claude_uninstall(&dirs.home.join("missing"), &dirs).unwrap_err();

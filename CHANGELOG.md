@@ -7,6 +7,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ### Fixed
 - Documentation: the user guide said that `sb check` skips commit messages and merge results, which it scans, and that any value of `NO_COLOR` turns colors off, while an empty one counts as not set; the README named an old version.
 - `sb mcp install --client vscode-local` removes the `env` object when the `SB_HOME` it takes out was its only content, as it already did for Codex. An `env` with other keys or a comment stays.
+- `sb mcp uninstall --client claude-code` reports a failed `claude mcp remove` as an error unless the user configuration shows that there is no entry. Before, any failure whose text contained "no ", such as "no permission", passed for a missing entry.
 
 ## [2.0.10] - 2026-12-21
 
