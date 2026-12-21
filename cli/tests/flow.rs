@@ -7,6 +7,7 @@ use secondbrain::cli::{Cli, run};
 use secondbrain::mcp;
 use secondbrain::store::Home;
 use serde_json::json;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,7 +51,55 @@ fn git_repo(remote: &str) -> PathBuf {
     p
 }
 
+/// An `sb` program with the home and every client variable of `Dirs::from_env` in `profile`, so
+/// that it cannot read or repair a client registration of the person running the tests.
+fn isolated(program: impl AsRef<OsStr>, profile: &Path) -> Command {
+    let mut command = Command::new(program);
+    for name in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_DESKTOP_CONFIG_DIR",
+        "CODEX_HOME",
+        "COPILOT_HOME",
+        "DEVIN_CONFIG_HOME",
+        "GEMINI_CLI_HOME",
+    ] {
+        command.env(name, profile);
+    }
+    command.env("SB_COLOR", "never");
+    command
+}
+
+/// Commands that read the client registrations: the dashboard (also without arguments), `doctor`
+/// and `mcp`. `sb` and `sb_err` run them in a process of their own with an empty profile.
+fn reads_registrations(args: &[&str]) -> bool {
+    matches!(args.first(), None | Some(&("start" | "doctor" | "mcp")))
+}
+
+/// Whether the command succeeded, and everything it printed.
+fn sb_process(home: &Path, cwd: &Path, args: &[&str]) -> (bool, String) {
+    let output = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
+        .current_dir(cwd)
+        .arg("--home")
+        .arg(home)
+        .args(args)
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8(output.stdout).unwrap();
+    text.push_str(&String::from_utf8(output.stderr).unwrap());
+    (output.status.success(), text)
+}
+
 fn sb(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    if reads_registrations(args) {
+        let (success, text) = sb_process(home, cwd, args);
+        assert!(success, "sb {args:?}: {text}");
+        return text;
+    }
     let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
     argv.extend_from_slice(args);
     run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap()
@@ -67,6 +116,11 @@ fn parse_err(args: &[&str]) -> String {
 }
 
 fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    if reads_registrations(args) {
+        let (success, text) = sb_process(home, cwd, args);
+        assert!(!success, "sb {args:?} succeeded: {text}");
+        return text;
+    }
     let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
     argv.extend_from_slice(args);
     format!(
@@ -767,7 +821,7 @@ fn start_menus_and_command_list_run_in_the_binary() {
         &["start", "work", "task", "add"],
         &["commands"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_sb"))
+        let output = isolated(env!("CARGO_BIN_EXE_sb"), &directory)
             .current_dir(&directory)
             .args(["--home", "missing-home"])
             .args(args)
@@ -1427,17 +1481,8 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
     let config = format!("[mcp_servers.secondbrain]\ncommand = {missing}\nargs = [\"mcp\"]\n");
     fs::write(profile.join("config.toml"), &config).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_sb"))
+    let output = isolated(env!("CARGO_BIN_EXE_sb"), &profile)
         .current_dir(&repo)
-        .envs([
-            ("HOME", &profile),
-            ("USERPROFILE", &profile),
-            ("APPDATA", &profile),
-            ("LOCALAPPDATA", &profile),
-            ("XDG_CONFIG_HOME", &profile),
-            ("GEMINI_CLI_HOME", &profile),
-        ])
-        .env("CODEX_HOME", &profile)
         .env("CLAUDE_DESKTOP_CONFIG_DIR", profile.join("empty-claude"))
         .env("COPILOT_HOME", profile.join("empty-copilot"))
         .arg("--home")
@@ -1790,7 +1835,7 @@ fn start_finds_a_newer_build_behind_an_unmarked_path_entry_without_running_it() 
             .chain(std::env::split_paths(&path)),
     )
     .unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_sb"))
+    let result = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
         .current_dir(&repo)
         .env("PATH", search)
         .args(["--home", home.to_str().unwrap(), "start", "--details"])
@@ -1880,10 +1925,9 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     )
     .unwrap();
     let start = |args: &[&str]| {
-        let output = Command::new(&installed)
+        let output = isolated(&installed, &profile)
             .current_dir(&root)
             .env("PATH", &path)
-            .env("HOME", &profile)
             .arg("--home")
             .arg(&home)
             .arg("start")
