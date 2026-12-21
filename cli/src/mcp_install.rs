@@ -258,22 +258,25 @@ pub fn claude_allow_missing(dirs: &Dirs) -> Result<(PathBuf, usize, usize)> {
 /// no longer asks before each call; [`CLAUDE_ASK_TOOLS`] still ask. The settings file is
 /// backed up before the first change.
 pub fn claude_allow(dirs: &Dirs, add: bool) -> Result<String> {
-    let path = claude_settings_path(dirs);
-    ensure_regular_or_missing(&path)?;
-    let old = read_optional(&path)?.unwrap_or_default();
+    claude_allow_in(&claude_settings_path(dirs), add)
+}
+
+fn claude_allow_in(path: &Path, add: bool) -> Result<String> {
+    ensure_regular_or_missing(path)?;
+    let old = read_optional(path)?.unwrap_or_default();
     let new = claude_allow_edit(&old, &claude_allow_rules(), add)
         .with_context(|| format!("{}", path.display()))?;
     let asks = CLAUDE_ASK_TOOLS.join(", ");
     Ok(match (new, add) {
         (Some(new), true) => {
-            write_with_backup(&path, &new)?;
+            write_with_backup(path, &new)?;
             format!(
                 "Pre-approved the {SERVER} tools in Claude Code, except {asks}: {}\n",
                 path.display()
             )
         }
         (Some(new), false) => {
-            write_with_backup(&path, &new)?;
+            write_with_backup(path, &new)?;
             format!(
                 "Removed the {SERVER} rules from permissions.allow: {}\n",
                 path.display()
@@ -1551,6 +1554,184 @@ mod tests {
         assert!(fs::read_to_string(&path).unwrap().contains(SERVER));
         uninstall(&client, &dirs).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains(SERVER));
+        fs::remove_dir_all(&dirs.home).unwrap();
+    }
+
+    #[test]
+    fn install_registers_and_uninstall_forgets_file_based_clients() {
+        let dirs = temp_dirs("round-trip");
+        // Clients whose path no environment variable can move out of the temporary folder.
+        for id in ["cursor", "windsurf", "vscode-local"] {
+            let client = find(id).unwrap();
+            assert_eq!(registered(&client, &dirs, false), None, "{id}");
+            let with_home = launch(Some("D:/brain"));
+            let out = install(&client, &dirs, &with_home).unwrap();
+            assert!(out.contains("Added secondbrain to"), "{out}");
+            assert_eq!(
+                registered(&client, &dirs, false),
+                Some((with_home.command.clone(), Some("D:/brain".into()))),
+                "{id}"
+            );
+            let out = install(&client, &dirs, &with_home).unwrap();
+            assert!(out.contains("already has secondbrain"), "{out}");
+            // The default data folder needs no SB_HOME: a stale one goes away.
+            install(&client, &dirs, &launch(None)).unwrap();
+            assert_eq!(
+                registered(&client, &dirs, false),
+                Some((with_home.command, None)),
+                "{id}"
+            );
+            assert!(uninstall(&client, &dirs).unwrap().contains("Removed"));
+            assert_eq!(registered(&client, &dirs, false), None, "{id}");
+            assert!(uninstall(&client, &dirs).unwrap().contains("has no"));
+        }
+        fs::remove_dir_all(&dirs.home).unwrap();
+    }
+
+    #[test]
+    fn a_remote_server_entry_is_not_overwritten() {
+        let vscode = r#"{"servers": {"secondbrain": {"url": "https://example.invalid/mcp"}}}"#;
+        let error = vscode_edit(vscode, Some(&launch(None))).unwrap_err();
+        assert!(error.to_string().contains("remote server"), "{error}");
+        let codex = "[mcp_servers.secondbrain]\nurl = 'https://example.invalid/mcp'\n";
+        let error = codex_edit(codex, Some(&launch(None))).unwrap_err();
+        assert!(error.to_string().contains("remote server"), "{error}");
+        let json = r#"{"mcpServers": {"secondbrain": {"command": "sb", "args": ["mcp"], "url": "https://example.invalid/mcp"}}}"#;
+        for (text, format) in [(json, Format::ClaudeCli), (codex, Format::CodexToml)] {
+            let error = align_text(text, format, "new").unwrap_err();
+            assert!(
+                error.to_string().contains("not a local sb mcp command"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn align_previews_then_writes_once_with_a_backup() {
+        let dirs = temp_dirs("align-write");
+        let client = find("gemini").unwrap();
+        let path = dirs.home.join("settings.json");
+        let error = align_path(&client, &path, "new", false).unwrap_err();
+        assert!(format!("{error:#}").contains("inspecting"), "{error:#}");
+        let error = align_path(&client, &dirs.home, "new", false).unwrap_err();
+        assert!(
+            error.to_string().contains("must be a regular file"),
+            "{error:#}"
+        );
+
+        let old = "\u{feff}{\"mcpServers\": {\"secondbrain\": {\"command\": \"old\", \"args\": [\"mcp\"]}}} // note\n";
+        fs::write(&path, old).unwrap();
+        let backups = || {
+            fs::read_dir(&dirs.home)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains(".sb-backup."))
+                .collect::<Vec<_>>()
+        };
+        let out = align_path(&client, &path, "new", true).unwrap();
+        assert!(out.contains("would be aligned"), "{out}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
+        assert!(backups().is_empty(), "a check writes nothing");
+
+        let out = align_path(&client, &path, "new", false).unwrap();
+        assert!(out.starts_with("Aligned Gemini CLI"), "{out}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            old.replace("\"old\"", "\"new\"")
+        );
+        let [backup] = &backups()[..] else {
+            panic!("expected one backup: {:?}", backups());
+        };
+        assert_eq!(fs::read_to_string(backup).unwrap(), old);
+
+        let out = align_path(&client, &path, "new", false).unwrap();
+        assert!(out.contains("is aligned"), "{out}");
+        assert_eq!(backups().len(), 1, "an aligned file is not written again");
+
+        let dirs_only = find("cursor").unwrap();
+        let error = align(&dirs_only, &dirs, "new", true).unwrap_err();
+        assert!(error.to_string().contains("alignment supports"), "{error}");
+        fs::remove_dir_all(&dirs.home).unwrap();
+    }
+
+    #[test]
+    fn allow_rules_are_written_with_a_backup_of_the_first_settings() {
+        let dirs = temp_dirs("allow");
+        let path = dirs.home.join("settings.json");
+        assert_eq!(claude_allow_in(&path, false).unwrap(), "");
+        assert!(!path.exists(), "removing from nothing writes nothing");
+
+        let original = r#"{"model": "x", "permissions": {"allow": ["Bash(ls:*)"]}}"#;
+        fs::write(&path, original).unwrap();
+        let out = claude_allow_in(&path, true).unwrap();
+        assert!(
+            out.starts_with("Pre-approved") && out.contains("claim_task"),
+            "{out}"
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            claude_allow_missing_in(&text, &claude_allow_rules()).unwrap(),
+            0
+        );
+        let out = claude_allow_in(&path, true).unwrap();
+        assert!(out.contains("already pre-approves"), "{out}");
+
+        let out = claude_allow_in(&path, false).unwrap();
+        assert!(out.starts_with("Removed"), "{out}");
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::from_str::<Value>(original).unwrap(),
+            "only the managed rules are gone"
+        );
+        // The backup keeps the text from before the first change.
+        assert_eq!(
+            fs::read_to_string(dirs.home.join("settings.json.sb-backup")).unwrap(),
+            original
+        );
+
+        // A file sb cannot edit safely stays as it is.
+        let commented = "{ // mine\n}";
+        fs::write(&path, commented).unwrap();
+        assert!(claude_allow_in(&path, true).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), commented);
+        fs::remove_dir_all(&dirs.home).unwrap();
+    }
+
+    #[test]
+    fn the_text_to_paste_is_what_install_would_write() {
+        let dirs = temp_dirs("paste");
+        let launch = launch(Some("D:/brain"));
+        let block = codex_block(&launch);
+        assert!(codex_edit(&block, Some(&launch)).unwrap().is_none());
+
+        for client in CLIENTS {
+            let text = config_text(client, &dirs, &launch);
+            let (intro, body) = text.split_once('\n').unwrap();
+            match client.format {
+                Format::ClaudeCli => {
+                    assert_eq!(intro, "Run:");
+                    assert!(
+                        body.starts_with("claude mcp add --scope user -e SB_HOME=\"D:/brain\" "),
+                        "{body}"
+                    );
+                    assert!(body.contains("mcp__secondbrain__get_context"), "{body}");
+                }
+                Format::CodexToml => assert_eq!(body, block),
+                Format::VsCodeJsonc => {
+                    assert!(
+                        vscode_edit(body, Some(&launch)).unwrap().is_none(),
+                        "{body}"
+                    )
+                }
+                Format::Json { key, typed } => assert!(
+                    json_install(body, key, client_entry(client, &launch, typed))
+                        .unwrap()
+                        .is_none(),
+                    "{body}"
+                ),
+            }
+        }
         fs::remove_dir_all(&dirs.home).unwrap();
     }
 
