@@ -504,3 +504,219 @@ status: done
             .contains("task_key: ")
     );
 }
+
+/// The dossier of `identity` in `home`, for changing what it records.
+fn dossier(home: &Path, identity: &str) -> secondbrain::store::Dossier {
+    let home = Home {
+        root: home.to_path_buf(),
+    };
+    home.find(identity).unwrap().unwrap()
+}
+
+fn has(findings: &[doctor::Finding], state: State, text: &str) -> bool {
+    findings
+        .iter()
+        .any(|f| f.state == state && f.text.contains(text))
+}
+
+#[test]
+fn sets_up_a_missing_home_and_restores_missing_rules() {
+    let home = temp("home").join("new");
+    let found = check(&home, &dirs(), false);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(has(&found, State::Fixable, "is not set up"), "{found:?}");
+    assert!(!home.exists(), "a check writes nothing");
+    let fixed = check(&home, &dirs(), true);
+    assert!(has(&fixed, State::Fixed, "is not set up"), "{fixed:?}");
+    assert!(check(&home, &dirs(), false).is_empty());
+
+    fs::remove_file(home.join("rules.md")).unwrap();
+    let found = check(&home, &dirs(), false);
+    assert!(
+        has(&found, State::Fixable, "rules.md is missing"),
+        "{found:?}"
+    );
+    check(&home, &dirs(), true);
+    assert!(home.join("rules.md").is_file());
+}
+
+#[test]
+fn reports_dossier_folders_it_cannot_use_and_leaves_them_alone() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/twin.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    let original = dossier(&home, "github.com/acme/twin").dir;
+    let repos = home.join("repos");
+    let (copy, empty, broken) = (
+        repos.join("zz-copy"),
+        repos.join("zz-empty"),
+        repos.join("zz-broken"),
+    );
+    for dir in [&copy, &empty, &broken] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::copy(original.join("repo.json"), copy.join("repo.json")).unwrap();
+    fs::write(broken.join("repo.json"), "{").unwrap();
+
+    let found = check(&home, &dirs(), true);
+    let of = |scope: &str| -> Vec<doctor::Finding> {
+        found.iter().filter(|f| f.scope == scope).cloned().collect()
+    };
+    assert!(found.iter().all(|f| f.state == State::Manual), "{found:?}");
+    assert!(
+        has(&of("zz-copy"), State::Manual, "rename it by hand"),
+        "{found:?}"
+    );
+    assert!(has(&found, State::Manual, "same identity as"), "{found:?}");
+    assert!(
+        has(&of("zz-empty"), State::Manual, "not a dossier"),
+        "{found:?}"
+    );
+    assert!(
+        has(&of("zz-broken"), State::Manual, "repo.json cannot be read"),
+        "{found:?}"
+    );
+    assert!(copy.is_dir() && empty.is_dir() && original.is_dir());
+    assert_eq!(fs::read_to_string(broken.join("repo.json")).unwrap(), "{");
+}
+
+/// A folder on a volume that is not there: an unused drive letter, or a mount folder.
+fn offline_folder() -> Option<String> {
+    if cfg!(windows) {
+        ('D'..='Z')
+            .rev()
+            .map(|letter| format!("{letter}:\\"))
+            .find(|root| {
+                fs::metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            })
+            .map(|root| format!("{root}work\\repo"))
+    } else {
+        Some("/mnt/sb-doctor-test-not-mounted/repo".into())
+    }
+}
+
+#[test]
+fn forgets_useless_checkout_records_but_keeps_an_offline_one() {
+    const ID: &str = "github.com/acme/records";
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/records.git");
+    let plain = git_repo("https://github.com/acme/records.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    sb(&home, &plain, &["add"]);
+    fs::rename(plain.join(".git"), plain.join("git-moved")).unwrap();
+    let mut d = dossier(&home, ID);
+    let twice = format!("{}/", d.meta.paths[0]);
+    d.meta.paths.push(twice);
+    let offline = offline_folder();
+    d.meta.paths.extend(offline.clone());
+    d.save_meta().unwrap();
+    let recorded = d.meta.paths.clone();
+
+    let found = check(&home, &dirs(), false);
+    assert!(
+        has(&found, State::Fixable, "is recorded twice"),
+        "{found:?}"
+    );
+    assert!(
+        has(&found, State::Fixable, "is not a Git repository any more"),
+        "{found:?}"
+    );
+    assert_eq!(dossier(&home, ID).meta.paths, recorded);
+
+    let fixed = check(&home, &dirs(), true);
+    assert_eq!(
+        fixed.iter().filter(|f| f.state == State::Fixed).count(),
+        2,
+        "{fixed:?}"
+    );
+    let mut kept = vec![recorded[0].clone()];
+    if let Some(offline) = offline {
+        assert!(
+            has(&fixed, State::Manual, "not available now, so it was kept"),
+            "{fixed:?}"
+        );
+        kept.push(offline);
+    }
+    assert_eq!(dossier(&home, ID).meta.paths, kept);
+    assert!(plain.join("AGENTS.md").is_file(), "the folder is untouched");
+}
+
+#[test]
+fn rebuilds_a_broken_index_but_never_a_broken_source_database() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/broken-db.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    let garbage = "not a database ".repeat(100);
+    let index = home.join("index.db");
+    let sources = dossier(&home, "github.com/acme/broken-db")
+        .dir
+        .join("kb.db");
+    fs::write(&index, &garbage).unwrap();
+    fs::write(&sources, &garbage).unwrap();
+
+    let fixed = check(&home, &dirs(), true);
+    assert_eq!(fixed.len(), 2, "{fixed:?}");
+    assert!(
+        has(&fixed, State::Fixed, "index.db does not answer"),
+        "{fixed:?}"
+    );
+    assert!(
+        has(&fixed, State::Manual, "kb.db does not answer"),
+        "{fixed:?}"
+    );
+    assert!(!index.exists());
+    assert_eq!(fs::read_to_string(&sources).unwrap(), garbage);
+}
+
+#[test]
+fn reports_a_client_that_reads_another_data_folder() {
+    let home = temp("home");
+    let other = temp("other-home");
+    let repo = git_repo("https://github.com/acme/two-homes.git");
+    sb(&home, &repo, &["init"]);
+    sb(&other, &repo, &["init"]);
+    let d = dirs();
+    let file = d.home.join(".cursor").join("mcp.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let config = serde_json::json!({"mcpServers": {"secondbrain": {
+        "command": "sb", "args": ["mcp"], "env": {"SB_HOME": other.display().to_string()}
+    }}})
+    .to_string();
+    fs::write(&file, &config).unwrap();
+
+    let found = check(&home, &d, true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].scope, "mcp cursor");
+    assert!(
+        has(&found, State::Manual, "the client reads other data"),
+        "{found:?}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), config);
+}
+
+#[test]
+fn reports_agent_files_it_cannot_read_or_that_lost_their_import() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/agent-files.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    fs::write(repo.join("CLAUDE.md"), "My notes.\n").unwrap();
+    let found = check(&home, &dirs(), true);
+    assert!(
+        has(&found, State::Manual, "does not import AGENTS.md"),
+        "{found:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("CLAUDE.md")).unwrap(),
+        "My notes.\n"
+    );
+
+    fs::remove_file(repo.join("AGENTS.md")).unwrap();
+    fs::create_dir(repo.join("AGENTS.md")).unwrap();
+    let found = check(&home, &dirs(), true);
+    assert!(has(&found, State::Manual, "cannot read"), "{found:?}");
+    assert!(repo.join("AGENTS.md").is_dir());
+}
