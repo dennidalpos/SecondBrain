@@ -28,6 +28,10 @@ A failing CI job is reproduced locally from `cli/` with the same cargo step; CI 
 
 The updater gives a staged build the permissions of the installed file, so on Unix a test that installs a build needs an executable fake installation; Windows does not show the mistake. A test that writes a program and runs it goes through `alone` in `cli/src/executable/update.rs`, which keeps other tests from forking meanwhile.
 
+Client path variables such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME` win over the temporary folders of a test and can point at a real profile. Test the helpers of `cli/src/mcp_install.rs` that take a path (`claude_allow_in`, `align_path`), or clients that no variable can move (`cursor`, `windsurf`, `vscode-local`).
+
+On a clean tree `sb start` installs the build of the current source, and a debug build when there is no release one. Run `cargo build --release --locked` before `sb start` once the changes are committed, so that a test build does not replace the installed release build.
+
 When reviewing a change here, also check: files are written with `store::write_atomic`; `VERSION`, `cli/Cargo.toml` and `CHANGELOG.md` change together; the two skill folders stay identical; `COMMANDS.md` and the READMEs match the commands.
 
 ## Agent workflow
