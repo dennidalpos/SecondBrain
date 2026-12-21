@@ -1046,6 +1046,8 @@ mod tests {
         }
         let (dir, installed, checkout) = installation_and_checkout();
         let exe = &installed.0;
+        // A staged build takes the permissions of the installation.
+        write_executable(exe, MARKER);
         let run = |requested: Option<&Path>| {
             start_installed(exe, exe, &dir, None, false, requested, false)
         };
@@ -1085,6 +1087,8 @@ mod tests {
         }
         let (dir, installed, checkout) = installation_and_checkout();
         let exe = &installed.0;
+        // A staged build takes the permissions of the installation.
+        write_executable(exe, MARKER);
         let id = commit_source(&checkout);
         let candidate = debug_build(&checkout);
         let code = r#"fn main() {
