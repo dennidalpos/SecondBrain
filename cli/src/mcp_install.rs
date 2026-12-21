@@ -569,11 +569,17 @@ fn vscode_edit(text: &str, launch: Option<&Launch>) -> Result<Option<String>> {
                 .object_value_or_create("env")
                 .context("'env' is not a JSON object")?;
             jsonc_set(&env, "SB_HOME", home.as_str().into(), json!(home));
-        } else if let Some(prop) = server
-            .object_value("env")
-            .and_then(|env| env.get("SB_HOME"))
+        } else if let Some(env) = server.object_value("env")
+            && let Some(prop) = env.get("SB_HOME")
         {
             prop.remove();
+            // Keep an object that still holds other keys or a comment of the user.
+            let empty = env.to_string();
+            if empty.trim_matches(['{', '}']).trim().is_empty()
+                && let Some(prop) = server.get("env")
+            {
+                prop.remove();
+            }
         }
     } else if let Some(prop) = document
         .object_value()
@@ -1493,6 +1499,34 @@ mod tests {
         assert!(removed.contains("// keep inputs") && removed.contains("echo // literal"));
         assert!(vscode_edit(&removed, None).unwrap().is_none());
         assert!(vscode_edit(r#"{"servers": {} "missingComma": 1}"#, Some(&launch)).is_err());
+    }
+
+    #[test]
+    fn vscode_drops_only_an_env_that_sb_emptied() {
+        let server = |env: &str| {
+            let text = format!(
+                "{{\n  \"servers\": {{\n    \"secondbrain\": {{ \"env\": {env}, \"command\": \"old\" }}\n  }}\n}}\n"
+            );
+            let edited = vscode_edit(&text, Some(&launch(None))).unwrap().unwrap();
+            let value: Value = jsonc_parser::parse_to_serde_value(&edited, &JSONC).unwrap();
+            (edited, value[VSCODE_SERVERS][SERVER].clone())
+        };
+        for emptied in [
+            r#"{ "SB_HOME": "D:/brain" }"#,
+            "{\n      \"SB_HOME\": \"D:/brain\",\n    }",
+        ] {
+            let (text, value) = server(emptied);
+            assert!(value.get("env").is_none(), "{text}");
+            assert!(vscode_edit(&text, Some(&launch(None))).unwrap().is_none());
+        }
+        let (text, value) = server(r#"{ "SB_HOME": "D:/brain", "OTHER": "keep" }"#);
+        assert_eq!(value["env"], json!({"OTHER": "keep"}), "{text}");
+        let (text, value) = server("{\n      // mine\n      \"SB_HOME\": \"D:/brain\"\n    }");
+        assert_eq!(value["env"], json!({}), "{text}");
+        assert!(text.contains("// mine"), "{text}");
+        // An object that was empty before is the user's.
+        let (text, value) = server("{}");
+        assert_eq!(value["env"], json!({}), "{text}");
     }
 
     #[test]

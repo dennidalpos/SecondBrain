@@ -576,7 +576,6 @@ fn volume_missing(path: &Path, exists: impl Fn(&Path) -> bool) -> bool {
     }
 }
 
-/// The block in AGENTS.md and the pointer file of a checkout that is linked.
 /// The pre-push hook that runs `sb check`: on by default in every recorded checkout.
 fn pre_push(identity: &str, root: &Path, cx: &mut Ctx) {
     use crate::check::HookState;
@@ -619,6 +618,7 @@ fn pre_push(identity: &str, root: &Path, cx: &mut Ctx) {
     }
 }
 
+/// The block in AGENTS.md and the pointer file of a checkout that is linked.
 fn linked_files(identity: &str, root: &Path, body: &str, cx: &mut Ctx) -> bool {
     pre_push(identity, root, cx);
     let agents = root.join("AGENTS.md");
