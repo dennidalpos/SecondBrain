@@ -1,13 +1,14 @@
 //! End-to-end flow on a temporary home and a temporary Git repository.
 
+mod profile;
 mod support;
 
 use clap::Parser;
+use profile::isolated;
 use secondbrain::cli::{Cli, run};
 use secondbrain::mcp;
 use secondbrain::store::Home;
 use serde_json::json;
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,29 +50,6 @@ fn git_repo(remote: &str) -> PathBuf {
     git(&["init", "-q"]);
     git(&["remote", "add", "origin", remote]);
     p
-}
-
-/// An `sb` program with the home and every client variable of `Dirs::from_env` in `profile`, so
-/// that it cannot read or repair a client registration of the person running the tests.
-fn isolated(program: impl AsRef<OsStr>, profile: &Path) -> Command {
-    let mut command = Command::new(program);
-    for name in [
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "XDG_CONFIG_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "CLAUDE_DESKTOP_CONFIG_DIR",
-        "CODEX_HOME",
-        "COPILOT_HOME",
-        "DEVIN_CONFIG_HOME",
-        "GEMINI_CLI_HOME",
-    ] {
-        command.env(name, profile);
-    }
-    command.env("SB_COLOR", "never");
-    command
 }
 
 /// Commands that read the client registrations: the dashboard (also without arguments), `doctor`

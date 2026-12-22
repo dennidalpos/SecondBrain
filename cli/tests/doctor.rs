@@ -1,6 +1,9 @@
 //! `sb doctor` on a temporary home, temporary repositories and temporary client folders.
 
+mod profile;
+
 use clap::Parser;
+use profile::isolated;
 use secondbrain::cli::{Cli, run};
 use secondbrain::doctor::{self, Options, State};
 use secondbrain::mcp_install::{Dirs, Launch, Overrides};
@@ -420,7 +423,19 @@ title: {title}
         fs::write(&path, &text).unwrap();
         files.push((path, text));
     }
-    assert!(sb(&home.root, &repo, &["start"]).contains("ambiguous blocker"));
+    let output = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
+        .current_dir(&repo)
+        .arg("--home")
+        .arg(&home.root)
+        .arg("start")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains("ambiguous blocker"),
+        "{out}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(d.ready_tasks().is_err());
     let fixed = check(&home.root, &dirs(), true);
     assert!(
