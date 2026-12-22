@@ -78,7 +78,7 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--budget <TOKENS>` | Keep the output within about this many tokens (a large state loses whole sections) | `sb context --budget 500` |
 | ↳ `--compact` | Shorthand for a small budget (1500 tokens unless --budget is given) | `sb context --compact` |
 | `sb decide` | Record a durable decision | `sb decide "Use SQLite for search because it works offline"` |
-| ↳ `<TEXT>` | Decision and its reason, on one line (required) | `sb decide "Use SQLite for search because it works offline"` |
+| ↳ `<TEXT>` | Decision and its reason, on one line and without a date: sb adds the current UTC date (required) | `sb decide "Use SQLite for search because it works offline"` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb decide "Use SQLite for search because it works offline" --repo sample-project` |
 | `sb search` | Search context, decisions, tasks and sources | `sb search "login redirect"` |
 | ↳ `<QUERY>` | Words to search for in the dossiers (required) | `sb search "login redirect"` |
@@ -355,7 +355,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `allow_commit` | Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}` |
 | ↳ `revision` | Interview revision from get_task before asking the owner. Required for ready | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
 | ↳ `decision` | ready if the agent has everything, hold if a person must still act (ready, hold) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| `add_decision` | Record a durable decision as one dated line | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
+| `add_decision` | Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | ↳ `text` | The decision and its reason on one line (required) | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | `set_context` | Replace the repository's current-state notes (keep them short) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |

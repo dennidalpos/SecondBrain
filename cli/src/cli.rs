@@ -118,7 +118,7 @@ pub enum Cmd {
     },
     /// Record a durable decision
     Decide {
-        /// Decision and its reason, on one line
+        /// Decision and its reason, on one line and without a date: sb adds the current UTC date
         text: String,
         /// Repository identity, name or folder (default: current checkout)
         #[arg(long)]

@@ -1030,6 +1030,19 @@ fn mcp_round_trip() {
     assert!(!err);
     let (_, text) = tool(14, "ready_tasks", json!({"repo":"mcp"}));
     assert!(text.contains("#3  todo") && !text.contains("#2"), "{text}");
+
+    // The caller's own date, as agents often write it, is not repeated by either interface.
+    let dated = |text: &str| format!("{}: {text}", secondbrain::date::today());
+    let (err, text) = tool(
+        15,
+        "add_decision",
+        json!({"repo":"mcp","text":dated("Keep one date")}),
+    );
+    assert!(!err && text.ends_with(": Keep one date\n"), "{text}");
+    assert_eq!(text.matches(": ").count(), 1, "{text}");
+    let text = sb(&home_dir, &repo, &["decide", &dated("Keep it here too")]);
+    assert!(text.ends_with(": Keep it here too\n"), "{text}");
+    assert_eq!(text.matches(": ").count(), 1, "{text}");
 }
 
 #[test]

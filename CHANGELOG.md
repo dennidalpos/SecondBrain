@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Changed
+- `sb decide` and MCP `add_decision` drop a date written at the start of the text (`YYYY-MM-DD:`) when it is the UTC date `sb` adds or one day before or after it, so an entry no longer starts with two dates. Any other date stays, a text with nothing after such a date is refused as empty, and existing entries do not change. The command help and the tool description say that `sb` adds the date.
+
 ## [2.0.11] - 2026-12-22
 
 ### Fixed

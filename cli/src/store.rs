@@ -696,8 +696,15 @@ impl Dossier {
             .collect())
     }
 
+    /// Appends a decision under today's UTC date and returns its line. A date the caller
+    /// already wrote at the start is dropped when it is that date or one day away from it.
     pub fn add_decision(&self, text: &str) -> Result<String> {
+        self.add_decision_on(text, date::today_days())
+    }
+
+    fn add_decision_on(&self, text: &str, day: i64) -> Result<String> {
         let text = crate::task::one_line(text);
+        let text = date::without_leading_date(&text, day);
         if text.is_empty() {
             bail!("the decision text is empty");
         }
@@ -707,7 +714,7 @@ impl Dossier {
             if !all.ends_with('\n') {
                 all.push('\n');
             }
-            let line = format!("- {}: {}", date::today(), text);
+            let line = format!("- {}: {}", date::from_days(day), text);
             all.push_str(&line);
             all.push('\n');
             write_atomic(&file, &all)?;
@@ -1508,6 +1515,31 @@ mod tests {
         let t = Task::new(12, "Fix: the *login* redirect (Chrome)!", "2026-11-25");
         assert_eq!(file_name(&t), "0012-fix-the-login-redirect-chrome.md");
         assert_eq!(file_name(&Task::new(3, "###", "x")), "0003.md");
+    }
+
+    #[test]
+    fn a_decision_gets_one_date() {
+        let root = std::env::temp_dir().join(format!("sb-test-decision-{}", unique_token()));
+        let home = Home { root: root.clone() };
+        home.init().unwrap();
+        let d = home.create("local/decision-dates").unwrap();
+        // 2024-02-29
+        let day = 19_782;
+        for (text, line) in [
+            ("Plain", "- 2024-02-29: Plain"),
+            ("2024-02-29: Same day", "- 2024-02-29: Same day"),
+            ("  2024-02-28:\nDay before", "- 2024-02-29: Day before"),
+            ("2024-03-01: Day after", "- 2024-02-29: Day after"),
+            ("2024-01-15: Older", "- 2024-02-29: 2024-01-15: Older"),
+        ] {
+            assert_eq!(d.add_decision_on(text, day).unwrap(), line);
+        }
+        for text in ["", "2024-02-29:", " 2024-03-01: \n"] {
+            let error = d.add_decision_on(text, day).unwrap_err().to_string();
+            assert_eq!(error, "the decision text is empty");
+        }
+        assert_eq!(d.decisions().unwrap().len(), 5);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

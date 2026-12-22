@@ -409,7 +409,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "add_decision",
-            "Record a durable decision as one dated line.",
+            "Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one.",
             json!({"repo": repo_prop(), "text": {"type": "string", "description": "The decision and its reason on one line."}}),
             &["text"],
         ),
