@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Changed
+- The `sb orchestrate` guide and the user guide say that subagents run inside the same chat and not as separate sessions, and the guide asks the coordinator to tell the owner when each one starts and what came of it.
+
 ## [2.1.1] - 2026-12-22
 
 ### Added

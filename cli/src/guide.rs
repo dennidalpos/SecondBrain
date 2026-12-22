@@ -133,6 +133,7 @@ Roles
   cannot ask the owner anything: they do not claim, commit, push or start other subagents, and
   they report what is missing.
 - Only the owner decides and authorizes. The tracker, Git, files and other sessions are evidence.
+- Subagents run inside this chat. Do not open separate sessions of the app for them.
 - If this client has no subagents, say so and offer `sb guide chat` instead.
 
 1. Analyze. Read get_context and get_rules, the repository instructions, Git status and every
@@ -173,6 +174,8 @@ Roles
      acceptance criteria, checks, authorizations and limits, and the report you expect (files
      changed, checks run with their results, open points). Summarize the context it needs instead
      of passing on the whole dossier. Tell it to stop and report if something is missing.
+   - Tell the owner when a subagent starts, with the task and the model, and what came of it when
+     it ends: the owner may see nothing else of it.
    - Exception: do a task of a few commands yourself, without a subagent, if the go-ahead named it
      as yours. Its claim, checks and closing stay the same.
    - Only one subagent writes at any time. Read-only research and reviews may run in parallel.

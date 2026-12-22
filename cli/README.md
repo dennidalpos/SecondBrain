@@ -143,6 +143,8 @@ Ask the agent in the chat to run `sb orchestrate`. It prints the open tasks in f
 3. It delegates one writing task at a time to a new subagent, checks the diff and runs the checks again. A task of a few commands it may do itself, if the go-ahead named it, with the same claim, checks and closing. Read-only research and reviews may run in parallel.
 4. With your authorization it makes one local commit per verified task on the current branch. Tasks that turn out to need you are put on hold.
 
+The subagents run inside the same chat. They are not separate sessions, so the client's session list does not show them; the agent tells you when each one starts and what came of it.
+
 Subagents use lighter models where the work allows it and never one above the coordinator's. This is an instruction to the agent: `sb` does not see which model a chat or its subagents use, so it cannot enforce it. The command only reads and starts no process. For fresh agent processes on a branch of their own, with the model fixed on the command line, use [`sb run`](../COMMANDS.md). The same instructions are in `sb guide orchestrate` and MCP `get_guide` with `topic: "orchestrate"`.
 
 ### Prepare a task for unattended work
