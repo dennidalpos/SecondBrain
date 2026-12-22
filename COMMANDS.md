@@ -153,7 +153,7 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 
 <!-- sb:end -->
 
-The caller extracts the text (an agent in a desktop app, a plugin or connector, or a person); sb stores it as chunks in `kb.db` inside the repository's dossier, searchable with SQLite FTS5. `--original` copies the file once into `originals/<dossier>/` in the data folder (or `SB_ORIGINALS`, which must be outside any Git repository); it is stored as `<id>-<name>` (or `<id>-<n>-<name>` when that name is taken), an existing original is never overwritten, source numbers are never reused, sb never opens it again, and neither `kb.db` nor `originals/` is synchronized by `sb sync`. A text that looks like a secret or personal data is refused unless `--allow-sensitive` is given. Read `sb guide sources` for the workflow.
+The caller extracts the text (an agent in a desktop app, a plugin or connector, or a person); sb stores it as chunks in `kb.db` inside the repository's dossier, searchable with SQLite FTS5. `--original` copies the file once into `originals/<dossier>/` in the data folder (or `SB_ORIGINALS`, which must be outside any Git repository); it is stored as `<id>-<name>` (or `<id>-<n>-<name>` when that name is taken), an existing original is never overwritten, source numbers are never reused, sb never opens it again, and neither `kb.db` nor `originals/` is synchronized by `sb sync`. A text, title, summary or origin that looks like a secret or personal data is refused unless `--allow-sensitive` is given; a path in the home folder is accepted as an origin. Read `sb guide sources` for the workflow.
 
 ### Tasks
 

@@ -42,6 +42,8 @@ Client path variables such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME` can point at 
 
 On a clean tree `sb start` installs the build of the current source, and a debug build when there is no release one. Run `cargo build --release --locked` before `sb start` once the changes are committed, so that a test build does not replace the installed release build.
 
+In `cli/src/kb.rs` a change to the sources starts its transaction with `TransactionBehavior::Immediate` and reads through that transaction. `get` and the other functions that call `connect` open a second connection, and `connect` always writes: called inside the transaction they wait for its lock and fail with "database is locked". Every new free-text field of a source goes through `refuse_sensitive`, on add and on update.
+
 When reviewing a change here, also check: files are written with `store::write_atomic`; `VERSION`, `cli/Cargo.toml` and `CHANGELOG.md` change together; the two skill folders stay identical; `COMMANDS.md` and the READMEs match the commands.
 
 ## Agent workflow
