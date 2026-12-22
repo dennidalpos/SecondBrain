@@ -7,6 +7,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ### Added
 - `sb run --agent claude` accepts the models `claude-opus-5-6` and `claude-sonnet-5-6` and the alias `fable`, also offered in the terminal question. The names accepted before still work.
 
+### Changed
+- The `sb orchestrate` guide lets the coordinator do a task of a few commands itself, without starting a subagent, if the go-ahead named it. The claim, checks and closing are the same as for any other task.
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

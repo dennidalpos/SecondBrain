@@ -151,9 +151,9 @@ Roles
    ready or hold. Split a task that is too large for one assignment and link the parts with
    blocked_by.
 
-3. Ask for the go-ahead. Show the order, the model for each task, the authorizations and the tasks
-   left out with the reason. Start only after the owner agrees. From here on, do not ask again
-   for what is already settled.
+3. Ask for the go-ahead. Show the order, the model for each task, the tasks you will do yourself,
+   the authorizations and the tasks left out with the reason. Start only after the owner agrees.
+   From here on, do not ask again for what is already settled.
 
 4. Choose models. Your own model is the ceiling: never give a subagent a more capable one.
    - Claude, from light to capable: haiku, sonnet, opus, fable. Use a light one for searches and
@@ -173,6 +173,8 @@ Roles
      acceptance criteria, checks, authorizations and limits, and the report you expect (files
      changed, checks run with their results, open points). Summarize the context it needs instead
      of passing on the whole dossier. Tell it to stop and report if something is missing.
+   - Exception: do a task of a few commands yourself, without a subagent, if the go-ahead named it
+     as yours. Its claim, checks and closing stay the same.
    - Only one subagent writes at any time. Read-only research and reviews may run in parallel.
 
 6. Verify it yourself. Read the diff, compare it with the scope and the acceptance criteria, and

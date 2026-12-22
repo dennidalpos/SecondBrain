@@ -139,8 +139,8 @@ In a connected chat, ask the agent to run task 7 or work through the next 3 elig
 Ask the agent in the chat to run `sb orchestrate`. It prints the open tasks in four groups (ready, to prepare, claimed, waiting) and the instructions that make that agent the coordinator:
 
 1. It analyzes every open task and asks you all outstanding questions and authorizations together, then saves the handoffs.
-2. It shows the order, the model for each task and what is left out, and waits for your go-ahead.
-3. It delegates one writing task at a time to a new subagent, checks the diff and runs the checks again. Read-only research and reviews may run in parallel.
+2. It shows the order, the model for each task, the tasks it will do itself and what is left out, and waits for your go-ahead.
+3. It delegates one writing task at a time to a new subagent, checks the diff and runs the checks again. A task of a few commands it may do itself, if the go-ahead named it, with the same claim, checks and closing. Read-only research and reviews may run in parallel.
 4. With your authorization it makes one local commit per verified task on the current branch. Tasks that turn out to need you are put on hold.
 
 Subagents use lighter models where the work allows it and never one above the coordinator's. This is an instruction to the agent: `sb` does not see which model a chat or its subagents use, so it cannot enforce it. The command only reads and starts no process. For fresh agent processes on a branch of their own, with the model fixed on the command line, use [`sb run`](../COMMANDS.md). The same instructions are in `sb guide orchestrate` and MCP `get_guide` with `topic: "orchestrate"`.

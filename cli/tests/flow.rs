@@ -4472,6 +4472,7 @@ fn orchestrate_lists_every_open_task_once_and_prints_the_guide() {
     };
     assert!(step("Prepare every task before delegating any") < step("Ask for the go-ahead"));
     assert!(step("Ask for the go-ahead") < step("Start a new subagent"));
+    step("do a task of a few commands yourself");
     step("never give a subagent a more capable one");
     step("Only one subagent writes at any time");
     let reply = mcp::handle(
