@@ -715,6 +715,67 @@ fn sources_added_at_the_same_time_are_all_stored() {
 }
 
 #[test]
+fn a_pack_leaves_out_home_folder_origins_so_that_it_can_be_imported() {
+    let (home, repo) = setup("homeorigin");
+    let path = j(&["C:\\Us", "ers\\janeroe\\quarterly-notes.md"]);
+    let unix = j(&["/ho", "me/janeroe/minutes.md"]);
+    let url = "https://example.invalid/prices";
+    // Two revisions of one file: the superseded one loses its origin too.
+    add_text(&home, &repo, "Notes", "Text one.", &["--origin", &path]);
+    add_text(&home, &repo, "Notes", "Text two.", &["--origin", &path]);
+    add_text(&home, &repo, "Minutes", "Text three.", &["--origin", &unix]);
+    add_text(&home, &repo, "Prices", "Text four.", &["--origin", url]);
+    let origins = |db: PathBuf| -> Vec<Option<String>> {
+        let conn = Connection::open(db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT origin FROM sources ORDER BY id")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let local = origins(dossier(&home).join("kb.db"));
+
+    let pack = temp("homeorigin-files").join("out.sbkb");
+    let file = pack.to_str().unwrap();
+    let out = sb(
+        &home,
+        &repo,
+        &["export", "--format", "sqlite", "--out", file],
+    );
+    assert!(
+        out.contains("Left out 2 origin(s) that are paths in a home folder."),
+        "{out}"
+    );
+    let bytes = fs::read(&pack).unwrap();
+    for needle in ["janeroe", "quarterly-notes", "minutes.md"] {
+        assert!(
+            !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+            "{needle} is still in the pack file"
+        );
+    }
+    assert_eq!(origins(dossier(&home).join("kb.db")), local);
+    assert_eq!(local[0].as_deref(), Some(path.as_str()));
+
+    let other = temp("homeorigin-other");
+    sb(&other, &repo, &["init"]);
+    sb(&other, &repo, &["add", "--no-files"]);
+    sb(&other, &repo, &["import", "--pack", file]);
+    // The superseded revision is not merged.
+    assert_eq!(
+        origins(dossier(&other).join("kb.db")),
+        [None, None, Some(url.to_string())]
+    );
+
+    // A pack written by an earlier version still holds the path and is still refused.
+    Connection::open(&pack)
+        .unwrap()
+        .execute("UPDATE sources SET origin = ?1 WHERE id = 1", params![path])
+        .unwrap();
+    let e = sb_err(&other, &repo, &["import", "--pack", file]);
+    assert!(e.contains("source #1 details: home-path"), "{e}");
+}
+
+#[test]
 fn title_summary_and_origin_are_checked_like_the_text() {
     let (home, repo) = setup("details");
     let file = temp("details-text").join("plain.md");

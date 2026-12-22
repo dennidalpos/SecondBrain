@@ -1665,7 +1665,8 @@ fn dossier_files(d: &Dossier) -> Result<Vec<(String, String)>> {
 }
 
 /// Writes the sources of `d` and its context, decisions, rules and tasks to a new SQLite file.
-/// No original files and no checkout paths are included.
+/// No original files and no checkout paths are included, and an origin that is a path in a home
+/// folder is left out, as `import_pack_into` would refuse the pack for it.
 pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
     // Reserve the name with an empty file (VACUUM INTO accepts one), so the cleanup below can
     // only ever remove a file this export created, never one that appeared after a check.
@@ -1681,7 +1682,7 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
         ),
         Err(e) => return Err(e).with_context(|| format!("creating {}", out.display())),
     }
-    let build = || -> Result<(i64, usize)> {
+    let build = || -> Result<(i64, usize, usize)> {
         let conn = connect(d, true)?.expect("created");
         conn.execute("VACUUM INTO ?1", params![out.to_string_lossy()])?;
         drop(conn);
@@ -1694,6 +1695,7 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
              UPDATE sources SET original_name = NULL, original_rel = NULL;
              CREATE TABLE dossier_files (path TEXT PRIMARY KEY, content TEXT NOT NULL);",
         )?;
+        let origins = drop_home_origins(&pack)?;
         let files = dossier_files(d)?;
         let tx = pack.transaction()?;
         for (key, value) in [
@@ -1718,18 +1720,49 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
             [],
             |r| r.get(0),
         )?;
-        Ok((sources, files.len()))
+        Ok((sources, files.len(), origins))
     };
     match build() {
-        Ok((sources, files)) => Ok(format!(
-            "Wrote {} ({sources} source(s), {files} dossier file(s); no originals, no paths)\n",
-            out.display()
-        )),
+        Ok((sources, files, origins)) => {
+            let mut message = format!(
+                "Wrote {} ({sources} source(s), {files} dossier file(s); no originals, no paths)\n",
+                out.display()
+            );
+            if origins > 0 {
+                message.push_str(&format!(
+                    "Left out {origins} origin(s) that are paths in a home folder.\n"
+                ));
+            }
+            Ok(message)
+        }
         Err(e) => {
             let _ = fs::remove_file(out);
             Err(e)
         }
     }
+}
+
+/// Clears, in every revision, the origins that `pack_findings` would report as a home folder
+/// path. Returns how many different origins that was.
+fn drop_home_origins(pack: &Connection) -> Result<usize> {
+    let mut stmt = pack.prepare("SELECT id, origin FROM sources WHERE origin IS NOT NULL")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut dropped = BTreeSet::new();
+    for (id, origin) in rows {
+        if sensitive(&origin)
+            .iter()
+            .any(|hit| hit.starts_with("home-path "))
+        {
+            pack.execute(
+                "UPDATE sources SET origin = NULL WHERE id = ?1",
+                params![id],
+            )?;
+            dropped.insert(origin);
+        }
+    }
+    Ok(dropped.len())
 }
 
 /// Opens a pack read-only and checks its format and schema; returns it with its identity.
