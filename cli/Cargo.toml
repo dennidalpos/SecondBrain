@@ -1,6 +1,6 @@
 [package]
 name = "secondbrain"
-version = "2.0.11"
+version = "2.0.12"
 edition = "2024"
 rust-version = "1.89"
 description = "Private project context, decisions and tasks for coding agents"
