@@ -20,11 +20,15 @@ Run from `cli/` before every commit:
 
 Run `typos` from the repository root (settings in [_typos.toml](_typos.toml)). CI runs both and fails on their findings; the versions it installs are pinned in `.github/workflows/cli.yml`. To install them: `cargo install --locked cargo-deny typos-cli`.
 
+To save time the test suites can run side by side: build once with `cargo test --locked --no-run`, then start `cargo test --locked --test <suite>` for each file of `cli/tests/`, plus `--lib`, `--bins` and `--doc`, at most three at a time. `flow` and `run` take the longest, so start them first.
+
 After changing command or parameter help in `cli/src/cli.rs`, or an MCP tool, its parameters or the `EXAMPLES` map in `cli/src/mcp.rs`, refresh the generated tables of COMMANDS.md with `SB_BLESS=1 cargo test --locked --test flow commands_md` (the test fails while they differ).
 
 Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security. The last line must not say `dossier text not checked`: a build outside the checkout, for example with `CARGO_TARGET_DIR` elsewhere, does not find the dossiers and skips that part.
 
 A failing CI job is reproduced locally from `cli/` with the same cargo step; CI runs on Ubuntu, macOS and Windows, so note which platforms fail. A macOS job cancelled after about 15 minutes with no steps never got a runner: rerun it with `gh run rerun <id> --failed` instead of looking for a cause in the change. Every push to a branch gets a run of its own, so check the run of each commit you pushed.
+
+A green CodeQL run can still leave alerts open. After a push, once its CodeQL run has finished, check that `gh api "repos/{owner}/{repo}/code-scanning/alerts?state=open" --jq length` prints 0, also when only tests changed. Handle an open alert as described under Security; dismissing one needs the owner's decision.
 
 The updater gives a staged build the permissions of the installed file, so on Unix a test that installs a build needs an executable fake installation; Windows does not show the mistake. A test that writes a program and runs it goes through `alone` in `cli/src/executable/update.rs`, or `executable::in_own_home` in another module (Unix only), which keeps other tests from forking meanwhile.
 
