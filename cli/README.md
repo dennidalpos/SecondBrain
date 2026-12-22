@@ -1,6 +1,6 @@
 # SecondBrain user guide
 
-Start with the [quick setup](../README.md#quick-setup) in the main README. Use `sb commands` or the [command reference](../COMMANDS.md) to see a description and example next to each command and parameter.
+Start with the [first setup](../README.md#first-setup) in the main README. Use `sb commands` or the [command reference](../COMMANDS.md) to see a description and example next to each command and parameter.
 
 The start screen visits all locally recorded checkouts, including when started outside Git. For each checkout whose Git identity still matches its dossier, it refreshes the existing SecondBrain block in `AGENTS.md` and recreates a missing `CLAUDE.md` pointer. It reports each repair and shows how to address remaining findings, such as linking a checkout with `sb add` or refreshing a stale MCP registration. A checkout linked with `sb add --no-files` can keep that setup. Command menus such as `sb start work task` are read-only.
 
@@ -254,7 +254,7 @@ A checkout normally resolves to its dossier through its `origin` remote. Local r
 
 `sb import` copies supported agent instructions into the linked repository's private rules. Use `--dry-run` to preview it. `sb export` produces Markdown or JSON for backup and sharing. `sb export --format sqlite --out team.sbkb` packs one repository (sources, context, decisions, rules, tasks; no originals or paths) and `sb import --pack team.sbkb [--merge|--replace] [--dry-run]` brings it into another home after checking the schema, the identity and secrets; `--replace` backs up first. With `--merge`, a pack source whose origin is already in the dossier becomes the newest revision of the local one, which then drops out of lists and searches; the report (and `--dry-run`) names each local source replaced this way so a pack cannot hide one unnoticed. A pack import keeps an `import-journal.json` in the dossier while it writes; if the process ends before the import commits, the next sb command restores the previous dossier files, and if it ended after the commit, the import is kept. `sb kb export --out DIR` writes the sources as Markdown files. Exports refuse an existing `--out` file and any target inside a Git repository, including one reached through `..`.
 
-`sb sync` uses Git and scans local files and outgoing history for secrets and personal data. The data is unencrypted. Use a private remote. Git ignores the search index, the source databases, the originals folder, local checkout paths, run logs, Gemini policy files and the task lock by default. Move sources between machines by copying `kb.db` and `originals/` yourself until an export pack exists. Review the local changes before adopting a remote in a data folder containing customized files.
+`sb sync` uses Git and scans local files and outgoing history for secrets and personal data. The data is unencrypted. Use a private remote. Git ignores the search index, the source databases, the originals folder, local checkout paths, run logs, Gemini policy files and the task lock by default. To move sources between machines, use the repository pack described above. It leaves out the original files and the record of which source each one belongs to, so copy the `originals/` folder yourself if you need them. Review the local changes before adopting a remote in a data folder containing customized files.
 
 ## MCP
 
