@@ -511,8 +511,15 @@ fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::Pa
         cx.manual(&identity, text);
     }
     if changed && cx.fix {
-        d.meta.paths = keep;
-        d.save_meta()?;
+        let checked = std::mem::replace(&mut d.meta.paths, keep);
+        d.with_lock(|| {
+            // Keep a checkout that another command recorded while this one was looking.
+            let mut stored = Dossier::load(&d.dir)?;
+            let added = stored.meta.paths.iter().filter(|p| !checked.contains(p));
+            let paths = d.meta.paths.iter().chain(added).cloned().collect();
+            stored.meta.paths = paths;
+            stored.save_meta()
+        })?;
     }
     Ok(verified)
 }

@@ -1126,10 +1126,6 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             let mut changed = false;
             if let Some(s) = text_arg("status")? {
                 t.status = Status::parse(s)?;
-                    if holder.is_some() && t.status != Status::Doing {
-                        t.claimed_by = None;
-                        t.claimed_until = None;
-                    }
                 changed = true;
             }
             if let Some(s) = text_arg("title")? {

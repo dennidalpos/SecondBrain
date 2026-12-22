@@ -535,7 +535,9 @@ fn which_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     } else {
         &[""]
     };
-    for dir in std::env::split_paths(path) {
+    // An empty or relative entry would mean the current folder, usually a checkout: a program
+    // that a repository brings along must not pass for an installed one.
+    for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
         for ext in exts {
             let candidate = dir.join(format!("{name}{ext}"));
             if candidate.is_file() {
@@ -2634,6 +2636,16 @@ python
             assert_eq!(find("notes.txt"), None, "not a program");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// On Windows only names with a program extension are found, and the package folder, where
+    /// `cargo test` runs, has none to look for.
+    #[cfg(unix)]
+    #[test]
+    fn which_never_looks_in_the_current_folder() {
+        let dirs = std::env::join_paths(["", "."]).unwrap();
+        assert!(Path::new("Cargo.toml").is_file());
+        assert_eq!(which_in(&dirs, "Cargo.toml"), None);
     }
 
     #[test]

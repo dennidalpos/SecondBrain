@@ -270,7 +270,7 @@ Use `sb orchestrate` in a chat to let its agent coordinate all open tasks: it pr
 
 <!-- sb:end -->
 
-The publication scan includes unpublished commit messages and changed Git blobs. A finding yields exit code 2. `sb import` requires a linked repository. `sb sync --no-push` can still fetch, commit and update the local data folder. [Publication check](cli/README.md#publication-check)
+The publication scan includes unpublished commit messages, changed Git blobs and the messages of pushed annotated tags. A finding yields exit code 2. `sb import` requires a linked repository. `sb sync --no-push` can still fetch, commit and update the local data folder. [Publication check](cli/README.md#publication-check)
 
 ## MCP
 

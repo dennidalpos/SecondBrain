@@ -680,3 +680,36 @@ fn an_import_interrupted_after_its_commit_is_kept_on_the_next_start() {
         .unwrap();
     assert_eq!(markers, 0);
 }
+
+/// Each add reads before it writes: without the write lock from the start, two of them can
+/// block each other and SQLite refuses one at once, whatever the busy timeout.
+#[test]
+fn sources_added_at_the_same_time_are_all_stored() {
+    let (home, repo) = setup("parallel");
+    add_text(&home, &repo, "First", "the first text", &[]);
+    let (writers, each) = (4, 4);
+    std::thread::scope(|scope| {
+        for writer in 0..writers {
+            let (home, repo) = (&home, &repo);
+            scope.spawn(move || {
+                for n in 0..each {
+                    let text = format!("text {n} of writer {writer}");
+                    add_text(home, repo, &format!("w{writer}-{n}"), &text, &[]);
+                    sb(
+                        home,
+                        repo,
+                        &["kb", "tag", "1", "--add", &format!("t{writer}-{n}")],
+                    );
+                }
+            });
+        }
+    });
+    let list = sb(&home, &repo, &["kb", "list"]);
+    assert!(list.matches("w").count() >= writers * each, "{list}");
+    let first = sb(&home, &repo, &["kb", "show", "1"]);
+    for writer in 0..writers {
+        for n in 0..each {
+            assert!(first.contains(&format!("t{writer}-{n}")), "{first}");
+        }
+    }
+}

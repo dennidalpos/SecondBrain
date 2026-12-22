@@ -1,7 +1,8 @@
 //! `sb check`: scans what a push would publish for secrets, personal data and dossier text.
 //!
 //! Surfaces: the working tree (tracked and untracked, not ignored files) and the lines added
-//! by the commits that are not on any remote yet (`--history`: every commit).
+//! by the commits that are not on any remote yet (`--history`: every commit), with the messages
+//! of those commits and of the annotated tags that are pushed (`--history`: every tag).
 //! Silence a reviewed false positive with `sb-check: ignore` on the line, or with its
 //! fingerprint and a reason in a tracked `.sbcheck-ignore` file at the repository root (its
 //! staged copy is read; an untracked one is not applied).
@@ -18,6 +19,7 @@ use std::sync::OnceLock;
 
 pub const IGNORE_FILE: &str = ".sbcheck-ignore";
 pub const INLINE_IGNORE: &str = "sb-check: ignore";
+const TAG_MESSAGE: &str = "<tag message>";
 const HOOK_MARKER: &str = "# Installed by `sb check --install-hook`.";
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const ZERO_SHA: &str = "0000000000000000000000000000000000000000";
@@ -820,6 +822,34 @@ impl Drop for BlobReader {
     }
 }
 
+/// Scans the messages of the annotated tag `object` and of the tags it points to; anything that
+/// is not a tag object has none. They are published with the tag, outside every commit.
+fn scan_tag_messages(
+    root: &Path,
+    object: &str,
+    scope: &Scope,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<Finding>,
+) -> Result<()> {
+    let mut next = Some(object.to_string());
+    while let Some(object) = next.take() {
+        if git(root, &["cat-file", "-t", &object])?.trim() != "tag" || !seen.insert(object.clone())
+        {
+            break;
+        }
+        let text = git(root, &["cat-file", "tag", &object])?;
+        let (header, message) = text.split_once("\n\n").unwrap_or((&text, ""));
+        for (line, content) in message.lines().enumerate() {
+            out.extend(scan_line(TAG_MESSAGE, line + 1, content, &object, scope));
+        }
+        next = header
+            .lines()
+            .find_map(|line| line.strip_prefix("object "))
+            .map(str::to_string);
+    }
+    Ok(())
+}
+
 /// Scan commit messages and Git blobs, including changes introduced by merges. One `git log`
 /// lists the commits with their messages and one `git cat-file --batch` reads the blobs; only
 /// the list of changed files is asked per commit.
@@ -989,6 +1019,7 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
             .as_deref()
             .and_then(|remote| destination_refs(root, remote));
         let mut count = 0;
+        let mut tags = HashSet::new();
         for rev in &revs {
             // A new branch, or a remote tip that does not exist locally: scan the local side
             // back to what the destination already holds, or all of it when that is unknown.
@@ -1003,6 +1034,8 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
                 (None, _) => vec![rev.as_str()],
             };
             count += scan_git_commits(root, &args, &scope, &mut raw)?;
+            let tip = rev.split_once("..").map_or(rev.as_str(), |(_, tip)| tip);
+            scan_tag_messages(root, tip, &scope, &mut tags, &mut raw)?;
         }
         count
     } else {
@@ -1013,6 +1046,16 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
             &mut raw,
         )?
     };
+
+    if matches!(range, Range::History) {
+        let mut tags = HashSet::new();
+        let format = "--format=%(objecttype) %(objectname)";
+        for line in git(root, &["for-each-ref", format, "refs/tags"])?.lines() {
+            if let Some(tag) = line.strip_prefix("tag ") {
+                scan_tag_messages(root, tag, &scope, &mut tags, &mut raw)?;
+            }
+        }
+    }
 
     let skip = ignored(root);
     let mut seen = HashSet::new();
@@ -1036,7 +1079,12 @@ pub fn report_text(r: &Report) -> String {
         let place = if f.surface == "working" {
             String::new()
         } else {
-            format!(" (commit {})", f.surface)
+            let object = if f.path == TAG_MESSAGE {
+                "tag"
+            } else {
+                "commit"
+            };
+            format!(" ({object} {})", f.surface)
         };
         s.push_str(&format!(
             "{}:{}  {}{}  {}  [{}]\n",

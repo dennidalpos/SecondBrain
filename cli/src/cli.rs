@@ -853,9 +853,12 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             for m in ops::unlink_files(Path::new(&root))? {
                 s.push_str(&format!("- {m}\n"));
             }
-            if let Some(mut d) = home.find_checkout(&identity, Path::new(&root))? {
-                d.remove_path(&root);
-                d.save_meta()?;
+            if let Some(d) = home.find_checkout(&identity, Path::new(&root))? {
+                d.with_lock(|| {
+                    let mut d = crate::store::Dossier::load(&d.dir)?;
+                    d.remove_path(&root);
+                    d.save_meta()
+                })?;
             }
             s.push_str(&format!(
                 "Unlinked {identity}; its dossier stays in SecondBrain.\n"

@@ -734,7 +734,7 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
     let imported_hash = chunks_hash(&chunks);
 
     let mut conn = connect(d, true)?.expect("created");
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(existing) = tx
         .query_row(
             "SELECT id FROM sources WHERE text_hash IN (?1, ?2) ORDER BY id LIMIT 1",
@@ -843,6 +843,11 @@ pub fn list(d: &Dossier, filter: &Filter) -> Result<Vec<Source>> {
 
 pub fn get(d: &Dossier, id: i64) -> Result<Source> {
     let conn = connect(d, false)?.ok_or_else(|| anyhow!("no source #{id}: none stored yet"))?;
+    source_in(&conn, id)
+}
+
+/// [`get`] on an open connection or inside its transaction.
+fn source_in(conn: &Connection, id: i64) -> Result<Source> {
     conn.query_row(
         &format!("{SELECT} WHERE s.id = ?1"),
         params![id],
@@ -1077,8 +1082,10 @@ pub struct Update {
 
 /// Changes the organization of a source; the text and the original stay as they are.
 pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
-    let current = get(d, id)?;
-    let mut conn = connect(d, false)?.expect("source exists");
+    let mut conn = connect(d, false)?.ok_or_else(|| anyhow!("no source #{id}: none stored yet"))?;
+    // Read under the write lock, so a change made meanwhile is not written back over.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = source_in(&tx, id)?;
     let mut tags = current.tags.clone();
     for t in parse_tags(&change.add_tags)? {
         if !tags.contains(&t) {
@@ -1113,7 +1120,6 @@ pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
         }
         None => current.task_id,
     };
-    let tx = conn.transaction()?;
     tx.execute(
         "UPDATE sources SET title = ?2, para = ?3, summary = ?4, tags = ?5, task_id = ?6 WHERE id = ?1",
         params![id, title, para, summary, tags_column(&tags), task],
@@ -1126,9 +1132,9 @@ pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
 
 /// Deletes a source and its chunks. The original, if any, is left where it is.
 pub fn remove(home: &Home, d: &Dossier, id: i64) -> Result<String> {
-    let src = get(d, id)?;
-    let mut conn = connect(d, false)?.expect("source exists");
-    let tx = conn.transaction()?;
+    let mut conn = connect(d, false)?.ok_or_else(|| anyhow!("no source #{id}: none stored yet"))?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let src = source_in(&tx, id)?;
     tx.execute(
         "DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE source_id = ?1)",
         params![id],
@@ -1365,7 +1371,7 @@ pub fn compact(d: &Dossier, dry_run: bool) -> Result<Compaction> {
     };
     let size = || fs::metadata(db_path(d)).map_or(0, |m| m.len());
     report.bytes_before = size();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     (report.chunks_before, report.tokens_before) = totals(&tx)?;
 
     let old: Vec<i64> = {

@@ -6,6 +6,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Changed
 - The `sb orchestrate` guide and the user guide say that subagents run inside the same chat and not as separate sessions, and the guide asks the coordinator to tell the owner when each one starts and what came of it.
+- A task that leaves `doing` has no holder any more, whoever changes its status. Before, a task closed or reopened without naming the holder was still listed as held and could not be claimed again until the lease ran out.
+
+### Fixed
+- `sb add`, `sb rules sync` and `sb unlink` leave an `AGENTS.md` alone when its SecondBrain markers are damaged or doubled, and say so. Before, the text a person had written between such markers was deleted.
+- Sources added or changed at the same time by several clients no longer overwrite each other's tags or other changes.
+- `sb unlink` and `sb doctor --fix` update the recorded checkouts under the dossier lock, so a checkout added meanwhile is kept.
+- `sb task archive` keeps decision lines without a date. Some of them counted as older than any date.
+- `sb search` also finds archived tasks and decisions when the search index cannot be used.
+- On Linux, two checkouts whose folders differ only in upper and lower case are recorded separately.
+- Programs are no longer looked up in the current folder when `PATH` has an empty or relative entry.
+
+### Security
+- The pre-push hook and `sb check --history` check the messages of annotated tags. Before, a secret, personal data or dossier text in a tag message was published without a finding.
 
 ## [2.1.1] - 2026-12-22
 

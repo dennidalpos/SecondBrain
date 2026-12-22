@@ -35,6 +35,15 @@ pub fn stamp() -> String {
     format!("{day}-{:02}{:02}{:02}", t / 3600, t % 3600 / 60, t % 60)
 }
 
+/// Whether `text` is written as a date, YYYY-MM-DD.
+pub fn is_date(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
 /// Converts days since 1970-01-01 to YYYY-MM-DD (proleptic Gregorian calendar).
 pub fn from_days(days: i64) -> String {
     let z = days + 719_468;

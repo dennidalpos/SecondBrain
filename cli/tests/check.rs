@@ -550,3 +550,58 @@ fn uninstall_hook_reports_a_hook_it_cannot_read() {
     assert!(out.contains("cannot read"), "{out}");
     assert!(repo.join(".git/hooks/pre-push").is_dir());
 }
+
+/// The message of an annotated tag is published with the tag, so it is scanned like a commit
+/// message, also behind another tag and when an existing tag moves.
+#[test]
+fn a_pushed_annotated_tag_has_its_message_checked() {
+    let home = temp("tag-home");
+    let repo = temp("tag-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let token = ["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)].concat();
+    git(&repo, &["tag", "-a", "clean", "-m", "Release notes"]);
+    git(
+        &repo,
+        &["tag", "-a", "leak", "-m", &format!("Notes\n\n{token}")],
+    );
+    git(&repo, &["tag", "-a", "outer", "-m", "Wrapper", "leak"]);
+    git(&repo, &["tag", "light"]);
+    let zero = "0".repeat(40);
+    let hook = |name: &str, old: &str| {
+        let tip = git(&repo, &["rev-parse", name]);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&repo)
+            .args(["--home", home.to_str().unwrap(), "check", "--hook"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let line = format!("refs/tags/{name} {tip} refs/tags/{name} {old}");
+        writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), text)
+    };
+    for name in ["clean", "light"] {
+        let (code, text) = hook(name, &zero);
+        assert_eq!(code, Some(0), "{name}: {text}");
+    }
+    let clean = git(&repo, &["rev-parse", "clean"]);
+    for (name, old) in [("leak", &zero), ("outer", &zero), ("leak", &clean)] {
+        let (code, text) = hook(name, old);
+        assert_eq!(code, Some(2), "{name}: {text}");
+        assert!(text.contains("<tag message>:3  github-token"), "{text}");
+        assert!(!text.contains(&token), "{text}");
+    }
+    let (code, report) = sb(&home, &repo, &["check", "--history"]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report.matches("<tag message>").count(), 1, "{report}");
+}

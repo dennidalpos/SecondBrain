@@ -471,10 +471,21 @@ pub fn search_text(dossiers: &[Dossier], query: &str) -> Result<String> {
         {
             hits.push(format!("{id} decision {}", line.trim_start_matches("- ")));
         }
-        for t in d.tasks()? {
-            if t.title.to_lowercase().contains(&q) || t.body.to_lowercase().contains(&q) {
-                hits.push(format!("{id} {}", t.summary()));
-            }
+        for line in d
+            .archived_decisions()?
+            .iter()
+            .filter(|l| l.to_lowercase().contains(&q))
+        {
+            let line = line.trim_start_matches("- ");
+            hits.push(format!("{id} decision (archived) {line}"));
+        }
+        let found =
+            |t: &Task| t.title.to_lowercase().contains(&q) || t.body.to_lowercase().contains(&q);
+        for t in d.tasks()?.iter().filter(|t| found(t)) {
+            hits.push(format!("{id} {}", t.summary()));
+        }
+        for t in d.archived_tasks()?.iter().filter(|t| found(t)) {
+            hits.push(format!("{id} {} (archived)", t.summary()));
         }
     }
     Ok(format_hits(hits, query))
@@ -549,6 +560,18 @@ pub(crate) fn read_link_file(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Refuses a file whose block has no clear start and end: replacing or removing it could take
+/// text a person wrote between the markers.
+fn ensure_markers(path: &Path, text: &str) -> Result<()> {
+    if block::markers_valid(text) {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "{} has ambiguous SecondBrain markers; restore one complete managed block, or remove the markers, and try again",
+        path.display()
+    ))
+}
+
 /// Writes the SecondBrain block into AGENTS.md and the pointer files that are asked for.
 pub fn link_files(root: &Path, rules: &str, files: &[String]) -> Result<Vec<String>> {
     let mut msgs = Vec::new();
@@ -557,6 +580,7 @@ pub fn link_files(root: &Path, rules: &str, files: &[String]) -> Result<Vec<Stri
             "agents" => {
                 let path = root.join("AGENTS.md");
                 let old = read_link_file(&path)?.unwrap_or_default();
+                ensure_markers(&path, &old)?;
                 let new = block::upsert(&old, &block::body(rules));
                 if new != old {
                     write_atomic(&path, &new)?;
@@ -843,13 +867,18 @@ pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<Stri
     ))
 }
 
-/// Removes the block and the pointer files that contain nothing else.
+/// Removes the block and the pointer files that contain nothing else. An AGENTS.md with damaged
+/// markers is left as it is and named in the messages, so the checkout can still be unlinked.
 pub fn unlink_files(root: &Path) -> Result<Vec<String>> {
     let mut msgs = Vec::new();
     let agents = root.join("AGENTS.md");
-    if let Some(text) = read_link_file(&agents)?
-        && let Some(rest) = block::remove(&text)
-    {
+    let text = read_link_file(&agents)?.unwrap_or_default();
+    if !block::markers_valid(&text) {
+        msgs.push(format!(
+            "left {} unchanged: its SecondBrain markers are ambiguous, so remove the block by hand",
+            agents.display()
+        ));
+    } else if let Some(rest) = block::remove(&text) {
         if rest.trim().is_empty() {
             fs::remove_file(&agents)?;
             msgs.push(format!("removed {}", agents.display()));
@@ -894,6 +923,10 @@ pub fn sync_rules(home: &Home) -> Result<String> {
                     continue;
                 }
             };
+            if let Err(error) = ensure_markers(&agents, &old) {
+                s.push_str(&format!("skipped: {error:#}\n"));
+                continue;
+            }
             if !block::has_block(&old) {
                 continue;
             }

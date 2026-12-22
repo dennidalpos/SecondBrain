@@ -543,6 +543,22 @@ pub struct Dossier {
     pub meta: RepoMeta,
 }
 
+/// A folder path as it is compared: without a trailing slash and, on Windows and macOS, whose
+/// file systems usually ignore case, in lower case. On Linux `Demo` and `demo` are two folders.
+fn path_key(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    let path = path.trim_end_matches('/');
+    if cfg!(any(windows, target_os = "macos")) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    }
+}
+
 impl Dossier {
     /// False only when both the dossier and the folder have a root commit and they differ;
     /// repositories without commits fall back to matching by path.
@@ -609,8 +625,7 @@ impl Dossier {
 
     /// Remembers a checkout folder; true when it was new.
     pub fn add_path(&mut self, path: &str) -> bool {
-        let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
-        if self.meta.paths.iter().any(|p| norm(p) == norm(path)) {
+        if self.has_path(path) {
             return false;
         }
         self.meta.paths.push(path.to_string());
@@ -618,13 +633,13 @@ impl Dossier {
     }
 
     pub fn has_path(&self, path: &str) -> bool {
-        let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
-        self.meta.paths.iter().any(|p| norm(p) == norm(path))
+        let key = path_key(path);
+        self.meta.paths.iter().any(|p| path_key(p) == key)
     }
 
     pub fn remove_path(&mut self, path: &str) {
-        let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
-        self.meta.paths.retain(|p| norm(p) != norm(path));
+        let key = path_key(path);
+        self.meta.paths.retain(|p| path_key(p) != key);
     }
 
     pub fn tasks_dir(&self) -> PathBuf {
@@ -839,7 +854,7 @@ impl Dossier {
         for line in text.lines() {
             if line.starts_with("- ") {
                 match line.get(2..12) {
-                    Some(day) if day < cutoff => old.push(line),
+                    Some(day) if date::is_date(day) && day < cutoff => old.push(line),
                     _ => keep.push(line),
                 }
             } else if !line.starts_with(POINTER) {
@@ -1157,6 +1172,11 @@ impl Dossier {
             {
                 validate_blockers(&tasks, id, &task.blocked_by)?;
                 bind_blockers(&mut task, &tasks)?;
+            }
+            // A claim lives only while its task is in progress.
+            if task.status != Status::Doing {
+                task.claimed_by = None;
+                task.claimed_until = None;
             }
             task.updated = date::today();
             self.save_task_locked(&task)?;
@@ -1505,6 +1525,16 @@ fn file_name(task: &Task) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_paths_follow_the_case_rules_of_the_platform() {
+        assert_eq!(path_key("/work/Demo/"), path_key("/work/Demo"));
+        assert_eq!(
+            path_key("/work/Demo") == path_key("/work/demo"),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        assert_eq!(path_key("C:\\Work") == path_key("C:/Work"), cfg!(windows));
+    }
 
     #[test]
     fn slugs() {

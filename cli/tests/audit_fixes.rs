@@ -6,6 +6,7 @@ use secondbrain::cli::{Cli, run};
 use secondbrain::doctor::{self, Options, State};
 use secondbrain::mcp_install::{Dirs, Launch, Overrides};
 use secondbrain::store::Home;
+use secondbrain::task::Status;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -415,4 +416,110 @@ fn mcp_tools_reject_mistyped_optional_arguments() {
     error(&r);
     let r = call("get_rules", json!({}));
     assert_eq!(r["isError"], false, "{r}");
+}
+
+/// A BEGIN marker without its END (or a second one) leaves no safe block to replace: taking
+/// everything up to the next END would delete the text a person wrote in between.
+#[test]
+fn damaged_block_markers_never_cost_the_users_text() {
+    const BEGIN: &str = "<!-- secondbrain:begin -->";
+    const END: &str = "<!-- secondbrain:end -->";
+    let home = temp("markers-home");
+    let repo = git_repo("https://example.invalid/owner/markers.git");
+    let agents = repo.join("AGENTS.md");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+
+    let unclosed = format!("# Mine\n{BEGIN}\nMy own rules\n");
+    fs::write(&agents, &unclosed).unwrap();
+    let error = sb_err(&home, &repo, &["add", "--files", "agents"]);
+    assert!(error.contains("SecondBrain markers"), "{error}");
+    assert_eq!(fs::read_to_string(&agents).unwrap(), unclosed);
+
+    let doubled = format!("# Mine\n{BEGIN}\nMy own rules\n{BEGIN}\nold\n{END}\n");
+    fs::write(&agents, &doubled).unwrap();
+    let out = sb(&home, &repo, &["rules", "sync"]);
+    assert!(
+        out.contains("skipped") && out.contains("0 file(s) updated"),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&agents).unwrap(), doubled);
+    let out = sb(&home, &repo, &["unlink"]);
+    assert!(out.contains("remove the block by hand"), "{out}");
+    assert!(out.contains("Unlinked"), "{out}");
+    assert_eq!(fs::read_to_string(&agents).unwrap(), doubled);
+
+    sb(&home, &repo, &["add", "--no-files"]);
+    fs::write(&agents, format!("# Mine\n\n{BEGIN}\nold\n{END}\n")).unwrap();
+    sb(&home, &repo, &["rules", "sync"]);
+    sb(&home, &repo, &["unlink"]);
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "# Mine\n");
+}
+
+/// A claim lives only while its task is in progress: closing or reopening the task ends it.
+#[test]
+fn a_task_that_leaves_doing_has_no_holder() {
+    let home = temp("claim-home");
+    let repo = git_repo("https://example.invalid/owner/claims.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Claimed work"]);
+    let store = Home { root: home.clone() };
+    let dossier = store.dossiers().unwrap().remove(0);
+    let claim = || {
+        let mut task = dossier.task(1).unwrap();
+        task.status = Status::Doing;
+        task.claimed_by = Some("agent-a".into());
+        task.claimed_until = Some(secondbrain::date::now_secs() + 3600);
+        dossier.save_task(&task).unwrap();
+    };
+
+    claim();
+    sb(&home, &repo, &["task", "set", "1", "--priority", "2"]);
+    assert_eq!(
+        dossier.task(1).unwrap().claimed_by.as_deref(),
+        Some("agent-a"),
+        "other changes keep the claim"
+    );
+    for args in [
+        &["task", "done", "1"][..],
+        &["task", "set", "1", "--status", "todo"],
+        &["task", "set", "1", "--status", "blocked"],
+    ] {
+        claim();
+        sb(&home, &repo, args);
+        let task = dossier.task(1).unwrap();
+        assert!(
+            task.claimed_by.is_none() && task.claimed_until.is_none(),
+            "{args:?}"
+        );
+        let list = sb(&home, &repo, &["task", "list", "--all"]);
+        assert!(!list.contains("held by"), "{list}");
+    }
+}
+
+/// Lines without a date were compared as text and could count as older than any day.
+#[test]
+fn archiving_keeps_decisions_without_a_date() {
+    let home = temp("undated-home");
+    let repo = git_repo("https://example.invalid/owner/undated.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let file = dossier_dir(&home).join("decisions.md");
+    fs::write(
+        &file,
+        "# Decisions\n\n- \"Quoted\" choice without a date\n- 100% coverage is not a goal\n- 2020-02-02: Dated choice\n",
+    )
+    .unwrap();
+    let out = sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    assert!(out.contains("1 decision(s)"), "{out}");
+    let kept = fs::read_to_string(&file).unwrap();
+    assert!(
+        kept.contains("Quoted") && kept.contains("100%") && !kept.contains("Dated choice"),
+        "{kept}"
+    );
+    // The plain search, used when the index does not answer, finds archived entries as well.
+    let dossiers = Home { root: home }.dossiers().unwrap();
+    let found = secondbrain::ops::search_text(&dossiers, "dated CHOICE").unwrap();
+    assert!(found.contains("decision (archived) 2020-02-02"), "{found}");
 }
