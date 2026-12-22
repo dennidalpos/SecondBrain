@@ -177,6 +177,7 @@ The workflow guidance was checked on 2026-12-02.
 
 - Use independent evaluation where the criteria are clear and delegate when it helps the task. [Anthropic's workflow patterns](https://www.anthropic.com/research/building-effective-agents)
 - Check the state left behind by a run and turn known failure paths into regression tests. [Anthropic's agent evaluations](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) · [OpenAI's workflow evaluations](https://developers.openai.com/api/docs/guides/agent-evals)
+- Settle questions and approvals before delegating: Claude Code subagents cannot ask the user, and the documentation names no limit that keeps a subagent at or below the model of the main conversation (checked on 2026-12-22). [Claude Code subagents](https://code.claude.com/docs/en/sub-agents)
 - Resume from durable progress and repository artifacts. [Anthropic's long-running agent harness](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)
 - Use automated checks for verification and involve the owner when a decision requires their authority. [OpenAI's guardrails and human review](https://developers.openai.com/api/docs/guides/agents/guardrails-approvals) · [MCP tool interaction guidance](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#user-interaction-model)
 
