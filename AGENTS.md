@@ -32,7 +32,7 @@ A green CodeQL run can still leave alerts open. After a push, once its CodeQL ru
 
 A published release has no files until all six archives are built: the workflow uploads them together in its last job. When a macOS job of the release run gets no runner, rerun it with `gh run rerun <id> --failed`; the finished archives are reused for one day, after that rerun the whole run. Unlike the CI job, this one has to finish: check the 13 files, their checksums and the attestations before calling the release done. For each archive run `gh attestation verify <archive> --repo <owner>/<repo> --source-ref refs/tags/<tag> --source-digest <commit of the tag> --signer-workflow <owner>/<repo>/.github/workflows/release.yml`, which also ties it to the tag and the workflow. Take the release notes only from the topmost section of the new version in CHANGELOG.md, because its older part repeats some version numbers of the earlier PowerShell implementation.
 
-While a release run still waits for a macOS runner, do not rerun the macOS CI job of another run: both would ask for the same kind of runner.
+While a release run still waits for a macOS runner, do not rerun the macOS CI job of another run: both would ask for the same kind of runner. A push to a branch asks for one as well, so hold it until the release run is done, unless the owner wants it at once.
 
 The models that `sb run` accepts are listed in `provider_choices` in `cli/src/run.rs`. When a provider adds one, check the exact name in its own documentation, extend the list and its test, and add a `CHANGELOG.md` line. Keep the earlier names unless the owner decides to drop them.
 
