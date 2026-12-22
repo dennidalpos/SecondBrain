@@ -861,8 +861,16 @@ pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<Stri
     copy_tree(&target.dir, &backup)?;
     fs::remove_dir_all(&target.dir)
         .with_context(|| format!("deleting {}", target.dir.display()))?;
+    // Only now: a failed forget keeps the index, and a later search cannot index the text again.
+    let index = match crate::index::reset(home) {
+        Ok(()) => "The search index was removed; the next search rebuilds it.".to_string(),
+        Err(error) => format!(
+            "The text of the deleted dossier may still be in the search index ({error:#}). Close the programs that use sb, then delete whichever of index.db, index.db-wal and index.db-shm are still in {}.",
+            home.root.display()
+        ),
+    };
     Ok(format!(
-        "{notes}Deleted the dossier of {identity} ({open} open task(s)). A copy is in {}.\n",
+        "{notes}Deleted the dossier of {identity} ({open} open task(s)). A copy is in {}.\n{index}\n",
         backup.display()
     ))
 }

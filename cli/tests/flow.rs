@@ -4445,6 +4445,70 @@ fn forget_deletes_an_unused_dossier_after_a_backup() {
     assert!(fs::read_dir(saved.join("tasks")).unwrap().count() >= 1);
 }
 
+/// A data folder with two indexed dossiers; the first is unlinked, so it can be forgotten.
+fn indexed_dossiers(name: &str) -> (PathBuf, PathBuf) {
+    let home = temp(&format!("{name}-home"));
+    let gone = git_repo("https://github.com/o/gone.git");
+    let kept = git_repo("https://github.com/o/kept.git");
+    sb(&home, &gone, &["init"]);
+    for (repo, title) in [(&gone, "zanzibarquokka"), (&kept, "platypuslantern")] {
+        sb(&home, repo, &["add", "--no-files"]);
+        sb(&home, repo, &["task", "add", title]);
+    }
+    let outside = temp(&format!("{name}-outside"));
+    assert!(sb(&home, &outside, &["search", "zanzibarquokka"]).contains("o/gone"));
+    sb(&home, &gone, &["unlink"]);
+    (home, outside)
+}
+
+fn index_holds(home: &Path, word: &str) -> bool {
+    ["index.db", "index.db-wal", "index.db-shm"]
+        .iter()
+        .filter_map(|file| fs::read(home.join(file)).ok())
+        .any(|bytes| bytes.windows(word.len()).any(|w| w == word.as_bytes()))
+}
+
+#[test]
+fn forget_removes_the_text_of_the_dossier_from_the_search_index() {
+    let (home, outside) = indexed_dossiers("forget-index");
+    assert!(index_holds(&home, "zanzibarquokka"));
+
+    sb(
+        &home,
+        &outside,
+        &["forget", "github.com/o/gone", "--dry-run"],
+    );
+    assert!(index_holds(&home, "zanzibarquokka"));
+
+    let out = sb(&home, &outside, &["forget", "github.com/o/gone"]);
+    assert!(out.contains("search index was removed"), "{out}");
+    for file in ["index.db", "index.db-wal", "index.db-shm"] {
+        assert!(!home.join(file).exists(), "{file} is still there");
+    }
+
+    assert!(sb(&home, &outside, &["search", "platypuslantern"]).contains("o/kept"));
+    assert!(sb(&home, &outside, &["search", "zanzibarquokka"]).contains("Nothing found"));
+    assert!(!index_holds(&home, "zanzibarquokka"));
+}
+
+#[test]
+fn forget_says_when_the_search_index_cannot_be_removed() {
+    let (home, outside) = indexed_dossiers("forget-index-stuck");
+    // A folder that is not empty cannot be removed as a file, on every system.
+    fs::create_dir(home.join("index.db-wal")).unwrap();
+    fs::write(home.join("index.db-wal").join("held"), "x").unwrap();
+
+    let out = sb(&home, &outside, &["forget", "github.com/o/gone"]);
+    assert!(
+        out.contains("Deleted the dossier")
+            && out.contains("may still be in the search index")
+            && out.contains("index.db-wal")
+            && out.contains("Close the programs"),
+        "{out}"
+    );
+    assert!(!sb(&home, &outside, &["repos"]).contains("o/gone"));
+}
+
 #[test]
 fn forget_skips_a_recorded_folder_that_now_belongs_to_another_repository() {
     let home = temp("forget-reused-home");

@@ -271,7 +271,7 @@ A checkout normally resolves to its dossier through its `origin` remote. Local r
 
 `sb sync` uses Git and scans local files and outgoing history for secrets and personal data. The data is unencrypted. Use a private remote. Git ignores the search index, the source databases, the originals folder, local checkout paths, run logs, Gemini policy files and the task lock by default. To move sources between machines, use the repository pack described above. It leaves out the original files and the record of which source each one belongs to, so copy the `originals/` folder yourself if you need them. Review the local changes before adopting a remote in a data folder containing customized files.
 
-`sb forget` deletes a dossier that no checkout uses any more, after a copy in `backups/` in the data folder. Its text also stays in `index.db` until the index is rebuilt: to remove it, close the programs that use `sb` and delete `index.db` with its `-wal` and `-shm` files. The next search rebuilds the index. Delete the copy in `backups/` yourself when you no longer need it.
+`sb forget` deletes a dossier that no checkout uses any more, after a copy in `backups/` in the data folder. It also removes the search index, `index.db` with its `-wal` and `-shm` files, so that the text of the dossier does not stay there; the next search rebuilds it from the other dossiers. If a file cannot be removed, for example because another program holds it open, the command says so: close the programs that use `sb` and delete the files that are left. Delete the copy in `backups/` yourself when you no longer need it.
 
 ## MCP
 
