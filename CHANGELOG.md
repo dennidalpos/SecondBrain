@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Added
+- `sb run --agent claude` accepts the models `claude-opus-5-6` and `claude-sonnet-5-6` and the alias `fable`, also offered in the terminal question. The names accepted before still work.
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

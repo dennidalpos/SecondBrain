@@ -99,7 +99,10 @@ pub fn provider_choices(agent: &str) -> (&'static [&'static str], &'static [&'st
                 "opus",
                 "sonnet",
                 "haiku",
+                "fable",
+                "claude-opus-5-6",
                 "claude-opus-5-5",
+                "claude-sonnet-5-6",
                 "claude-sonnet-5-5",
                 "claude-haiku-5-5",
                 "claude-fable-5-2",
@@ -2070,6 +2073,28 @@ mod tests {
                 .count,
             None
         );
+    }
+
+    #[test]
+    fn claude_aliases_and_full_names_are_accepted() {
+        let never = &mut |_: &str, _: &[String]| -> Result<String> { panic!("asked") };
+        for model in [
+            "opus",
+            "sonnet",
+            "haiku",
+            "fable",
+            "claude-opus-5-6",
+            "claude-opus-5-5",
+            "claude-sonnet-5-6",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ] {
+            let mut o = opts_for(Some(model), None);
+            o.all = true;
+            let c = resolve_choices("claude", &o, 1, false, never).unwrap();
+            assert_eq!(c.model.as_deref(), Some(model));
+        }
     }
 
     #[test]
