@@ -219,14 +219,16 @@ pub fn claude_allow_rules() -> Vec<String> {
 
 /// Adds (`add`) the missing `rules` to `permissions.allow` of a Claude Code settings text, or
 /// removes them; None when nothing changes. Other settings and rules are kept in order.
+/// A UTF-8 byte order mark is accepted and kept.
 pub fn claude_allow_edit(text: &str, rules: &[String], add: bool) -> Result<Option<String>> {
+    let (text, bom) = split_bom(text);
     if text.trim().is_empty() && !add {
         return Ok(None);
     }
     let mut root: Value = if text.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).context(
+        serde_json::from_str(text).context(
             "the file is not plain JSON (comments or trailing commas?); edit permissions.allow by hand",
         )?
     };
@@ -263,17 +265,20 @@ pub fn claude_allow_edit(text: &str, rules: &[String], add: bool) -> Result<Opti
     if allow.len() == before {
         return Ok(None);
     }
-    Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
+    Ok(Some(format!(
+        "{bom}{}\n",
+        serde_json::to_string_pretty(&root)?
+    )))
 }
 
 /// How many of `rules` a Claude Code settings text lacks in `permissions.allow`. An empty
 /// text lacks them all.
 pub fn claude_allow_missing_in(text: &str, rules: &[String]) -> Result<usize> {
+    let (text, _) = split_bom(text);
     if text.trim().is_empty() {
         return Ok(rules.len());
     }
-    let root: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
-        .context("the file is not plain JSON")?;
+    let root: Value = serde_json::from_str(text).context("the file is not plain JSON")?;
     let allow = root
         .get("permissions")
         .and_then(|p| p.get("allow"))
@@ -1590,7 +1595,7 @@ mod tests {
             "\"mcp__secondbrain__b\"], \"deny\": [\"Read(.env)\"]}, \"env\": {\"A\": \"1\"}}"
         );
         let added = claude_allow_edit(existing, &rules, true).unwrap().unwrap();
-        let value: Value = serde_json::from_str(&added).unwrap();
+        let value: Value = serde_json::from_str(added.strip_prefix('\u{feff}').unwrap()).unwrap();
         assert_eq!(
             value["permissions"]["allow"],
             json!(["Bash(ls:*)", "mcp__secondbrain__b", "mcp__secondbrain__a"])
@@ -1602,7 +1607,7 @@ mod tests {
         assert_eq!(keys, ["model", "permissions", "env"]);
 
         let removed = claude_allow_edit(&added, &rules, false).unwrap().unwrap();
-        let value: Value = serde_json::from_str(&removed).unwrap();
+        let value: Value = serde_json::from_str(removed.strip_prefix('\u{feff}').unwrap()).unwrap();
         assert_eq!(value["permissions"]["allow"], json!(["Bash(ls:*)"]));
         assert!(
             claude_allow_edit(&removed, &rules, false)
@@ -1619,6 +1624,42 @@ mod tests {
         assert!(claude_allow_edit("{\"a\": 1, // c\n}", &rules, true).is_err());
         assert!(claude_allow_edit(r#"{"permissions": {"allow": "x"}}"#, &rules, true).is_err());
         assert!(claude_allow_edit("[]", &rules, true).is_err());
+    }
+
+    #[test]
+    fn claude_allow_edit_keeps_a_byte_order_mark() {
+        let rules = vec!["mcp__secondbrain__a".to_string()];
+        let marked = "\u{feff}{\"model\": \"x\"}";
+        let added = claude_allow_edit(marked, &rules, true).unwrap().unwrap();
+        let removed = claude_allow_edit(&added, &rules, false).unwrap().unwrap();
+        for (text, allow) in [(&added, json!(rules)), (&removed, json!([]))] {
+            let rest = text.strip_prefix('\u{feff}').expect("the mark is kept");
+            assert!(!rest.contains('\u{feff}'), "{text:?}");
+            let value: Value = serde_json::from_str(rest).unwrap();
+            assert_eq!(value["model"], "x");
+            assert_eq!(value["permissions"]["allow"], allow);
+        }
+
+        let plain = claude_allow_edit("{\"model\": \"x\"}", &rules, true)
+            .unwrap()
+            .unwrap();
+        assert!(!plain.contains('\u{feff}'));
+        let plain = claude_allow_edit(&plain, &rules, false).unwrap().unwrap();
+        assert!(!plain.contains('\u{feff}'));
+
+        // A mark alone is an empty file.
+        assert_eq!(claude_allow_missing_in("\u{feff}", &rules).unwrap(), 1);
+        assert!(
+            claude_allow_edit("\u{feff}", &rules, false)
+                .unwrap()
+                .is_none()
+        );
+        let added = claude_allow_edit("\u{feff}", &rules, true)
+            .unwrap()
+            .unwrap();
+        let rest = added.strip_prefix('\u{feff}').expect("the mark is kept");
+        let value: Value = serde_json::from_str(rest).unwrap();
+        assert_eq!(value["permissions"]["allow"], json!(rules));
     }
 
     #[test]

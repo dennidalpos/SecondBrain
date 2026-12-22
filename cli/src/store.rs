@@ -642,6 +642,16 @@ impl Dossier {
         self.meta.paths.retain(|p| path_key(p) != key);
     }
 
+    /// Removes a checkout folder from the dossier as stored now, under its lock. `self` may be
+    /// older than the file: a checkout another command recorded since it was read is kept.
+    pub(crate) fn forget_checkout(&self, path: &str) -> Result<()> {
+        self.with_lock(|| {
+            let mut stored = Dossier::load(&self.dir)?;
+            stored.remove_path(path);
+            stored.save_meta()
+        })
+    }
+
     pub fn tasks_dir(&self) -> PathBuf {
         self.dir.join("tasks")
     }
@@ -1534,6 +1544,25 @@ mod tests {
             cfg!(any(windows, target_os = "macos"))
         );
         assert_eq!(path_key("C:\\Work") == path_key("C:/Work"), cfg!(windows));
+    }
+
+    #[test]
+    fn forgetting_a_checkout_keeps_one_recorded_meanwhile() {
+        let root = std::env::temp_dir().join(format!("sb-test-forget-{}", unique_token()));
+        let home = Home { root: root.clone() };
+        home.init().unwrap();
+        let mut earlier = home.create("local/forget-checkout").unwrap();
+        earlier.add_path("/work/first");
+        earlier.save_meta().unwrap();
+        let mut other = Dossier::load(&earlier.dir).unwrap();
+        other.add_path("/work/second");
+        other.save_meta().unwrap();
+
+        earlier.forget_checkout("/work/first").unwrap();
+
+        let stored = Dossier::load(&earlier.dir).unwrap();
+        assert_eq!(stored.meta.paths, ["/work/second"]);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -9,6 +9,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - A task that leaves `doing` has no holder any more, whoever changes its status. Before, a task closed or reopened without naming the holder was still listed as held and could not be claimed again until the lease ran out.
 
 ### Fixed
+- `sb mcp install` and `sb mcp uninstall` keep the UTF-8 byte order mark of a Claude Code settings file when they change its allow rules. Before, they wrote the file without it.
 - `sb forget` removes the search index, which the next search rebuilds, and says so when it cannot. Before, the text of the deleted dossier stayed in `index.db` until the index was rebuilt.
 - `sb export` says how many archived tasks and decisions it left out. Before, they were missing from the Markdown, JSON and pack exports without a word.
 - `sb export --format sqlite` leaves out an origin that is a path in a home folder and says how many it left out. Before, `sb kb add` accepted such an origin, but the import of the pack refused all of it.

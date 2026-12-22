@@ -511,17 +511,23 @@ fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::Pa
         cx.manual(&identity, text);
     }
     if changed && cx.fix {
-        let checked = std::mem::replace(&mut d.meta.paths, keep);
-        d.with_lock(|| {
-            // Keep a checkout that another command recorded while this one was looking.
-            let mut stored = Dossier::load(&d.dir)?;
-            let added = stored.meta.paths.iter().filter(|p| !checked.contains(p));
-            let paths = d.meta.paths.iter().chain(added).cloned().collect();
-            stored.meta.paths = paths;
-            stored.save_meta()
-        })?;
+        save_kept_paths(d, keep)?;
     }
     Ok(verified)
+}
+
+/// Saves `keep` as the checkouts of the dossier. `d` holds the list that was checked; the file
+/// may be newer by now, so it is read again under the lock.
+fn save_kept_paths(d: &mut Dossier, keep: Vec<String>) -> Result<()> {
+    let checked = std::mem::replace(&mut d.meta.paths, keep);
+    d.with_lock(|| {
+        // Keep a checkout that another command recorded while this one was looking.
+        let mut stored = Dossier::load(&d.dir)?;
+        let added = stored.meta.paths.iter().filter(|p| !checked.contains(p));
+        let paths = d.meta.paths.iter().chain(added).cloned().collect();
+        stored.meta.paths = paths;
+        stored.save_meta()
+    })
 }
 
 /// True when the dossier of `identity` records one of `folders`.
@@ -956,6 +962,31 @@ mod tests {
         );
         let partial = claude_allow_finding(path, 3, 20, false).unwrap();
         assert!(partial.contains("3 of 20"), "{partial}");
+    }
+
+    #[test]
+    fn fixing_checkouts_keeps_one_recorded_meanwhile() {
+        let root = std::env::temp_dir().join(format!(
+            "sb-test-doctor-paths-{}",
+            crate::store::unique_token()
+        ));
+        let dir = root.join("dossier");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("repo.json"),
+            r#"{"identity": "local/kept", "name": "kept", "paths": ["/work/kept", "/work/gone"]}"#,
+        )
+        .unwrap();
+        let mut checked = Dossier::load(&dir).unwrap();
+        let mut other = Dossier::load(&dir).unwrap();
+        other.add_path("/work/new");
+        other.save_meta().unwrap();
+
+        save_kept_paths(&mut checked, vec!["/work/kept".into()]).unwrap();
+
+        let stored = Dossier::load(&dir).unwrap();
+        assert_eq!(stored.meta.paths, ["/work/kept", "/work/new"]);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     fn only(existing: &[&str]) -> impl Fn(&Path) -> bool {
