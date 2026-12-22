@@ -155,7 +155,7 @@ Finish with `ready` when the agent has what it needs. Use `hold` to save the han
 
 After your initial request, the agent uses its structured question tool for outstanding choices and authorizations. It waits for every answer before doing the work. Run `sb prepare` or use MCP `prepare_queue` to find incomplete interviews. `sb task prepare <id>` runs the interview in a terminal.
 
-The handoff records scope, acceptance, checks, commands, inputs, decisions and scoped authorizations. Use `none` for inapplicable fields. The MCP client submits `confirmed: true`, the current interview revision from `get_task`, and the owner's `allow_commit` decision with `prepare_task` before making a task ready. Use `hold` while anything is unresolved. Changing the title, body or acceptance command requires a fresh confirmation.
+The handoff records scope, acceptance, checks, commands, inputs, decisions and scoped authorizations. Use `none` for inapplicable fields. The MCP client submits `confirmed: true`, the current interview revision from `get_task`, and the owner's `allow_commit` decision with `prepare_task` before making a task ready. Use `hold` while anything is unresolved. Changing the title, body or acceptance command requires a fresh confirmation. The handoff is saved inside the task body: a new body from `sb task set <id> --body` or MCP `update_task` replaces it too, so prepare the task again afterwards.
 
 An authorized local runner commit applies to the task and its runner branch. If the owner declines it, the runner can verify the edits and leaves them uncommitted for the owner.
 
