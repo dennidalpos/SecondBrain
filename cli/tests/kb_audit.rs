@@ -713,3 +713,63 @@ fn sources_added_at_the_same_time_are_all_stored() {
         }
     }
 }
+
+#[test]
+fn title_summary_and_origin_are_checked_like_the_text() {
+    let (home, repo) = setup("details");
+    let file = temp("details-text").join("plain.md");
+    fs::write(&file, "Plain synthetic text.").unwrap();
+    let file = file.to_str().unwrap();
+    let token = j(&["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"]);
+    let mail = j(&["jane.roe", "@", "contoso.com"]);
+    let login = j(&["https://jane:", "Tr0ub4dor&3x", "@files.contoso.com/a"]);
+    // Longer than the stored title: the part that is cut off counts as well.
+    let long = format!("{} {token}", "word ".repeat(39));
+
+    let refused = |title: &str, extra: &[&str]| {
+        let mut args = vec!["kb", "add", title, "--text-file", file];
+        args.extend_from_slice(extra);
+        sb_err(&home, &repo, &args)
+    };
+    for (error, expected) in [
+        (refused(&token, &[]), "title: github-token"),
+        (refused(&long, &[]), "title: github-token"),
+        (
+            refused("T", &["--summary", &token]),
+            "summary: github-token",
+        ),
+        (refused("T", &["--origin", &mail]), "origin: email"),
+        (refused("T", &["--origin", &login]), "url-credentials x1"),
+    ] {
+        assert!(error.contains(expected), "{expected}: {error}");
+        assert!(error.contains("--allow-sensitive"), "{error}");
+        assert!(!error.contains(&token), "{error}");
+    }
+
+    // A file in the home folder is an ordinary origin, but not an ordinary title.
+    let path = j(&["C:\\Us", "ers\\janeroe\\notes.md"]);
+    assert!(refused(&path, &[]).contains("title: home-path"));
+    add_text(&home, &repo, "Notes", "Text one.", &["--origin", &path]);
+    let kept = ["--summary", token.as_str(), "--allow-sensitive"];
+    add_text(&home, &repo, "Kept", "Text two.", &kept);
+
+    let store = secondbrain::store::Home { root: home.clone() };
+    let update = |args: serde_json::Value| {
+        let request = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "update_source", "arguments": args}});
+        let reply = secondbrain::mcp::handle(&store, &repo, &request).unwrap();
+        (
+            reply["result"]["isError"].as_bool().unwrap(),
+            reply["result"]["content"][0]["text"].to_string(),
+        )
+    };
+    let (failed, text) = update(serde_json::json!({"id": 1, "title": token}));
+    assert!(failed && text.contains("title: github-token"), "{text}");
+    let (failed, text) = update(serde_json::json!({"id": 1, "summary": mail}));
+    assert!(failed && text.contains("summary: email"), "{text}");
+    assert!(sb(&home, &repo, &["kb", "show", "1"]).contains("Notes"));
+    // Only what changes is checked: the kept summary does not block other edits.
+    assert!(!update(serde_json::json!({"id": 2, "para": "archive"})).0);
+    let agreed = serde_json::json!({"id": 1, "summary": mail, "allow_sensitive": true});
+    assert!(!update(agreed).0);
+}

@@ -341,7 +341,7 @@ pub enum KbCmd {
         /// Three to five lines that say what the source holds
         #[arg(long)]
         summary: Option<String>,
-        /// Keep the text although it looks like it holds secrets or personal data
+        /// Keep the source although its text, title, summary or origin looks like it holds secrets or personal data
         #[arg(long)]
         allow_sensitive: bool,
     },

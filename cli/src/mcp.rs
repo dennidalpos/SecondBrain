@@ -469,7 +469,7 @@ fn tools() -> Vec<Value> {
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags for the source."},
                 "summary": {"type": "string", "description": "Three to five lines on what the source holds."},
                 "task_id": {"type": "integer", "description": "Task this source belongs to."},
-                "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep text that looks like secrets or personal data."}
+                "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data."}
             }),
             &["title", "text"],
         ),
@@ -517,7 +517,8 @@ fn tools() -> Vec<Value> {
                 "summary": {"type": "string", "description": "New summary."},
                 "add_tags": {"type": "array", "items": {"type": "string"}, "description": "Tags to add."},
                 "remove_tags": {"type": "array", "items": {"type": "string"}, "description": "Tags to remove."},
-                "task_id": {"type": "integer", "description": "Task this source belongs to; 0 clears the link."}
+                "task_id": {"type": "integer", "description": "Task this source belongs to; 0 clears the link."},
+                "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep a title or summary that looks like secrets or personal data."}
             }),
             &["id"],
         ),
@@ -731,6 +732,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{"id": 7, "remove_tags": ["draft"]}"#,
     ),
     ("update_source.task_id", r#"{"id": 7, "task_id": 0}"#),
+    (
+        "update_source.allow_sensitive",
+        r#"{"id": 7, "summary": "Contact: the supplier", "allow_sensitive": true}"#,
+    ),
     (
         "update_source.repo",
         r#"{"id": 7, "repo": "sample-project"}"#,
@@ -1001,6 +1006,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                     add_tags: str_list("add_tags")?,
                     remove_tags: str_list("remove_tags")?,
                     task: opt_u32("task_id")?,
+                    allow_sensitive: opt_bool("allow_sensitive")?.unwrap_or(false),
                 },
             )?;
             Ok(format!("Updated {}\n", kb::line(&s)))

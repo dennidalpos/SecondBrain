@@ -19,6 +19,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Security
 - The pre-push hook and `sb check --history` check the messages of annotated tags. Before, a secret, personal data or dossier text in a tag message was published without a finding.
+- `sb kb add` and MCP `add_source` check title, summary and origin for secrets and personal data, not only the text, and `update_source` checks a new title or summary. The user can still agree to keep them (`--allow-sensitive`, `allow_sensitive`). A path in the home folder is accepted as an origin.
 
 ## [2.1.1] - 2026-12-22
 

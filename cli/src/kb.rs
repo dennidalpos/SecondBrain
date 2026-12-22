@@ -529,11 +529,15 @@ pub fn chunk_text(text: &str) -> Vec<String> {
 
 /// Secret and personal-data rules that match the text, as `rule xN`.
 fn sensitive(text: &str) -> Vec<String> {
+    sensitive_except(text, None)
+}
+
+fn sensitive_except(text: &str, allowed: Option<&str>) -> Vec<String> {
     let scope = Scope::default();
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (i, line) in text.lines().enumerate() {
         for f in check::scan_line("source.md", i + 1, line, "source", &scope) {
-            if matches!(f.kind, Kind::Secret | Kind::Personal) {
+            if matches!(f.kind, Kind::Secret | Kind::Personal) && allowed != Some(f.rule) {
                 *counts.entry(f.rule).or_default() += 1;
             }
         }
@@ -542,6 +546,25 @@ fn sensitive(text: &str) -> Vec<String> {
         .into_iter()
         .map(|(rule, n)| format!("{rule} x{n}"))
         .collect()
+}
+
+/// Refuses named fields that look like they hold secrets or personal data. An origin may be a
+/// path in the user's home folder: that is where most files come from.
+fn refuse_sensitive(fields: &[(&str, &str)]) -> Result<()> {
+    let found: Vec<String> = fields
+        .iter()
+        .filter_map(|(name, value)| {
+            let hits = sensitive_except(value, (*name == "origin").then_some("home-path"));
+            (!hits.is_empty()).then(|| format!("{name}: {}", hits.join(", ")))
+        })
+        .collect();
+    if !found.is_empty() {
+        bail!(
+            "the source looks like it holds secrets or personal data ({}). Ask the user whether to keep it, then repeat with allow_sensitive (--allow-sensitive)",
+            found.join("; ")
+        );
+    }
+    Ok(())
 }
 
 fn safe_name(name: &str) -> String {
@@ -701,14 +724,15 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
             text.len()
         );
     }
+    let origin = new.origin.map(one_line).filter(|o| !o.is_empty());
     if !new.allow_sensitive {
-        let found = sensitive(text);
-        if !found.is_empty() {
-            bail!(
-                "the text looks like it holds secrets or personal data ({}). Ask the user whether to keep it, then repeat with allow_sensitive (--allow-sensitive)",
-                found.join(", ")
-            );
-        }
+        // The whole values, so that a secret cut by a length limit is found too.
+        refuse_sensitive(&[
+            ("title", &one_line(new.title)),
+            ("summary", &one_line(new.summary.unwrap_or_default())),
+            ("origin", origin.as_deref().unwrap_or_default()),
+            ("text", text),
+        ])?;
     }
     if let Some(task) = new.task {
         d.task(task)?;
@@ -727,7 +751,6 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
         .chars()
         .take(600)
         .collect();
-    let origin = new.origin.map(one_line).filter(|o| !o.is_empty());
     let hash = text_hash(text);
     let chunks = chunk_text(text);
     // An imported source is stored under the hash of its chunks.
@@ -1078,10 +1101,18 @@ pub struct Update {
     pub remove_tags: Vec<String>,
     /// `Some(0)` clears the task link.
     pub task: Option<u32>,
+    pub allow_sensitive: bool,
 }
 
 /// Changes the organization of a source; the text and the original stay as they are.
 pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
+    if !change.allow_sensitive {
+        let line = |value: &Option<String>| value.as_deref().map(one_line).unwrap_or_default();
+        refuse_sensitive(&[
+            ("title", &line(&change.title)),
+            ("summary", &line(&change.summary)),
+        ])?;
+    }
     let mut conn = connect(d, false)?.ok_or_else(|| anyhow!("no source #{id}: none stored yet"))?;
     // Read under the write lock, so a change made meanwhile is not written back over.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

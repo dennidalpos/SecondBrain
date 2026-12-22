@@ -121,7 +121,7 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | ↳ `--tag <TAG>` | Tags, comma separated | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --tag contract,2026` |
 | ↳ `--task <TASK>` | Task this source belongs to | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --task 7` |
 | ↳ `--summary <SUMMARY>` | Three to five lines that say what the source holds | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --summary "Signed supplier contract; renewal due in March"` |
-| ↳ `--allow-sensitive` | Keep the text although it looks like it holds secrets or personal data | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --allow-sensitive` |
+| ↳ `--allow-sensitive` | Keep the source although its text, title, summary or origin looks like it holds secrets or personal data | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --allow-sensitive` |
 | `sb kb list` | List the current sources | `sb kb list` |
 | ↳ `--para <PARA>` | Only this PARA group: project, area, resource or archive | `sb kb list --para archive` |
 | ↳ `--tag <TAG>` | Only sources with this tag | `sb kb list --tag contract,2026` |
@@ -390,7 +390,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `tags` | Tags for the source | `{"title": "Contract", "text": "x", "tags": ["contract", "2026"]}` |
 | ↳ `summary` | Three to five lines on what the source holds | `{"title": "Contract", "text": "x", "summary": "Renewal due in March"}` |
 | ↳ `task_id` | Task this source belongs to | `{"title": "Contract", "text": "x", "task_id": 7}` |
-| ↳ `allow_sensitive` | Set only after the user agreed to keep text that looks like secrets or personal data | `{"title": "Contract", "text": "x", "allow_sensitive": true}` |
+| ↳ `allow_sensitive` | Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data | `{"title": "Contract", "text": "x", "allow_sensitive": true}` |
 | `list_sources` | List the repository's current sources, newest first, archive last | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `para` | Only sources in this PARA group (project, area, resource, archive) | `{"para": "archive", "repo": "sample-project"}` |
@@ -415,5 +415,6 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `add_tags` | Tags to add | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
 | ↳ `remove_tags` | Tags to remove | `{"id": 7, "remove_tags": ["draft"]}` |
 | ↳ `task_id` | Task this source belongs to; 0 clears the link | `{"id": 7, "task_id": 0}` |
+| ↳ `allow_sensitive` | Set only after the user agreed to keep a title or summary that looks like secrets or personal data | `{"id": 7, "summary": "Contact: the supplier", "allow_sensitive": true}` |
 
 <!-- sb:end -->

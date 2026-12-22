@@ -73,8 +73,9 @@ material), archive (inactive; still searchable, ranked lower).
    `originals/<dossier folder>/` in the SecondBrain data directory. To use a different base
    directory, set `SB_ORIGINALS` to a folder outside any Git repository. sb keeps the same
    per-repository layout there. After copying the file, sb never opens it again.
-5. If the text looks like secrets or personal data, add_source refuses and lists the kinds. Ask the
-   user; only then repeat with allow_sensitive.
+5. If the text, title, summary or origin looks like secrets or personal data, add_source refuses and
+   lists the kinds; update_source does the same for a new title or summary. Ask the user; only then
+   repeat with allow_sensitive.
 6. The same origin stored again becomes a new revision; the same text twice is refused.
 
 Find and read: `sb kb search words`, `sb kb show ID [--chunk N] [--budget TOKENS]`, MCP search_sources
