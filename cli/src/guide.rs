@@ -16,6 +16,7 @@ Topics: sb guide <topic>
   tasks      working with tasks
   prepare    make tasks that wait for input ready for unattended work
   chat       take one task or work through eligible tasks in the current chat
+  orchestrate coordinate all open tasks from the current chat with subagents
   sources    add documents, notes and media to a repository and find them again
   rules      general and repository rules
   skills     skills kept in SecondBrain
@@ -116,8 +117,84 @@ Reuse answers and scoped approvals the owner has already given. If any decision 
 approval is outstanding, keep the task on hold and record what is missing. When the client
 lacks a structured question tool, ask numbered questions in chat and wait.
 
-MCP manages the queue and claims. The current chat agent performs the work. The separate
+MCP manages the queue and claims. The current chat agent performs the work. To delegate the tasks
+to subagents and coordinate them from the chat, use `sb orchestrate`. The separate
 unattended runner that launches fresh agent processes is `sb run`.
+";
+
+/// Printed by `sb orchestrate` after the task list, so it must stand on its own.
+pub(crate) const ORCHESTRATE: &str = "\
+Agent: when the user asked for `sb orchestrate`, you coordinate the open tasks of this repository
+from this chat. Settle everything with the owner first, then delegate the work to subagents and
+verify it. sb starts nothing itself. The parameters below are those of the MCP tools.
+
+Roles
+- You are the only one who talks to the owner, claims tasks, updates them and commits. Subagents
+  cannot ask the owner anything: they do not claim, commit, push or start other subagents, and
+  they report what is missing.
+- Only the owner decides and authorizes. The tracker, Git, files and other sessions are evidence.
+- If this client has no subagents, say so and offer `sb guide chat` instead.
+
+1. Analyze. Read get_context and get_rules, the repository instructions, Git status and every
+   open task with get_task. Compare the recorded state with the code and Git: work may be done
+   already, half done or out of date. Leave a live claim to its holder. If the checkout has
+   uncommitted changes, ask what to do with them before going on.
+
+2. Prepare every task before delegating any (`sb guide prepare`). Find what you can in the
+   repository, then ask the owner the open questions of all tasks together, with the structured
+   question tool, two or three options each and a recommendation. For each task settle the scope,
+   the acceptance criteria, the checks and the authorizations. Ask once for the whole round about
+   push, network, installs, deletions, external services, accounts and spending, and whether to
+   make one local commit per verified task on the current branch, naming that branch. Write the
+   answers in the Authorizations of each task: allow_commit covers only `sb run` and its own branch.
+   Check confirmed tasks for missing authorizations too. Save each task with prepare_task, as
+   ready or hold. Split a task that is too large for one assignment and link the parts with
+   blocked_by.
+
+3. Ask for the go-ahead. Show the order, the model for each task, the authorizations and the tasks
+   left out with the reason. Start only after the owner agrees. From here on, do not ask again
+   for what is already settled.
+
+4. Choose models. Your own model is the ceiling: never give a subagent a more capable one.
+   - Claude, from light to capable: haiku, sonnet, opus, fable. Use a light one for searches and
+     mechanical edits, a middle one for ordinary work, and your own level for design, security
+     and corrections that failed.
+   - For your own level leave the model out, so that the subagent inherits it: an alias can mean a
+     newer version than yours. Check that neither the agent definition nor
+     CLAUDE_CODE_SUBAGENT_MODEL selects a model above yours.
+   - With another provider, or if you cannot tell your own model, let subagents inherit it, unless
+     the owner named a lighter one.
+
+5. Work on one task at a time, in the order of ready_tasks, which you read again after each task.
+   Try a task once per round.
+   - Claim it with claim_task, a holder name unique to this chat and minutes: 240. A live claim
+     cannot be renewed, so choose a length that covers the whole task.
+   - Start a new subagent in this checkout with a complete assignment: goal, scope, files to read,
+     acceptance criteria, checks, authorizations and limits, and the report you expect (files
+     changed, checks run with their results, open points). Summarize the context it needs instead
+     of passing on the whole dossier. Tell it to stop and report if something is missing.
+   - Only one subagent writes at any time. Read-only research and reviews may run in parallel.
+
+6. Verify it yourself. Read the diff, compare it with the scope and the acceptance criteria, and
+   run the checks and the task's acceptance command again. A subagent's report is not evidence.
+   For risky or large changes add a separate read-only reviewer. Allow at most two corrections,
+   the second with a more capable model if one is left below or at your ceiling.
+
+7. Close it. If commits are authorized, follow the repository's own rules for commits and commit
+   only the files of this task on the current branch. Then record the evidence and set the task
+   done with update_task (`by`, `status: done`). If the commit is not authorized, or edits of a
+   failed task remain, leave them in place and start no other task that writes: the changes would
+   mix. Do not discard work without the owner's consent.
+
+8. When something is missing, do not guess and do not widen the scope. Record what is missing,
+   set needs_user, release the claim and go on with the next independent task, if step 7 allows
+   it. Add newly found work as a task with needs_user and leave it for the next preparation.
+
+9. Finish when no task can go on. Check the tracker, Git and the project's checks once more and
+   make sure you hold no claim. Update the context: read it, merge, then set_context. Report in the
+   owner's language: tasks done with their evidence, tasks left and why, checks, models used,
+   commits, limits. A finished round is not a finished project: call the project complete only
+   when no task is open.
 ";
 
 const TASKS: &str = "\
@@ -248,6 +325,7 @@ pub const TOPICS: &[&str] = &[
     "tasks",
     "prepare",
     "chat",
+    "orchestrate",
     "sources",
     "rules",
     "skills",
@@ -265,6 +343,7 @@ pub fn text(topic: Option<&str>) -> Result<String, String> {
         Some("tasks") => TASKS,
         Some("prepare") => PREPARE,
         Some("chat") => CHAT,
+        Some("orchestrate") => ORCHESTRATE,
         Some("sources") => SOURCES,
         Some("rules") => RULES,
         Some("skills") => SKILLS,
@@ -273,7 +352,7 @@ pub fn text(topic: Option<&str>) -> Result<String, String> {
         Some("mcp") => MCP,
         Some(other) => {
             return Err(format!(
-                "unknown topic '{other}'; use overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp"
+                "unknown topic '{other}'; use overview, commands, onboarding, tasks, prepare, chat, orchestrate, sources, rules, skills, run, check or mcp"
             ));
         }
     };

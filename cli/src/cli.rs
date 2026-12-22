@@ -143,6 +143,12 @@ pub enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// Print the open tasks and the guide for the chat agent to coordinate them with subagents
+    Orchestrate {
+        /// Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one)
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// Search context, decisions, tasks and sources
     Search {
         /// Words to search for in the dossiers
@@ -171,7 +177,7 @@ pub enum Cmd {
     },
     /// Explain the commands and workflows
     Guide {
-        /// overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp (default: overview)
+        /// overview, commands, onboarding, tasks, prepare, chat, orchestrate, sources, rules, skills, run, check or mcp (default: overview)
         #[arg(value_parser = values::topic(), ignore_case = true, hide_possible_values = true)]
         topic: Option<String>,
     },
@@ -900,6 +906,10 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
 ");
             }
             crate::prepare::instructions(&d, id)
+        }
+        Cmd::Orchestrate { repo } => {
+            let d = home.resolve_task_repo(repo.as_deref(), cwd)?;
+            crate::orchestrate::text(&d)
         }
         Cmd::Task { repo, cmd } => {
             let d = home.resolve_task_repo(repo.as_deref(), cwd)?;

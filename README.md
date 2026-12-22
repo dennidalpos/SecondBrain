@@ -39,6 +39,7 @@ Then run `sb start` to see the state of the project and the next steps.
 sb task add "Fix the login redirect" --body "Keep the requested return URL" --priority 2
 sb task ready          # what can start now
 sb run --dry-run       # preview an unattended run, nothing is executed
+sb orchestrate         # in a chat: the agent coordinates the open tasks with subagents
 sb check               # before every push
 ```
 

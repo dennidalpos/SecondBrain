@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Added
+- `sb orchestrate` prints the open tasks of a repository in four groups (ready, to prepare, claimed, waiting) and a guide that makes the agent of the current chat their coordinator: it prepares every task and collects the authorizations first, asks for one go-ahead, then delegates one writing task at a time to subagents, whose model is never above its own, and verifies the results. The command only reads and starts no process; the model ceiling is an instruction to the agent, which `sb` cannot enforce. The guide is also in `sb guide orchestrate` and MCP `get_guide`.
+
 ## [2.0.12] - 2026-12-22
 
 ### Changed

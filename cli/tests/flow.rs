@@ -527,6 +527,7 @@ fn tasks_of_another_repository_are_refused_inside_a_checkout() {
         &["task", "list", "--repo", "two"],
         &["task", "done", "1", "--repo", "github.com/owner/two"],
         &["prepare", "--repo", "two"],
+        &["orchestrate", "--repo", "two"],
     ] {
         let err = sb_err(&home, &one, args);
         assert!(
@@ -4401,6 +4402,94 @@ fn forget_skips_a_recorded_folder_that_now_belongs_to_another_repository() {
     // The fork still uses the folder, so its own dossier is refused.
     let err = sb_err(&home, &repo, &["forget", "github.com/o/fork"]);
     assert!(err.contains("still linked"), "{err}");
+}
+
+#[test]
+fn orchestrate_lists_every_open_task_once_and_prints_the_guide() {
+    let home = temp("orchestrate-home");
+    let repo = git_repo("https://example.invalid/fixtures/orchestrate.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let empty = sb(&home, &repo, &["orchestrate"]);
+    assert!(empty.contains("No open tasks"), "{empty}");
+    assert!(!empty.contains("go-ahead"), "{empty}");
+
+    for title in [
+        "Alpha ready",
+        "Bravo unprepared",
+        "Charlie claimed",
+        "Delta waiting",
+        "Echo blocked",
+        "Foxtrot closed",
+        "Golf blocked and unprepared",
+    ] {
+        sb(&home, &repo, &["task", "add", title]);
+    }
+    let store = Home { root: home.clone() };
+    let dossier = store.resolve_repo(None, &repo).unwrap();
+    for id in [1, 3, 4, 5] {
+        support::confirm(&store, &dossier, id);
+    }
+    sb(&home, &repo, &["task", "claim", "3", "--by", "someone"]);
+    sb(&home, &repo, &["task", "set", "4", "--blocked-by", "1"]);
+    sb(&home, &repo, &["task", "set", "5", "--status", "blocked"]);
+    sb(&home, &repo, &["task", "done", "6"]);
+    sb(&home, &repo, &["task", "set", "7", "--status", "blocked"]);
+
+    let before = dossier.tasks().unwrap();
+    let out = sb(&home, &repo, &["orchestrate"]);
+    assert_eq!(dossier.tasks().unwrap(), before, "the command only reads");
+
+    let guide = sb(&home, &repo, &["guide", "orchestrate"]);
+    let list = out
+        .strip_suffix(&guide)
+        .unwrap_or_else(|| panic!("the guide ends the output: {out}"));
+    assert!(list.starts_with("6 open task(s)"), "{list}");
+    let at = |text: &str| {
+        assert_eq!(list.matches(text).count(), 1, "{text}: {list}");
+        list.find(text).unwrap()
+    };
+    let order = [
+        at("Ready: 1"),
+        at("Alpha ready"),
+        at("To prepare with the owner: 2"),
+        at("Bravo unprepared"),
+        at("Golf blocked and unprepared"),
+        at("Claimed by an agent or a person: 1"),
+        at("Charlie claimed"),
+        at("Waiting ("),
+        at("Delta waiting"),
+        at("Echo blocked"),
+    ];
+    assert!(order.is_sorted(), "{list}");
+    assert!(!list.contains("Foxtrot"), "{list}");
+
+    // The rules the owner chose, and the same text through MCP.
+    let step = |text: &str| {
+        guide
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {guide}"))
+    };
+    assert!(step("Prepare every task before delegating any") < step("Ask for the go-ahead"));
+    assert!(step("Ask for the go-ahead") < step("Start a new subagent"));
+    step("never give a subagent a more capable one");
+    step("Only one subagent writes at any time");
+    let reply = mcp::handle(
+        &store,
+        &repo,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_guide", "arguments": {"topic": "orchestrate"}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        reply["result"]["content"][0]["text"].as_str().unwrap(),
+        guide
+    );
+
+    // Outside a checkout --repo chooses the repository.
+    assert_eq!(
+        sb(&home, &home, &["orchestrate", "--repo", "orchestrate"]),
+        out
+    );
 }
 
 #[test]

@@ -16,7 +16,7 @@ Each row shows a command or parameter, a short description and an example. Inden
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |
 | `sb commands` | List every command with its parameters and descriptions | `sb commands` |
 | `sb guide` | Explain the commands and workflows | `sb guide onboarding` |
-| ↳ `<TOPIC>` | overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp (default: overview) | `sb guide chat` |
+| ↳ `<TOPIC>` | overview, commands, onboarding, tasks, prepare, chat, orchestrate, sources, rules, skills, run, check or mcp (default: overview) | `sb guide chat` |
 | `sb completions` | Print a shell completion script for bash, zsh, fish, powershell or elvish | `sb completions powershell` |
 | ↳ `<SHELL>` | The shell to complete in (required) | `sb completions powershell` |
 
@@ -157,7 +157,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 
 ### Tasks
 
-<!-- sb:commands task prepare -->
+<!-- sb:commands task prepare orchestrate -->
 
 | Command or parameter | Description | Example |
 |---|---|---|
@@ -202,10 +202,14 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `<ID>` | Show one task instead of the whole queue | `sb prepare 7` |
 | ↳ `--json` | Print the queue as JSON | `sb prepare --json` |
 | ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb prepare --repo sample-project` |
+| `sb orchestrate` | Print the open tasks and the guide for the chat agent to coordinate them with subagents | `sb orchestrate` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb orchestrate --repo sample-project` |
 
 <!-- sb:end -->
 
 Use `sb prepare` to list tasks with incomplete interviews or open questions. An agent uses its structured question tool and saves the owner's answers with MCP `prepare_task`. Use `sb task prepare 7` to interview in a terminal. Confirm `ready` when every answer and authorization is settled, `hold` when anything is outstanding, or `cancel` to discard the interview. Use the `chat` guide to work through confirmed tasks.
+
+Use `sb orchestrate` in a chat to let its agent coordinate all open tasks: it prepares them with you first, then delegates them to subagents. [How it works](cli/README.md#coordinate-all-open-tasks-from-a-chat)
 
 ## Rules and skills
 
@@ -363,7 +367,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `text` | Non-blank current-state notes in Markdown (required) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | ↳ `if_empty` | Save initial context only if the dossier still has no context | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | `get_guide` | Explain SecondBrain workflows and commands | `{"topic": "chat"}` |
-| ↳ `topic` | overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp. Defaults to overview | `{"topic": "chat"}` |
+| ↳ `topic` | overview, commands, onboarding, tasks, prepare, chat, orchestrate, sources, rules, skills, run, check or mcp. Defaults to overview | `{"topic": "chat"}` |
 | `get_rules` | The general rules and the repository's own rules | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
 | `set_repo_rules` | Replace the repository's own rules (kept in the private dossier, not in the repository) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |

@@ -20,6 +20,11 @@ pub(crate) fn can_prepare(task: &Task, now: u64) -> bool {
                 && (task.claimed_until.is_some() || !task.interview_ready())))
 }
 
+/// Whether a task waits on a person and can be prepared now.
+pub(crate) fn needs_preparation(task: &Task, now: u64) -> bool {
+    (task.needs_user || !task.interview_ready()) && can_prepare(task, now)
+}
+
 fn ask(input: &mut dyn BufRead, output: &mut dyn Write, question: &str) -> Result<String> {
     write!(output, "{question}\n> ")?;
     output.flush()?;
@@ -251,7 +256,7 @@ pub(crate) fn save(
 pub(crate) fn queue(dossier: &Dossier) -> Result<Vec<Task>> {
     let now = crate::date::now_secs();
     let mut tasks = dossier.tasks()?;
-    tasks.retain(|t| (t.needs_user || !t.interview_ready()) && can_prepare(t, now));
+    tasks.retain(|t| needs_preparation(t, now));
     crate::ops::sort_open(&mut tasks);
     Ok(tasks)
 }

@@ -112,7 +112,7 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
             "protocolVersion": protocol,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "secondbrain", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": format!("SecondBrain managed directive version: {version}. Private project context, decisions and tasks. Call get_context at the start of work on a linked repository; pass `repo` (from list_repos) when the server does not run inside that repository. If the user wants to set up a repository with missing or empty context, read get_guide(topic: onboarding). To work through tasks in chat, read get_guide(topic: chat).")
+            "instructions": format!("SecondBrain managed directive version: {version}. Private project context, decisions and tasks. Call get_context at the start of work on a linked repository; pass `repo` (from list_repos) when the server does not run inside that repository. If the user wants to set up a repository with missing or empty context, read get_guide(topic: onboarding). To work through tasks in chat, read get_guide(topic: chat). To coordinate all open tasks with subagents, read get_guide(topic: orchestrate).")
             })
         }
         "ping" => json!({}),
@@ -422,7 +422,7 @@ fn tools() -> Vec<Value> {
         tool(
             "get_guide",
             "Explain SecondBrain workflows and commands.",
-            json!({"topic": {"type": "string", "description": "overview, commands, onboarding, tasks, prepare, chat, sources, rules, skills, run, check or mcp. Defaults to overview."}}),
+            json!({"topic": {"type": "string", "description": "overview, commands, onboarding, tasks, prepare, chat, orchestrate, sources, rules, skills, run, check or mcp. Defaults to overview."}}),
             &[],
         ),
         tool(

@@ -16,6 +16,7 @@ pub mod legacy;
 pub mod mcp;
 pub mod mcp_install;
 pub mod ops;
+mod orchestrate;
 pub mod portable;
 mod prepare;
 pub mod run;

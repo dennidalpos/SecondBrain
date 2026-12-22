@@ -134,6 +134,17 @@ Use `--needs-user` when a person must act or decide. Set an optional `--accept` 
 
 In a connected chat, ask the agent to run task 7 or work through the next 3 eligible tasks. The agent can load `get_guide` with `topic: "chat"` and claim each task immediately before doing the work. [MCP examples](../COMMANDS.md#mcp-tools)
 
+### Coordinate all open tasks from a chat
+
+Ask the agent in the chat to run `sb orchestrate`. It prints the open tasks in four groups (ready, to prepare, claimed, waiting) and the instructions that make that agent the coordinator:
+
+1. It analyzes every open task and asks you all outstanding questions and authorizations together, then saves the handoffs.
+2. It shows the order, the model for each task and what is left out, and waits for your go-ahead.
+3. It delegates one writing task at a time to a new subagent, checks the diff and runs the checks again. Read-only research and reviews may run in parallel.
+4. With your authorization it makes one local commit per verified task on the current branch. Tasks that turn out to need you are put on hold.
+
+Subagents use lighter models where the work allows it and never one above the coordinator's. This is an instruction to the agent: `sb` does not see which model a chat or its subagents use, so it cannot enforce it. The command only reads and starts no process. For fresh agent processes on a branch of their own, with the model fixed on the command line, use [`sb run`](../COMMANDS.md). The same instructions are in `sb guide orchestrate` and MCP `get_guide` with `topic: "orchestrate"`.
+
 ### Prepare a task for unattended work
 
 Run `sb task prepare <ID>` and answer one line per question. Provide the scope and acceptance criteria, then any checks, inputs, decisions or constraints. An optional acceptance command is saved for a future run. Press Enter to keep the existing command.

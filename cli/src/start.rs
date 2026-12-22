@@ -81,6 +81,10 @@ const GROUPS: &[Group] = &[
                 "prepare",
                 "List tasks waiting for input and how an agent interviews you to prepare them",
             ),
+            (
+                "orchestrate",
+                "Coordinate the open tasks from the current chat with subagents",
+            ),
             ("search", "Search context, decisions and tasks"),
             (
                 "kb",
