@@ -792,6 +792,99 @@ fn archive_moves_old_done_tasks_and_decisions_and_stays_searchable() {
 }
 
 #[test]
+fn export_says_how_many_archived_items_it_left_out() {
+    let home = temp("export-note");
+    let repo = git_repo("https://example.invalid/acme/export-note.git");
+    let other = git_repo("https://example.invalid/acme/export-note-other.git");
+    let files = temp("export-note-out");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &other, &["add", "--no-files"]);
+    for checkout in [&repo, &other] {
+        sb(&home, checkout, &["task", "add", "Old chore"]);
+        sb(&home, checkout, &["task", "done", "1"]);
+    }
+    sb(&home, &repo, &["task", "add", "Open chore"]);
+
+    // What the program writes to stdout and to stderr, which `sb` returns as one text.
+    let streams = |args: &[&str]| {
+        let output = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
+            .current_dir(&repo)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "sb {args:?}: {output:?}");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let file = |name: &str| files.join(name).to_str().unwrap().to_string();
+
+    // Nothing archived: no note anywhere.
+    let (_, err) = streams(&["export", "--format", "json"]);
+    assert_eq!(err, "");
+    for (format, name) in [("md", "before.md"), ("sqlite", "before.sbkb")] {
+        let (out, err) = streams(&["export", "--format", format, "--out", &file(name)]);
+        assert!(!out.contains("Left out") && err.is_empty(), "{out}{err}");
+    }
+
+    let home_handle = Home::resolve(Some(&home)).unwrap();
+    for checkout in [&repo, &other] {
+        let d = home_handle.resolve_repo(None, checkout).unwrap();
+        for (path, task) in d.task_files().unwrap() {
+            if !task.is_open() {
+                let text = fs::read_to_string(&path).unwrap();
+                let old = text.replace(&task.updated, "2020-01-01");
+                fs::write(&path, old).unwrap();
+            }
+        }
+        fs::write(
+            d.dir.join("decisions.md"),
+            "# Decisions\n\n- 2020-02-02: Old choice\n",
+        )
+        .unwrap();
+        sb(&home, checkout, &["task", "archive", "--older-than", "30"]);
+    }
+
+    let note = "Left out 1 archived task(s) and 1 archived decision(s).\n";
+    for format in ["md", "json"] {
+        let args = ["export", "--format", format];
+        let (out, err) = streams(&args);
+        assert_eq!(err, note);
+        assert_eq!(out, sb(&home, &repo, &args));
+        assert!(!out.contains("Left out"), "{out}");
+        if format == "json" {
+            serde_json::from_str::<serde_json::Value>(&out).unwrap();
+        }
+    }
+
+    for (format, name) in [("json", "after.json"), ("sqlite", "after.sbkb")] {
+        let (out, err) = streams(&["export", "--format", format, "--out", &file(name)]);
+        assert!(out.starts_with("Wrote ") && out.ends_with(note), "{out}");
+        assert_eq!(err, "");
+    }
+
+    let (out, err) = streams(&["export", "--all"]);
+    assert_eq!(
+        err,
+        "Left out 2 archived task(s) and 2 archived decision(s).\n"
+    );
+    assert!(!out.contains("Left out"), "{out}");
+
+    // An archive that cannot be read is reported, and the export still succeeds.
+    let args = ["export", "--format", "json"];
+    let (before, _) = streams(&args);
+    let d = home_handle.resolve_repo(None, &repo).unwrap();
+    fs::write(d.dir.join("decisions-archive.md"), [0xff, 0xfe, 0xff]).unwrap();
+    let (out, err) = streams(&args);
+    assert_eq!(out, before);
+    assert!(err.contains("could not be counted"), "{err}");
+}
+
+#[test]
 fn start_menus_and_command_list_run_in_the_binary() {
     // In-process tests run on large test-thread stacks; the binary must not overflow its own.
     let directory = temp("start-menus-binary");

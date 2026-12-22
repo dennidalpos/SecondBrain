@@ -1396,7 +1396,8 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 let file = cwd.join(file);
                 portable::ensure_outside_repo(&home, &file)?;
                 let d = home.resolve_repo(repo.as_deref(), cwd)?;
-                return kb::export_pack(&d, &file);
+                let message = kb::export_pack(&d, &file)?;
+                return Ok(message + &portable::left_out_note(std::slice::from_ref(&d)));
             }
             let dossiers = if all {
                 home.dossiers()?
@@ -1404,15 +1405,20 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 vec![home.resolve_repo(repo.as_deref(), cwd)?]
             };
             let text = portable::export(&dossiers, &format)?;
+            let note = portable::left_out_note(&dossiers);
             match out {
-                None => Ok(text),
+                None => {
+                    // Standard output carries the export alone, for pipes and JSON readers.
+                    eprint!("{note}");
+                    Ok(text)
+                }
                 Some(file) => {
                     let file = cwd.join(file);
                     portable::ensure_outside_repo(&home, &file)?;
                     crate::store::write_new(&file, &text)?;
                     Ok(format!(
                         "Wrote {}
-",
+{note}",
                         file.display()
                     ))
                 }

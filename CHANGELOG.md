@@ -9,6 +9,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - A task that leaves `doing` has no holder any more, whoever changes its status. Before, a task closed or reopened without naming the holder was still listed as held and could not be claimed again until the lease ran out.
 
 ### Fixed
+- `sb export` says how many archived tasks and decisions it left out. Before, they were missing from the Markdown, JSON and pack exports without a word.
 - `sb export --format sqlite` leaves out an origin that is a path in a home folder and says how many it left out. Before, `sb kb add` accepted such an origin, but the import of the pack refused all of it.
 - `sb add`, `sb rules sync` and `sb unlink` leave an `AGENTS.md` alone when its SecondBrain markers are damaged or doubled, and say so. Before, the text a person had written between such markers was deleted.
 - Sources added or changed at the same time by several clients no longer overwrite each other's tags or other changes.
