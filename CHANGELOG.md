@@ -29,6 +29,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb unlink` and `sb doctor --fix` update the recorded checkouts under the dossier lock, so a checkout added meanwhile is kept.
 - `sb task archive` keeps decision lines without a date. Some of them counted as older than any date.
 - `sb search` also finds archived tasks and decisions when the search index cannot be used.
+- `sb search` and MCP `search` say in the first line when the search index could not be used, and still list the hits from the sources. Before, they searched for the whole text of the query and left out the sources without a word.
 - On Linux, two checkouts whose folders differ only in upper and lower case are recorded separately.
 - Programs are no longer looked up in the current folder when `PATH` has an empty or relative entry.
 

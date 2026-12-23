@@ -12,6 +12,11 @@ use std::time::Duration;
 
 const CONTEXT_TASK_LIMIT: usize = 30;
 const SEARCH_LIMIT: usize = 50;
+
+/// The first line of a search that was answered without the index.
+const INDEX_BUSY: &str = "The search index could not be used because another sb process is using it, so the context, decisions and tasks were searched for the whole text of the query. Try again later.";
+const INDEX_UNUSABLE: &str = "The search index could not be used, so the context, decisions and tasks were searched for the whole text of the query. Run `sb doctor` to check the index.";
+
 /// `sb context --compact` without a budget.
 pub const COMPACT_BUDGET: usize = 1500;
 /// A state larger than this many tokens is worth compacting (doctor warns).
@@ -452,6 +457,10 @@ pub fn repos_text(home: &Home) -> Result<String> {
 }
 
 pub fn search_text(dossiers: &[Dossier], query: &str) -> Result<String> {
+    Ok(format_hits(plain_hits(dossiers, query)?, query))
+}
+
+fn plain_hits(dossiers: &[Dossier], query: &str) -> Result<Vec<String>> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Err(anyhow!("the search text is empty"));
@@ -465,7 +474,26 @@ pub fn search_text(dossiers: &[Dossier], query: &str) -> Result<String> {
             Err(error) => return Err(error),
         }
     }
-    Ok(format_hits(hits, query))
+    Ok(hits)
+}
+
+/// The best sources of each dossier. They have an index of their own, in the dossier's `kb.db`,
+/// so this needs no index lock.
+fn source_hits(dossiers: &[Dossier], query: &str) -> Vec<String> {
+    let mut hits = Vec::new();
+    for d in dossiers.iter().filter(|d| d.is_stored()) {
+        if let Ok(found) = crate::kb::search(d, query, None, 3)
+            // Forgotten by another process while it was searched.
+            && d.is_stored()
+        {
+            hits.extend(
+                found
+                    .iter()
+                    .map(|h| format!("{} {}", d.meta.identity, crate::kb::hit_line(h))),
+            );
+        }
+    }
+    hits
 }
 
 /// The lines of one dossier that contain `q`, which is in lower case.
@@ -531,8 +559,9 @@ fn format_hits(hits: Vec<String>, query: &str) -> String {
 }
 
 /// Ranked search (SQLite FTS5, BM25). If the index is damaged it is rebuilt once; if it still
-/// fails, the plain substring search answers instead. An index that cannot be
-/// locked is not damaged: it is left alone and the plain search answers without a second wait.
+/// fails, the plain substring search and the sources answer instead, after a line that says so.
+/// An index that cannot be locked is not damaged: it is left alone and the plain search answers
+/// without a second wait.
 pub fn search(home: &Home, dossiers: &[Dossier], query: &str) -> Result<String> {
     search_within(home, dossiers, query, index::LOCK_WAIT)
 }
@@ -546,29 +575,35 @@ pub(crate) fn search_within(
     if query.trim().is_empty() {
         return Err(anyhow!("the search text is empty"));
     }
+    // Only punctuation: no index can look for it, so nothing is wrong with this one.
+    if index::terms(query).is_empty() {
+        return search_text(dossiers, query);
+    }
+    let mut busy = false;
     for attempt in 0..2 {
         match index::search_within(home, dossiers, query, wait) {
             Ok(mut hits) => {
-                for d in dossiers {
-                    if let Ok(found) = crate::kb::search(d, query, None, 3) {
-                        hits.extend(
-                            found
-                                .iter()
-                                .map(|h| format!("{} {}", d.meta.identity, crate::kb::hit_line(h))),
-                        );
-                    }
-                }
+                hits.extend(source_hits(dossiers, query));
                 return Ok(format_hits(hits, query));
             }
             Err(error) if attempt == 0 && !index::is_not_locked(&error) => {
-                if index::reset_within(home, wait).is_err_and(|e| index::is_not_locked(&e)) {
+                if let Err(error) = index::reset_within(home, wait)
+                    && index::is_not_locked(&error)
+                {
+                    busy = index::is_busy(&error);
                     break;
                 }
             }
-            Err(_) => break,
+            Err(error) => {
+                busy = index::is_busy(&error);
+                break;
+            }
         }
     }
-    search_text(dossiers, query)
+    let mut hits = plain_hits(dossiers, query)?;
+    hits.extend(source_hits(dossiers, query));
+    let notice = if busy { INDEX_BUSY } else { INDEX_UNUSABLE };
+    Ok(format!("{notice}\n{}", format_hits(hits, query)))
 }
 
 pub(crate) fn read_link_file(path: &Path) -> Result<Option<String>> {

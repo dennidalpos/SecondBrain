@@ -54,6 +54,13 @@ pub(crate) fn is_not_locked(error: &anyhow::Error) -> bool {
     error.downcast_ref::<NotLocked>().is_some()
 }
 
+/// True when another process held the index lock for the whole wait.
+pub(crate) fn is_busy(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<NotLocked>()
+        .is_some_and(|e| e.error.is_none())
+}
+
 /// The index lock, released when dropped. The OS also releases it when the process ends.
 /// A second handle in the same process waits like any other: never ask for it while holding it.
 #[must_use]
@@ -309,6 +316,9 @@ mod tests {
     const GONE: &str = "example.invalid/team/gone";
     const KEPT: &str = "example.invalid/team/kept";
     const NOW: Duration = Duration::ZERO;
+    const BUSY: &str =
+        "The search index could not be used because another sb process is using it, ";
+    const UNUSABLE: &str = "The search index could not be used, so ";
 
     /// A data folder with two dossiers, each with a word of its own in its context.
     fn home(name: &str) -> Home {
@@ -327,6 +337,23 @@ mod tests {
                 .unwrap();
         }
         home
+    }
+
+    fn add_source(home: &Home, d: &Dossier, text: &str) {
+        let new = crate::kb::NewSource {
+            title: "Notes",
+            text,
+            kind: None,
+            origin: None,
+            original: None,
+            para: None,
+            tags: Vec::new(),
+            summary: None,
+            task: None,
+            by: None,
+            allow_sensitive: false,
+        };
+        crate::kb::add(home, d, new).unwrap();
     }
 
     fn index_holds(home: &Home, word: &str) -> bool {
@@ -610,6 +637,7 @@ mod tests {
         fs::create_dir(lock_path(&home)).unwrap();
         assert!(is_not_locked(&check(&home).unwrap_err()));
         let out = ops::search(&home, &loaded, "sharedword").unwrap();
+        assert!(out.starts_with(UNUSABLE), "{out}");
         assert!(out.contains(KEPT), "{out}");
         assert!(ops::forget(&home, GONE, &home.root, false).is_err());
         assert!(home.find(GONE).unwrap().is_some());
@@ -672,6 +700,92 @@ mod tests {
         drop(held);
         ops::search(&home, &loaded, "freshmarmot").unwrap();
         assert!(index_holds(&home, "freshmarmot"));
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn a_search_without_the_index_says_so_and_finds_the_sources() {
+        let home = home("notice");
+        let loaded = home.dossiers().unwrap();
+        let kept = loaded.iter().find(|d| d.meta.identity == KEPT).unwrap();
+        add_source(&home, kept, "The sharedword of the source.");
+        let ask = |query: &str| ops::search_within(&home, &loaded, query, NOW).unwrap();
+        let expected = |out: &str, notice: &str| {
+            let lines: Vec<_> = out.lines().collect();
+            assert_eq!(lines.len(), 4, "{out}");
+            assert!(lines[0].starts_with(notice), "{out}");
+            assert!(lines[1..3].iter().all(|l| l.contains(" context: ")));
+            assert!(lines[3].starts_with(&format!("{KEPT} src#1 ")), "{out}");
+        };
+        let normal = ask("sharedword");
+        assert_eq!(normal.lines().count(), 3, "{normal}");
+        assert!(!normal.contains("search index"), "{normal}");
+        assert_eq!(ask("absentword"), "Nothing found for 'absentword'.\n");
+
+        let held = lock_exclusive(&home, LOCK_WAIT).unwrap();
+        let out = ask("sharedword");
+        expected(&out, BUSY);
+        assert!(out.lines().next().unwrap().ends_with("Try again later."));
+        let out = ask("absentword");
+        assert!(out.starts_with(BUSY), "{out}");
+        assert!(out.ends_with("\nNothing found for 'absentword'.\n"));
+
+        // The notice is no hit: it neither counts nor is cut.
+        let many = "sharedword\n".repeat(60);
+        kept.set_context(&many).unwrap();
+        let out = ask("sharedword");
+        assert!(out.starts_with(BUSY), "{out}");
+        assert_eq!(out.lines().count(), 52, "{out}");
+        assert!(out.contains("... 12 more results"), "{out}");
+        kept.set_context("sharedword\n").unwrap();
+        drop(held);
+
+        // A folder in place of the index can be neither opened nor removed as a file.
+        reset(&home).unwrap();
+        fs::create_dir(path(&home)).unwrap();
+        let out = ask("sharedword");
+        expected(&out, UNUSABLE);
+        assert!(out.lines().next().unwrap().contains("`sb doctor`"));
+        assert!(!out.contains(&home.root.display().to_string()), "{out}");
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn a_search_without_the_index_leaves_out_the_sources_of_a_deleted_dossier() {
+        let home = home("notice-deleted");
+        let loaded = home.dossiers().unwrap();
+        for d in &loaded {
+            add_source(&home, d, "The sharedword of the source.");
+        }
+        let gone = loaded.iter().find(|d| d.meta.identity == GONE).unwrap();
+        let held = lock_exclusive(&home, LOCK_WAIT).unwrap();
+
+        // Halfway through the deletion: the sources are still there.
+        fs::remove_file(gone.dir.join("repo.json")).unwrap();
+        let out = ops::search_within(&home, &loaded, "sharedword", NOW).unwrap();
+        assert!(out.contains(&format!("{KEPT} src#1 ")), "{out}");
+        assert!(!out.contains(GONE), "{out}");
+
+        fs::remove_dir_all(&gone.dir).unwrap();
+        let out = ops::search_within(&home, &loaded, "sharedword", NOW).unwrap();
+        assert!(!out.contains(GONE), "{out}");
+        assert!(!gone.dir.exists());
+        drop(held);
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn a_query_of_punctuation_does_not_blame_the_index() {
+        let home = home("punctuation");
+        let loaded = home.dossiers().unwrap();
+        loaded[0].set_context("one -> two\n").unwrap();
+        search(&home, &loaded, "one").unwrap();
+        let out = ops::search_within(&home, &loaded, "->", NOW).unwrap();
+        assert_eq!(
+            out,
+            format!("{} context: one -> two\n", loaded[0].meta.identity)
+        );
+        assert!(path(&home).is_file());
         fs::remove_dir_all(&home.root).unwrap();
     }
 

@@ -181,8 +181,11 @@ fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
     if !create && !file.exists() {
         return Ok(None);
     }
-    let mut conn =
-        Connection::open(&file).with_context(|| format!("opening {}", file.display()))?;
+    let mut flags = OpenFlags::default();
+    // `sb forget` may delete the file after the check above: do not put an empty one back.
+    flags.set(OpenFlags::SQLITE_OPEN_CREATE, create);
+    let mut conn = Connection::open_with_flags(&file, flags)
+        .with_context(|| format!("opening {}", file.display()))?;
     conn.busy_timeout(Duration::from_secs(10))?;
     conn.execute_batch(&format!(
         "PRAGMA journal_mode = WAL;

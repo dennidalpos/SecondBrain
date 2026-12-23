@@ -3649,6 +3649,19 @@ fn mcp_sources_round_trip() {
     assert!(err && text.contains("absolute"), "{text}");
     let (err, text) = tool("get_source", json!({"id": 99}));
     assert!(err && text.contains("no source #99"), "{text}");
+    // Without a usable index the answer says so and still lists the sources.
+    let (err, text) = tool("search", json!({"query": "beta friday"}));
+    assert!(!err && !text.contains("search index"), "{text}");
+    for file in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = fs::remove_file(home.join(file));
+    }
+    fs::create_dir(home.join("index.db")).unwrap();
+    let (err, text) = tool("search", json!({"query": "beta friday"}));
+    assert!(
+        !err && text.starts_with("The search index could not be used, "),
+        "{text}"
+    );
+    assert!(text.contains("src#1 [archive] Meeting notes"), "{text}");
 }
 
 #[test]
