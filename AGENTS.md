@@ -56,6 +56,10 @@ On Windows a replacement or deletion that another program can block for a moment
 
 In `cli/src/kb.rs` a change to the sources starts its transaction with `TransactionBehavior::Immediate` and reads through that transaction. `get` and the other functions that call `connect` open a second connection, and `connect` always writes: called inside the transaction they wait for its lock and fail with "database is locked". Every new free-text field of a source goes through `refuse_sensitive`, on add and on update.
 
+A file, database or program that cannot be read is an error, never the same as an empty or missing one: `unwrap_or_default()` or `.ok()` on such a read can make a check pass or a repair delete data. Use `store::read_optional`, where only a missing file is `None`, and `git::work_tree` instead of `git::repo_root` where "not a repository" leads to a change.
+
+To check that a new test catches the old mistake, run it against the earlier source, or a source with the mistake put back, in a scratch copy with its own `CARGO_TARGET_DIR`: a shared build folder can reuse the changed program. Stop when making the copy or entering it fails, so that nothing is written to the checkout.
+
 When reviewing a change here, also check: files are written with `store::write_atomic`; `VERSION`, `cli/Cargo.toml` and `CHANGELOG.md` change together; the two skill folders stay identical; `COMMANDS.md` and the READMEs match the commands.
 
 ## Agent workflow
