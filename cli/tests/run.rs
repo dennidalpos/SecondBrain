@@ -375,6 +375,7 @@ fn run_commits_done_work_on_its_own_branch() {
         &repo,
         RunOptions {
             task: Some(2),
+            all: false,
             ..opts(cmd("write done"))
         },
         &mut |_| {},
@@ -1129,6 +1130,180 @@ fn a_dry_run_lists_what_each_task_may_run() {
         )),
         "{plan}"
     );
+}
+
+/// A repository with one ready task, for the option refusals.
+fn one_ready_task(remote: &str) -> (PathBuf, PathBuf, secondbrain::store::Dossier) {
+    let (repo, home_dir) = repo_with_home(&format!("https://example.invalid/owner/{remote}.git"));
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home
+        .create(&format!("example.invalid/owner/{remote}"))
+        .unwrap();
+    dossier.add_task("Wait", "", None, false).unwrap();
+    support::confirm(&home, &dossier, 1);
+    (repo, home_dir, dossier)
+}
+
+/// Nothing was branched and task #1 was not claimed.
+fn assert_untouched(repo: &Path, dossier: &secondbrain::store::Dossier, case: &str) {
+    assert_eq!(
+        git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "main",
+        "{case}"
+    );
+    assert_eq!(git(repo, &["branch", "--list", "sb/run-*"]), "", "{case}");
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Todo, "{case}");
+    assert_eq!(task.claimed_by, None, "{case}");
+}
+
+#[test]
+fn options_a_run_would_ignore_are_refused_before_it_branches() {
+    let (repo, home_dir, dossier) = one_ready_task("refused");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    // A program that does not exist: no agent can start, even if a refusal is missing.
+    let agent = || Some("sb-no-such-agent".to_string());
+    for (expected, options) in [
+        (
+            "--limit must be at least 1",
+            RunOptions {
+                limit: Some(0),
+                all: false,
+                ..opts(agent())
+            },
+        ),
+        (
+            "--task and --all cannot be used together",
+            RunOptions {
+                task: Some(1),
+                ..opts(agent())
+            },
+        ),
+        (
+            "--model and --effort do not apply to --agent-cmd",
+            RunOptions {
+                model: Some("opus".into()),
+                ..opts(agent())
+            },
+        ),
+        (
+            "--model and --effort do not apply to --agent-cmd",
+            RunOptions {
+                effort: Some("high".into()),
+                dry_run: true,
+                ..opts(agent())
+            },
+        ),
+    ] {
+        let error = run::run(&home, &repo, options, &mut |_| {}).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert_untouched(&repo, &dossier, expected);
+    }
+}
+
+#[test]
+fn the_command_line_refuses_options_that_a_run_would_ignore() {
+    let (repo, home_dir, dossier) = one_ready_task("refused-cli");
+    // As above, the custom command does not exist.
+    let custom = ["--agent-cmd", "sb-no-such-agent"];
+    for (args, expected) in [
+        (
+            vec!["--limit", "0"],
+            "invalid value '0' for '--limit <LIMIT>'",
+        ),
+        (
+            vec!["--all", "--timeout", "0"],
+            "invalid value '0' for '--timeout <TIMEOUT>'",
+        ),
+        (vec!["--task", "1", "--all"], "cannot be used with"),
+        (vec!["--all", "--model", "opus"], "cannot be used with"),
+        (vec!["--all", "--effort", "high"], "cannot be used with"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .arg("--home")
+            .arg(&home_dir)
+            .arg("run")
+            .args(custom)
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(err.contains(expected), "{args:?}: {err}");
+        assert_untouched(&repo, &dossier, &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn a_dry_run_refuses_the_model_and_effort_that_a_run_refuses() {
+    let (repo, home_dir, dossier) = one_ready_task("dry-model");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    let dry = |agent: Option<&str>, model: Option<&str>, effort: Option<&str>| {
+        run::run(
+            &home,
+            &repo,
+            RunOptions {
+                agent: agent.map(str::to_string),
+                model: model.map(str::to_string),
+                effort: effort.map(str::to_string),
+                dry_run: true,
+                ..opts(None)
+            },
+            &mut |_| {},
+        )
+    };
+    for (agent, model, effort, expected) in [
+        (
+            "claude",
+            Some("gpt-6-sol"),
+            None,
+            "model 'gpt-6-sol' is not one sb knows for claude (",
+        ),
+        (
+            "codex",
+            None,
+            Some("extreme"),
+            "effort 'extreme' is not one sb knows for codex (",
+        ),
+        (
+            "gemini",
+            None,
+            Some("high"),
+            "gemini has no effort setting; leave --effort out",
+        ),
+    ] {
+        let error = dry(Some(agent), model, effort).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert_untouched(&repo, &dossier, expected);
+    }
+    for (agent, model, effort) in [
+        (None, None, None),
+        (Some("claude"), None, None),
+        (Some("CLAUDE"), Some("opus"), Some("high")),
+        (Some("codex"), Some("default"), None),
+        (Some("claude"), None, Some("low")),
+    ] {
+        let plan = dry(agent, model, effort).unwrap();
+        assert!(plan.starts_with("1 task(s) would run"), "{plan}");
+    }
+}
+
+#[test]
+fn the_documented_run_commands_still_parse() {
+    use clap::Parser;
+    for line in [
+        "sb run --dry-run",
+        "sb run --agent claude --model sonnet --effort high --limit 3 --timeout 30 --rounds 2",
+        "sb run --agent-cmd my-agent --task 12",
+        "sb run --agent-cmd my-agent --all --rounds 1",
+        "sb run --task 1 --dry-run",
+        "sb run --task 7 --agent codex --model default",
+    ] {
+        secondbrain::cli::Cli::try_parse_from(line.split_whitespace())
+            .unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
 }
 
 #[test]

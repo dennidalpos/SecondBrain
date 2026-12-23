@@ -186,6 +186,37 @@ pub struct Choices {
     pub count: Option<usize>,
 }
 
+/// The model to put on the command line of `agent` for `--model m`; `None` for `default`.
+/// Refuses a name that is not listed, for a run and for its dry run alike.
+fn chosen_model(agent: &str, m: &str) -> Result<Option<String>> {
+    let (models, _) = provider_choices(agent);
+    if m == DEFAULT_MODEL {
+        Ok(None)
+    } else if models.contains(&m) {
+        Ok(Some(m.to_string()))
+    } else {
+        bail!(
+            "model '{m}' is not one sb knows for {agent} ({}, or {DEFAULT_MODEL})",
+            models.join(", ")
+        )
+    }
+}
+
+/// Refuses `--effort e` for an agent without that setting or for a level that is not listed.
+fn chosen_effort(agent: &str, e: &str) -> Result<String> {
+    let (_, efforts) = provider_choices(agent);
+    if efforts.is_empty() {
+        bail!("{agent} has no effort setting; leave --effort out");
+    }
+    if !efforts.contains(&e) {
+        bail!(
+            "effort '{e}' is not one sb knows for {agent} ({})",
+            efforts.join(", ")
+        );
+    }
+    Ok(e.to_string())
+}
+
 /// Decides model, effort and number of tasks for a known agent. In a terminal missing choices
 /// are asked through `ask(question, options) -> answer`; without one they must be flags.
 pub fn resolve_choices(
@@ -199,12 +230,7 @@ pub fn resolve_choices(
     let list = |v: &[&str]| v.join(", ");
 
     let model = match &opts.model {
-        Some(m) if m == DEFAULT_MODEL => None,
-        Some(m) if models.contains(&m.as_str()) => Some(m.clone()),
-        Some(m) => bail!(
-            "model '{m}' is not one sb knows for {agent} ({}, or {DEFAULT_MODEL})",
-            list(models)
-        ),
+        Some(m) => chosen_model(agent, m)?,
         None if interactive => {
             let mut options: Vec<String> = models.iter().map(|s| s.to_string()).collect();
             options.push(DEFAULT_MODEL.into());
@@ -218,12 +244,7 @@ pub fn resolve_choices(
     };
 
     let effort = match &opts.effort {
-        Some(_) if efforts.is_empty() => bail!("{agent} has no effort setting; leave --effort out"),
-        Some(e) if efforts.contains(&e.as_str()) => Some(e.clone()),
-        Some(e) => bail!(
-            "effort '{e}' is not one sb knows for {agent} ({})",
-            list(efforts)
-        ),
+        Some(e) => Some(chosen_effort(agent, e)?),
         None if interactive && !efforts.is_empty() => {
             let mut options: Vec<String> = efforts.iter().map(|s| s.to_string()).collect();
             options.push("default".into());
@@ -1397,6 +1418,17 @@ pub fn run(
     opts: RunOptions,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    // Options that would be ignored are refused before anything is read or changed. The command
+    // line refuses them already; these checks are for callers of the library.
+    if opts.limit == Some(0) {
+        bail!("--limit must be at least 1");
+    }
+    if opts.task.is_some() && opts.all {
+        bail!("--task and --all cannot be used together");
+    }
+    if opts.agent_cmd.is_some() && (opts.model.is_some() || opts.effort.is_some()) {
+        bail!("--model and --effort do not apply to --agent-cmd, which chooses its own model");
+    }
     let d = home.resolve_repo(None, cwd)?;
     let (root, _) = ops::checkout(cwd)?;
     let root_path = PathBuf::from(&root);
@@ -1420,6 +1452,15 @@ pub fn run(
         );
     }
     if opts.dry_run {
+        // A dry run asks nothing and needs no model, but refuses what a real run would refuse.
+        if let Some(agent) = opts.agent.as_deref().map(str::to_lowercase) {
+            if let Some(model) = &opts.model {
+                chosen_model(&agent, model)?;
+            }
+            if let Some(effort) = &opts.effort {
+                chosen_effort(&agent, effort)?;
+            }
+        }
         if let Some(limit) = configured_limit {
             tasks.truncate(limit);
         }

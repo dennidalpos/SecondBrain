@@ -209,17 +209,17 @@ pub enum Cmd {
         /// claude, codex or gemini (asked when omitted)
         #[arg(long, value_parser = values::agent(), ignore_case = true, hide_possible_values = true)]
         agent: Option<String>,
-        /// Any other agent: a command that reads the prompt on standard input. Like a known agent it needs --task, --limit or --all (asked for in a terminal)
-        #[arg(long, conflicts_with = "agent")]
+        /// Any other agent: a command that reads the prompt on standard input. Like a known agent it needs --task, --limit or --all (asked for in a terminal). It chooses its own model, so --model and --effort are refused
+        #[arg(long, conflicts_with_all = ["agent", "model", "effort"])]
         agent_cmd: Option<String>,
         /// Run only this task
         #[arg(long)]
         task: Option<u32>,
-        /// Run at most this many tasks
-        #[arg(long)]
+        /// Run at most this many tasks (1 or more)
+        #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: Option<usize>,
         /// Run every ready task
-        #[arg(long, conflicts_with = "limit")]
+        #[arg(long, conflicts_with_all = ["limit", "task"])]
         all: bool,
         /// Model for a known agent, or "default" for the provider's own (asked for in a terminal, required otherwise)
         #[arg(long)]
@@ -227,8 +227,8 @@ pub enum Cmd {
         /// Effort level for Claude or Codex: low, medium, high, xhigh or max
         #[arg(long)]
         effort: Option<String>,
-        /// Timeout in minutes for each agent invocation or acceptance check
-        #[arg(long, default_value_t = 30)]
+        /// Timeout in minutes (1 or more) for each agent invocation or acceptance check
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..))]
         timeout: u64,
         /// Maximum implementation rounds from 1 to 10 (default 2 for built-in agents). Use 0 for a single pass without review (default for custom commands)
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
