@@ -781,3 +781,69 @@ fn reports_agent_files_it_cannot_read_or_that_lost_their_import() {
     assert!(has(&found, State::Manual, "cannot read"), "{found:?}");
     assert!(repo.join("AGENTS.md").is_dir());
 }
+
+#[test]
+fn removes_an_index_with_text_of_a_deleted_dossier() {
+    let home = temp("home");
+    let gone = git_repo("https://github.com/acme/index-gone.git");
+    let kept = git_repo("https://github.com/acme/index-kept.git");
+    sb(&home, &gone, &["init"]);
+    for (repo, title) in [(&gone, "zanzibarquokka"), (&kept, "platypuslantern")] {
+        sb(&home, repo, &["add"]);
+        sb(&home, repo, &["task", "add", title]);
+    }
+    let about_index = |fix| -> Vec<_> {
+        let mut found = check(&home, &dirs(), fix);
+        found.retain(|f| f.scope == "search index");
+        found
+    };
+    let index = home.join("index.db");
+    let lock = home.join(".lock");
+
+    // Without an index there is nothing to say, and a check creates neither file.
+    assert!(about_index(false).is_empty());
+    assert!(!index.exists() && !lock.exists());
+
+    sb(&home, &kept, &["search", "platypuslantern"]);
+    assert!(index.is_file());
+    assert!(about_index(false).is_empty());
+
+    // An unreadable dossier would look deleted, so nothing is said about the index.
+    let meta = dossier(&home, "github.com/acme/index-gone")
+        .dir
+        .join("repo.json");
+    let text = fs::read_to_string(&meta).unwrap();
+    fs::write(&meta, "not JSON").unwrap();
+    assert!(about_index(true).is_empty());
+    assert!(index.is_file());
+    fs::write(&meta, text).unwrap();
+    assert!(about_index(false).is_empty());
+
+    // A folder without repo.json is what Git leaves of a dossier deleted on another machine.
+    fs::remove_file(&meta).unwrap();
+    let found = about_index(false);
+    assert!(
+        has(&found, State::Fixable, "still holds text of 1 dossier(s)"),
+        "{found:?}"
+    );
+
+    // As an earlier version left it: the dossier is gone, its text is still in the index.
+    fs::remove_dir_all(meta.parent().unwrap()).unwrap();
+    let found = about_index(false);
+    assert!(
+        has(&found, State::Fixable, "still holds text of 1 dossier(s)"),
+        "{found:?}"
+    );
+    assert!(index.is_file());
+    let fixed = about_index(true);
+    assert!(
+        has(&fixed, State::Fixed, "still holds text of 1 dossier(s)"),
+        "{fixed:?}"
+    );
+    for file in ["index.db", "index.db-wal", "index.db-shm"] {
+        assert!(!home.join(file).exists(), "{file} is still there");
+    }
+
+    assert!(sb(&home, &kept, &["search", "platypuslantern"]).contains("index-kept"));
+    assert!(about_index(false).is_empty());
+}

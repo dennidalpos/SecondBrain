@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use std::path::Path;
 
 /// Lines every data folder keeps out of Git: temporary files, the rebuildable search index,
-/// the task lock, the local run logs (they hold prompts and agent output) and the Gemini policy
+/// the task and index locks, the local run logs (they hold prompts and agent output) and the Gemini policy
 /// files written for each run.
 pub const IGNORE_LINES: &[&str] = &[
     "*.tmp",

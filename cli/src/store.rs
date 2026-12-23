@@ -266,7 +266,9 @@ impl Home {
                 {
                     continue;
                 }
-                Some("index.db" | "index.db-wal" | "index.db-shm") if kind.is_file() => continue,
+                Some(".lock" | "index.db" | "index.db-wal" | "index.db-shm") if kind.is_file() => {
+                    continue;
+                }
                 Some("skills") if kind.is_dir() && crate::skills::only_bundled_defaults(&path)? => {
                     continue;
                 }
@@ -601,6 +603,11 @@ impl Dossier {
             dir: dir.to_path_buf(),
             meta,
         })
+    }
+
+    /// False once the dossier has been deleted, for example by `sb forget` in another process.
+    pub(crate) fn is_stored(&self) -> bool {
+        self.dir.join("repo.json").is_file()
     }
 
     pub(crate) fn meta_files(&self) -> Result<[(PathBuf, String); 2]> {

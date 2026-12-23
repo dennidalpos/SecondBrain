@@ -2,11 +2,13 @@
 
 use crate::block;
 use crate::git;
+use crate::index;
 use crate::store::{Dossier, Home, write_atomic};
 use crate::task::Task;
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const CONTEXT_TASK_LIMIT: usize = 30;
 const SEARCH_LIMIT: usize = 50;
@@ -455,40 +457,51 @@ pub fn search_text(dossiers: &[Dossier], query: &str) -> Result<String> {
         return Err(anyhow!("the search text is empty"));
     }
     let mut hits = Vec::new();
-    for d in dossiers {
-        let id = &d.meta.identity;
-        for line in d
-            .context()?
-            .lines()
-            .filter(|l| l.to_lowercase().contains(&q))
-        {
-            hits.push(format!("{id} context: {}", line.trim()));
-        }
-        for line in d
-            .decisions()?
-            .iter()
-            .filter(|l| l.to_lowercase().contains(&q))
-        {
-            hits.push(format!("{id} decision {}", line.trim_start_matches("- ")));
-        }
-        for line in d
-            .archived_decisions()?
-            .iter()
-            .filter(|l| l.to_lowercase().contains(&q))
-        {
-            let line = line.trim_start_matches("- ");
-            hits.push(format!("{id} decision (archived) {line}"));
-        }
-        let found =
-            |t: &Task| t.title.to_lowercase().contains(&q) || t.body.to_lowercase().contains(&q);
-        for t in d.tasks()?.iter().filter(|t| found(t)) {
-            hits.push(format!("{id} {}", t.summary()));
-        }
-        for t in d.archived_tasks()?.iter().filter(|t| found(t)) {
-            hits.push(format!("{id} {} (archived)", t.summary()));
+    for d in dossiers.iter().filter(|d| d.is_stored()) {
+        match text_hits(d, &q) {
+            Ok(found) => hits.extend(found),
+            // Forgotten by another process while it was read.
+            Err(_) if !d.is_stored() => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(format_hits(hits, query))
+}
+
+/// The lines of one dossier that contain `q`, which is in lower case.
+fn text_hits(d: &Dossier, q: &str) -> Result<Vec<String>> {
+    let mut hits = Vec::new();
+    let id = &d.meta.identity;
+    for line in d
+        .context()?
+        .lines()
+        .filter(|l| l.to_lowercase().contains(q))
+    {
+        hits.push(format!("{id} context: {}", line.trim()));
+    }
+    for line in d
+        .decisions()?
+        .iter()
+        .filter(|l| l.to_lowercase().contains(q))
+    {
+        hits.push(format!("{id} decision {}", line.trim_start_matches("- ")));
+    }
+    for line in d
+        .archived_decisions()?
+        .iter()
+        .filter(|l| l.to_lowercase().contains(q))
+    {
+        let line = line.trim_start_matches("- ");
+        hits.push(format!("{id} decision (archived) {line}"));
+    }
+    let found = |t: &Task| t.title.to_lowercase().contains(q) || t.body.to_lowercase().contains(q);
+    for t in d.tasks()?.iter().filter(|t| found(t)) {
+        hits.push(format!("{id} {}", t.summary()));
+    }
+    for t in d.archived_tasks()?.iter().filter(|t| found(t)) {
+        hits.push(format!("{id} {} (archived)", t.summary()));
+    }
+    Ok(hits)
 }
 
 fn format_hits(hits: Vec<String>, query: &str) -> String {
@@ -518,13 +531,23 @@ fn format_hits(hits: Vec<String>, query: &str) -> String {
 }
 
 /// Ranked search (SQLite FTS5, BM25). If the index is damaged it is rebuilt once; if it still
-/// fails, the plain substring search answers instead.
+/// fails, the plain substring search answers instead. An index that cannot be
+/// locked is not damaged: it is left alone and the plain search answers without a second wait.
 pub fn search(home: &Home, dossiers: &[Dossier], query: &str) -> Result<String> {
+    search_within(home, dossiers, query, index::LOCK_WAIT)
+}
+
+pub(crate) fn search_within(
+    home: &Home,
+    dossiers: &[Dossier],
+    query: &str,
+    wait: Duration,
+) -> Result<String> {
     if query.trim().is_empty() {
         return Err(anyhow!("the search text is empty"));
     }
     for attempt in 0..2 {
-        match crate::index::search(home, dossiers, query) {
+        match index::search_within(home, dossiers, query, wait) {
             Ok(mut hits) => {
                 for d in dossiers {
                     if let Ok(found) = crate::kb::search(d, query, None, 3) {
@@ -537,8 +560,10 @@ pub fn search(home: &Home, dossiers: &[Dossier], query: &str) -> Result<String> 
                 }
                 return Ok(format_hits(hits, query));
             }
-            Err(_) if attempt == 0 => {
-                let _ = crate::index::reset(home);
+            Err(error) if attempt == 0 && !index::is_not_locked(&error) => {
+                if index::reset_within(home, wait).is_err_and(|e| index::is_not_locked(&e)) {
+                    break;
+                }
             }
             Err(_) => break,
         }
@@ -822,7 +847,24 @@ pub(crate) fn existing_checkouts<'a>(
 /// Deletes a dossier after copying it to `<home>/backups/<dossier>-<time>/`. A dossier that
 /// still records an existing folder is refused: `sb unlink` it there first.
 pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<String> {
+    forget_within(home, spec, cwd, dry_run, index::LOCK_WAIT)
+}
+
+pub(crate) fn forget_within(
+    home: &Home,
+    spec: &str,
+    cwd: &Path,
+    dry_run: bool,
+    wait: Duration,
+) -> Result<String> {
     home.require()?;
+    // Held to the end, so that no search indexes the dossier between its deletion and the
+    // reset. Taken before the dossier is looked up: nothing seen here is older than the wait.
+    let lock = if dry_run {
+        None
+    } else {
+        Some(index::lock_exclusive(home, wait).context("nothing was deleted")?)
+    };
     let target = home.resolve_repo(Some(spec), cwd)?;
     let identity = &target.meta.identity;
     let (live, reused) = existing_checkouts(&target, &target.meta.paths);
@@ -852,17 +894,25 @@ pub fn forget(home: &Home, spec: &str, cwd: &Path, dry_run: bool) -> Result<Stri
             "{p} is now a checkout of {actual}, not {identity}; left it and its dossier untouched.\n"
         ));
     }
-    if dry_run {
+    let Some(lock) = lock else {
         return Ok(format!(
             "{notes}Would delete the dossier of {identity} ({open} open task(s)) after copying it to {}.\nNothing was changed.\n",
             backup.display()
         ));
-    }
+    };
     copy_tree(&target.dir, &backup)?;
-    fs::remove_dir_all(&target.dir)
-        .with_context(|| format!("deleting {}", target.dir.display()))?;
-    // Only now: a failed forget keeps the index, and a later search cannot index the text again.
-    let index = match crate::index::reset(home) {
+    let deleted = fs::remove_dir_all(&target.dir);
+    // After the deletion, so that no later search can index the text again, and also when only
+    // a part was deleted: the dossier may no longer be found by a second `sb forget`.
+    let reset = index::reset_locked(home, &lock);
+    deleted.with_context(|| {
+        format!(
+            "deleting {} (a copy is in {}; delete what is left by hand)",
+            target.dir.display(),
+            backup.display()
+        )
+    })?;
+    let index = match reset {
         Ok(()) => "The search index was removed; the next search rebuilds it.".to_string(),
         Err(error) => format!(
             "The text of the deleted dossier may still be in the search index ({error:#}). Close the programs that use sb, then delete whichever of index.db, index.db-wal and index.db-shm are still in {}.",

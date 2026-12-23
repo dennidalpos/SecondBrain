@@ -8,6 +8,7 @@
 use crate::block;
 use crate::executable;
 use crate::git;
+use crate::index;
 use crate::mcp_install::{self, Dirs, Launch};
 use crate::ops;
 use crate::store::{Dossier, Home, slug};
@@ -797,15 +798,52 @@ fn tasks(d: &Dossier, cx: &mut Ctx) {
     }
 }
 
-/// The search index is disposable: a damaged one is removed and rebuilt by the next search.
+/// The search index is disposable: a damaged one, or one that still holds text of dossiers that
+/// were deleted, is removed and rebuilt by the next search.
 fn search_index(home: &Home, cx: &mut Ctx) {
-    if let Err(e) = crate::index::check(home) {
+    let scope = "search index";
+    let indexed = match index::check(home) {
+        Ok(indexed) => indexed,
+        Err(e) if index::is_not_locked(&e) => {
+            cx.manual(scope, format!("not checked: {e:#}"));
+            return;
+        }
+        Err(e) => {
+            cx.repairable(
+                scope,
+                format!("index.db does not answer ({e:#}); it will be rebuilt"),
+                || index::reset(home),
+            );
+            return;
+        }
+    };
+    let Some(known) = stored_identities(home) else {
+        return;
+    };
+    let unknown = indexed.iter().filter(|id| !known.contains(*id)).count();
+    if unknown > 0 {
         cx.repairable(
-            "search index",
-            format!("index.db does not answer ({e:#}); it will be rebuilt"),
-            || crate::index::reset(home),
+            scope,
+            format!(
+                "index.db still holds text of {unknown} dossier(s) that no longer exist or have another identity now; it will be rebuilt"
+            ),
+            || index::reset(home),
         );
     }
+}
+
+/// The identities of all dossiers, or None when a `repo.json` cannot be read: its identity is then
+/// unknown, and its text in the index would look like that of a deleted dossier. A folder without
+/// `repo.json` is no dossier, for example what Git leaves of one deleted on another machine.
+fn stored_identities(home: &Home) -> Option<HashSet<String>> {
+    let mut known = HashSet::new();
+    for entry in fs::read_dir(home.repos_dir()).ok()? {
+        let dir = entry.ok()?.path();
+        if dir.join("repo.json").try_exists().ok()? {
+            known.insert(Dossier::load(&dir).ok()?.meta.identity);
+        }
+    }
+    Some(known)
 }
 
 /// A source database holds the only copy of its extracts: a damaged one is reported, not removed.

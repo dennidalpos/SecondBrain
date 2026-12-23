@@ -19,6 +19,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb kb list --tag` and MCP `list_sources` refuse more than one tag. Before, `--tag a,b` filtered by the first tag only and said nothing about the others.
 - MCP `list_sources` refuses an unknown PARA group in a repository without sources too. Before, it answered that there were none.
 - `sb forget` removes the search index, which the next search rebuilds, and says so when it cannot. Before, the text of the deleted dossier stayed in `index.db` until the index was rebuilt.
+- `sb forget` keeps other searches out of the index while it works, and deletes nothing when a search does not finish within 10 seconds. It also removes the index when the deletion fails halfway. Before, a search running at the same moment could write the deleted text back into the index. Clients that still run an earlier build do not take part in this, so restart them after the update.
+- `sb doctor` reports a search index that still holds text of dossiers that no longer exist, for example because an earlier version forgot them, and `sb doctor --fix` removes it. The next search rebuilds it.
 - `sb export` says how many archived tasks and decisions it left out. Before, they were missing from the Markdown, JSON and pack exports without a word.
 - `sb export --format sqlite` leaves out an origin that is a path in a home folder and says how many it left out. Before, `sb kb add` accepted such an origin, but the import of the pack refused all of it.
 - `sb add`, `sb rules sync` and `sb unlink` leave an `AGENTS.md` alone when its SecondBrain markers are damaged or doubled, and say so. Before, the text a person had written between such markers was deleted.
