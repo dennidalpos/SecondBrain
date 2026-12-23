@@ -48,7 +48,7 @@ Text that can come from a dossier, a file name or an agent never goes to a termi
 
 The start screen, the menus and `sb commands` take the commands from `GROUPS` in `cli/src/start.rs`. A new command goes there with a short description; a test compares the start screen with the command tree.
 
-Code that writes text of a dossier to `index.db`, or removes the index, holds the lock of `cli/src/index.rs`: `lock_shared` for a search, `lock_exclusive` for a reset, for all of `sb forget` and for a `sb relink` that changes the identity. A second handle in the same process waits like another process, so never ask for the lock while holding it: pass the `Lock` on, as `reset_locked` does.
+Code that writes text of a dossier to `index.db`, or removes the index, holds the lock of `cli/src/index.rs`: `lock_shared` for a search, `lock_exclusive` for a reset, for all of `sb forget` and for a `sb relink` that changes the identity. A second handle in the same process waits like another process, so never ask for the lock while holding it: pass the `Lock` on, as `reset_locked` does. A test uses a zero wait only while it holds the lock itself; after a release it waits as usual, because on Unix a program that another test starts can keep the lock for a moment.
 
 In `cli/src/kb.rs` a change to the sources starts its transaction with `TransactionBehavior::Immediate` and reads through that transaction. `get` and the other functions that call `connect` open a second connection, and `connect` always writes: called inside the transaction they wait for its lock and fail with "database is locked". Every new free-text field of a source goes through `refuse_sensitive`, on add and on update.
 

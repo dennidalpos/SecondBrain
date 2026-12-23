@@ -315,6 +315,8 @@ mod tests {
 
     const GONE: &str = "example.invalid/team/gone";
     const KEPT: &str = "example.invalid/team/kept";
+    /// Only while a test holds the lock, or before anyone took it alone. On Unix a program that
+    /// another test starts can keep a lock for a moment after its release, until it runs.
     const NOW: Duration = Duration::ZERO;
     const BUSY: &str =
         "The search index could not be used because another sb process is using it, ";
@@ -524,7 +526,7 @@ mod tests {
         assert!(index_holds(&home, "zanzibarquokka"));
 
         drop(held);
-        ops::relink_within(&home, GONE, &folder, NOW).unwrap();
+        ops::relink(&home, GONE, &folder).unwrap();
         assert!(home.find(&local).unwrap().unwrap().has_path(&root));
         assert!(!Dossier::load(&other.dir).unwrap().has_path(&root));
     }
@@ -725,7 +727,7 @@ mod tests {
         // A folder in place of the index can be neither opened nor removed as a file.
         reset(&home).unwrap();
         fs::create_dir(path(&home)).unwrap();
-        let out = ask("sharedword");
+        let out = ops::search(&home, &loaded, "sharedword").unwrap();
         expected(&out, UNUSABLE);
         assert!(out.lines().next().unwrap().contains("`sb doctor`"));
         assert!(!out.contains(&home.root.display().to_string()), "{out}");
