@@ -257,6 +257,79 @@ fn piped_output_keeps_control_characters() {
     assert!(error.contains("no\x07ne"), "{error:?}");
 }
 
+/// Runs `program args` under the system `script` command, so that its standard output and error
+/// are a pseudo-terminal, and returns what `script` passes on. That ends lines with CRLF and can
+/// hold characters `script` adds itself. BSD `script` takes the program and its arguments,
+/// util-linux takes one shell command line.
+#[cfg(unix)]
+fn in_terminal(mut script: Command, program: &str, args: &[&str]) -> String {
+    if cfg!(target_os = "linux") {
+        let quoted = |arg: &&str| format!("'{}'", arg.replace('\'', r"'\''"));
+        let line = std::iter::once(&program)
+            .chain(args)
+            .map(quoted)
+            .collect::<Vec<_>>()
+            .join(" ");
+        script
+            .env("SHELL", "/bin/sh")
+            .args(["-qec", &line, "/dev/null"]);
+    } else {
+        script.args(["-q", "/dev/null", program]).args(args);
+    }
+    let output = script
+        .env("TERM", "xterm")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("this test needs the system `script` command: {e}"));
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// The visible forms show that `sb` saw a terminal: a pipe keeps the raw text.
+#[cfg(unix)]
+#[test]
+fn terminal_output_shows_control_characters() {
+    let home = temp("tty-home");
+    let repo = git_repo("https://example.invalid/owner/tty.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let title = "Raw \x1b]0;t\x07 \u{9b}2J \u{202e}end";
+    sb(&home, &repo, &["task", "add", &format!("{title} ready")]);
+    let visible = r"Raw \x1b]0;t\x07 \u{9b}2J \u{202e}end";
+
+    let terminal = |color: &str, args: &[&str]| {
+        let mut script = isolated("script", &temp("profile"));
+        script.current_dir(&repo).env("SB_COLOR", color);
+        let mut argv = vec!["--home", home.to_str().unwrap()];
+        argv.extend_from_slice(args);
+        in_terminal(script, env!("CARGO_BIN_EXE_sb"), &argv)
+    };
+    let raw = ["\x1b]0;t", "\u{9b}", "\u{202e}"];
+
+    let list = terminal("never", &["task", "list"]);
+    assert!(list.contains(&format!("{visible} ready")), "{list:?}");
+    assert!(!raw.iter().any(|r| list.contains(r)), "{list:?}");
+
+    let error = terminal("never", &["skill", "show", "no\x07ne"]);
+    assert!(error.contains(r"no\x07ne"), "{error:?}");
+    assert!(!error.contains("no\x07ne"), "{error:?}");
+
+    let refused = terminal("never", &["task", "show", "x\u{9b}2J"]);
+    assert!(refused.contains(r"x\u{9b}2J"), "{refused:?}");
+    assert!(!refused.contains('\u{9b}'), "{refused:?}");
+
+    // Cleaned before it is colored: the codes of sb stay, those of the title do not.
+    let painted = terminal("always", &["task", "list"]);
+    assert!(
+        painted.contains(visible) && painted.contains("\x1b[32mready"),
+        "{painted:?}"
+    );
+    assert!(!raw.iter().any(|r| painted.contains(r)), "{painted:?}");
+}
+
 fn confirm_task(home: &Path, repo: &Path, id: u32) {
     let store = Home {
         root: home.to_path_buf(),
