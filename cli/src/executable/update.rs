@@ -3,6 +3,8 @@
 use super::consent;
 use super::{Build, MARKER, compare_versions, executable_bytes, file_build, is_executable};
 use crate::store::unique_token;
+#[cfg(windows)]
+use crate::store::{IN_USE_WAIT, retry_in_use};
 use anyhow::{Context, Result, bail, ensure};
 use std::env;
 use std::ffi::OsString;
@@ -296,36 +298,6 @@ fn restore(exe: &Path, backup: &Path) -> Result<()> {
     }
     #[cfg(not(windows))]
     fs::rename(backup, exe).context("restoring the previous executable")
-}
-
-/// How long a replacement waits for a file that another process still has open.
-#[cfg(windows)]
-const IN_USE_WAIT: Duration = Duration::from_secs(2);
-
-/// Repeats `operation` for up to `wait` while it fails because a file is in use. Windows, or an
-/// antivirus scan, can hold an executable for a moment after it was written or its process
-/// ended. Both files keep their names after such a failure, so trying again is safe.
-#[cfg(windows)]
-fn retry_in_use(
-    wait: Duration,
-    mut operation: impl FnMut() -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    const SHARING_VIOLATION: i32 = 32;
-    const LOCK_VIOLATION: i32 = 33;
-    let deadline = Instant::now() + wait;
-    loop {
-        match operation() {
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(SHARING_VIOLATION | LOCK_VIOLATION)
-                ) && Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            result => return result,
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -814,25 +786,6 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), b"new");
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         drop(staged);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn only_a_file_in_use_is_tried_again() {
-        let attempts = |code: i32, wait: Duration| {
-            let mut count = 0;
-            let result = retry_in_use(wait, || {
-                count += 1;
-                Err(std::io::Error::from_raw_os_error(code))
-            });
-            assert_eq!(result.unwrap_err().raw_os_error(), Some(code));
-            count
-        };
-        assert!(attempts(32, Duration::from_millis(200)) > 1);
-        assert_eq!(attempts(32, Duration::ZERO), 1);
-        for code in [2, 5, 1177] {
-            assert_eq!(attempts(code, Duration::from_secs(5)), 1, "{code}");
-        }
     }
 
     #[test]

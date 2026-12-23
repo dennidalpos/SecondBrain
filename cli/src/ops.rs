@@ -1028,7 +1028,7 @@ pub(crate) fn forget_within(
         ));
     };
     copy_tree(&target.dir, &backup)?;
-    let deleted = fs::remove_dir_all(&target.dir);
+    let deleted = remove_dossier(&target.dir);
     // After the deletion, so that no later search can index the text again, and also when only
     // a part was deleted: the dossier may no longer be found by a second `sb forget`.
     let reset = index::reset_locked(home, &lock);
@@ -1050,6 +1050,17 @@ pub(crate) fn forget_within(
         "{notes}Deleted the dossier of {identity} ({open} open task(s)). A copy is in {}.\n{index}\n",
         backup.display()
     ))
+}
+
+/// Deletes a dossier folder. On Windows a file that a search has open for a moment, such as
+/// `kb.db`, stops the deletion halfway, so it is tried again while a file is in use.
+fn remove_dossier(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::store::retry_in_use(crate::store::IN_USE_WAIT, || fs::remove_dir_all(dir))
+    }
+    #[cfg(not(windows))]
+    fs::remove_dir_all(dir)
 }
 
 /// Removes the block and the pointer files that contain nothing else. An AGENTS.md with damaged

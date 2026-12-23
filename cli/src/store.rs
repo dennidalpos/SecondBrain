@@ -37,6 +37,38 @@ pub(crate) fn unique_token() -> String {
     format!("{high:016x}{low:016x}")
 }
 
+/// How long a replacement or a deletion waits for a file that another process still has open.
+#[cfg(windows)]
+pub(crate) const IN_USE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Repeats `operation` for up to `wait` while it fails because a file is in use. Windows, or an
+/// antivirus scan, can hold an executable for a moment after it was written or its process
+/// ended, and a search can have the database of a dossier open. The operation must be safe to
+/// repeat after such a failure: both files of a replacement keep their names, and a deletion of
+/// a folder that stopped halfway removes what is left.
+#[cfg(windows)]
+pub(crate) fn retry_in_use(
+    wait: std::time::Duration,
+    mut operation: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match operation() {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(SHARING_VIOLATION | LOCK_VIOLATION)
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 pub(crate) fn read_optional(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -1542,6 +1574,26 @@ fn file_name(task: &Task) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_file_in_use_is_tried_again() {
+        use std::time::Duration;
+        let attempts = |code: i32, wait: Duration| {
+            let mut count = 0;
+            let result = retry_in_use(wait, || {
+                count += 1;
+                Err(std::io::Error::from_raw_os_error(code))
+            });
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(code));
+            count
+        };
+        assert!(attempts(32, Duration::from_millis(200)) > 1);
+        assert_eq!(attempts(32, Duration::ZERO), 1);
+        for code in [2, 5, 1177] {
+            assert_eq!(attempts(code, Duration::from_secs(5)), 1, "{code}");
+        }
+    }
 
     #[test]
     fn folder_paths_follow_the_case_rules_of_the_platform() {

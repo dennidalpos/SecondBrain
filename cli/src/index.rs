@@ -441,6 +441,36 @@ mod tests {
         assert!(home.find(GONE).unwrap().is_none());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_forget_waits_for_a_knowledge_base_in_use() {
+        let home = home("forget-kb-open");
+        let dossier = home.find(GONE).unwrap().unwrap();
+        add_source(&home, &dossier, "zanzibarquokka");
+        // A connection that has read, as a search has, holds kb.db and its mapped -shm file.
+        let held = rusqlite::Connection::open(crate::kb::db_path(&dossier)).unwrap();
+        let sources: i64 = held
+            .query_row("SELECT count(*) FROM sources", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sources, 1);
+        assert!(dossier.dir.join("kb.db-shm").is_file());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+
+        ops::forget(&home, GONE, &home.root, false).unwrap();
+        release.join().unwrap();
+
+        assert!(!dossier.dir.exists());
+        let backups: Vec<_> = fs::read_dir(home.root.join("backups"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert!(backups[0].join("kb.db").is_file());
+    }
+
     /// A file held open on Windows, a folder without write permission elsewhere.
     #[test]
     fn a_forget_that_fails_halfway_still_removes_the_index() {
