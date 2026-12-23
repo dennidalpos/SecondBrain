@@ -4584,6 +4584,54 @@ fn relink_moves_a_local_dossier_to_the_github_remote_added_later() {
 }
 
 #[test]
+fn relink_names_a_folder_in_the_way_that_is_not_a_dossier() {
+    let home = temp("relink-blocked-home");
+    let local = temp("relink-blocked-local");
+    sb(&home, &local, &["init"]);
+    git_in(&local, &["init", "-q"]);
+    sb(&home, &local, &["add", "--no-files"]);
+    sb(&home, &local, &["task", "add", "Mine"]);
+    let data = Home::resolve(Some(&home)).unwrap();
+    let old = data.resolve_repo(None, &local).unwrap();
+    let identity = old.meta.identity.clone();
+    git_in(
+        &local,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/o/blocked.git",
+        ],
+    );
+    let folder = data
+        .repos_dir()
+        .join(secondbrain::store::slug("example.invalid/o/blocked"));
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("stray.md"), "stray\n").unwrap();
+    let meta = fs::read(old.dir.join("repo.json")).unwrap();
+    let paths = fs::read(old.dir.join(secondbrain::store::PATHS_FILE)).unwrap();
+
+    let error = sb_err(&home, &local, &["relink", &identity]);
+    assert!(error.contains(&folder.display().to_string()), "{error}");
+    assert!(error.contains("not a dossier (no repo.json)"), "{error}");
+    assert!(error.contains("by hand"), "{error}");
+    assert!(!error.contains("sb forget"), "{error}");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(fs::read(folder.join("stray.md")).unwrap(), b"stray\n");
+    assert_eq!(fs::read(old.dir.join("repo.json")).unwrap(), meta);
+    assert_eq!(
+        fs::read(old.dir.join(secondbrain::store::PATHS_FILE)).unwrap(),
+        paths
+    );
+    assert_eq!(old.tasks().unwrap().len(), 1);
+
+    fs::remove_dir_all(&folder).unwrap();
+    let out = sb(&home, &local, &["relink", &identity]);
+    assert!(out.contains("Relinked example.invalid/o/blocked"), "{out}");
+    assert!(sb(&home, &local, &["task", "list"]).contains("Mine"));
+}
+
+#[test]
 fn relink_refuses_to_publish_over_an_existing_dossier_or_another_history() {
     let home = temp("relink-taken-home");
     let published = git_repo("https://github.com/o/taken.git");
@@ -4603,6 +4651,7 @@ fn relink_refuses_to_publish_over_an_existing_dossier_or_another_history() {
     );
     let taken = sb_err(&home, &local, &["relink", &identity]);
     assert!(taken.contains("already exists"), "{taken}");
+    assert!(taken.contains("`sb forget github.com/o/taken`"), "{taken}");
     assert!(sb(&home, &published, &["task", "list"]).contains("Theirs"));
     assert!(sb(&home, &published, &["repos"]).contains(&identity));
 

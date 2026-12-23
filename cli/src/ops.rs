@@ -802,6 +802,13 @@ fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
     if let Some(new_dir) = &new_dir
         && new_dir.exists()
     {
+        // Without repo.json no command can find the folder, `sb forget` included.
+        if !new_dir.join("repo.json").is_file() {
+            bail!(
+                "the folder {} for {identity} already exists and is not a dossier (no repo.json); look into it, then move or delete it by hand before relinking",
+                new_dir.display()
+            );
+        }
         bail!(
             "a dossier for {identity} already exists; resolve it before relinking (`sb forget {identity}` deletes one that is not used, after a backup)"
         );
