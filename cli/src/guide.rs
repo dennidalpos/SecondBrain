@@ -209,10 +209,12 @@ sb task list [--all] [--json]
 sb task show <id>
 sb task prepare <id>         interview to prepare a task for unattended work
 sb task set <id> [--status todo|doing|blocked|done] [--title] [-p] [--needs-user true|false] [--body]
+            [--blocked-by 3,5] [--accept \"command\"]   an empty value clears either one
 sb task done <id>
 sb task ready [--json]       tasks that can start now: confirmed interview, unblocked and free
 sb task claim <id> --by NAME [--minutes 30]   take a ready task; one claimer wins, the lease expires
 sb task release <id>         give a claimed task back
+sb task archive --older-than DAYS   move old done tasks and decisions to the archive (still searchable)
 
 Dependencies: --blocked-by lists the tasks that must be done first (loops are refused); `sb task list`
 shows what each task waits for. Writers take a lock on the task folder, so several agents (CLI and MCP)
@@ -263,6 +265,7 @@ location before startup proceeds. Builds discovered elsewhere are reported for m
 
 const RUN: &str = "\
 sb run [--agent claude|codex|gemini | --agent-cmd \"cmd\"] [--model m] [--effort e] [--task id | --limit n | --all] [--timeout min] [--rounds n] [--dry-run]
+       [--allow-cmd program] [--isolated-accept] [--sandbox [--sandbox-allow-domain domain]]
 
 Works through the ready tasks (todo, unblocked, free, not needs-user) on an sb/run-* branch.
 The ready queue is recomputed after every task.
@@ -314,7 +317,7 @@ Agent flow (MCP, with the client's structured question tool, for example AskUser
 
 const MCP: &str = "\
 sb mcp                       serve MCP on standard input and output
-sb mcp install [--client c]  register it (claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin, gemini)
+sb mcp install [--client c] [--no-allow]  register it (claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin, gemini)
 sb mcp align --client c [--check]  repoint an existing Codex, Claude Desktop/Code or Gemini CLI registration
 sb mcp uninstall|config|clients
 

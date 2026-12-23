@@ -37,11 +37,13 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
             example = format!("echo \"# Extracted text\" | {example}");
         }
         ("sb rules", _) => example.push_str(" show"),
+        ("sb kb tag", None | Some("id")) => example.push_str(" --add contract,2026"),
         ("sb skill", _) => example.push_str(" list"),
         ("sb guide", None) => example.push_str(" onboarding"),
         ("sb mcp install" | "sb mcp config" | "sb mcp uninstall", None) => {
             example.push_str(" --client codex");
         }
+        ("sb mcp install", Some("no_allow")) => example.push_str(" --client claude-code"),
         ("sb task set", None | Some("id" | "repo")) => example.push_str(" --status blocked"),
         ("sb skill add", None | Some("name")) => example.push_str(" --file ./SKILL.md"),
         ("sb context", Some("set" | "if_empty")) => {
@@ -55,10 +57,16 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
         }
         ("sb run", None) => example.push_str(" --dry-run"),
         ("sb run", Some(arg)) if arg != "dry_run" => {
-            if !matches!(arg, "agent" | "agent_cmd") {
+            // Codex uses its own sandbox and network profile instead of these two options.
+            if matches!(arg, "allow_cmd" | "sandbox_allow_domain") {
+                example.push_str(" --agent claude --model opus");
+            } else if !matches!(arg, "agent" | "agent_cmd") {
                 example.push_str(" --agent codex");
             }
-            if !matches!(arg, "agent_cmd" | "model") {
+            if !matches!(
+                arg,
+                "agent_cmd" | "model" | "allow_cmd" | "sandbox_allow_domain"
+            ) {
                 example.push_str(" --model gpt-6.2-sol");
             }
             if !matches!(arg, "task" | "limit" | "all") {
@@ -106,6 +114,9 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "origin") => "https://example.invalid/contract",
         (_, "kind") => "file",
         (_, "para") => "archive",
+        ("sb kb list", "tag") => "contract",
+        ("sb start", "update_from") => ".",
+        (_, "allow_cmd") => "cargo",
         (_, "tag" | "add" | "remove") => "contract,2026",
         (_, "summary") => "\"Signed supplier contract; renewal due in March\"",
         (_, "chunk") => "2",

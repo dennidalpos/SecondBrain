@@ -14,5 +14,5 @@ You can expect an acknowledgement within a few days. Confirmed issues are fixed 
 
 ## Scope notes
 
-- SecondBrain is a local tool: the `sb` binary, its stdio MCP server (`sb mcp`), the blocks it writes in `AGENTS.md` and `CLAUDE.md`, the client configuration entries written by `sb mcp install`, the Git hook written by `sb check --install-hook`, and the agent processes started by `sb run`.
+- SecondBrain is a local tool: the `sb` binary, its stdio MCP server (`sb mcp`), the block it writes in `AGENTS.md` and the `CLAUDE.md` and `GEMINI.md` files that point to it, the client configuration entries written by `sb mcp install`, the Git hook written by `sb add`, `sb start`, `sb doctor --fix` and `sb check --install-hook`, and the agent processes started by `sb run`.
 - Vulnerabilities in Git, the agents or the MCP clients themselves are out of scope.

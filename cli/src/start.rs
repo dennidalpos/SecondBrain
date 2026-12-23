@@ -85,7 +85,7 @@ const GROUPS: &[Group] = &[
                 "orchestrate",
                 "Coordinate the open tasks from the current chat with subagents",
             ),
-            ("search", "Search context, decisions and tasks"),
+            ("search", "Search context, decisions, tasks and sources"),
             (
                 "kb",
                 "Keep sources per repository: add, search, organize with PARA",
@@ -120,9 +120,9 @@ const GROUPS: &[Group] = &[
             ("mcp", "Run the MCP server or register it with a client"),
             (
                 "import",
-                "Add a repository's AGENTS.md, CLAUDE.md and Cursor rules to its rules",
+                "Add a repository's agent instruction files to its rules, or import a pack",
             ),
-            ("export", "Write a dossier as Markdown or JSON"),
+            ("export", "Write a dossier as Markdown, JSON or a pack"),
             (
                 "sync",
                 "Keep the data folder in a private Git remote, scanned for secrets",

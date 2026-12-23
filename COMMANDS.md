@@ -10,7 +10,7 @@ Each row shows a command or parameter, a short description and an example. Inden
 |---|---|---|
 | `sb start` | Apply an available trusted local update, refresh managed files and show status, or browse command menus | `sb start` |
 | ↳ `--details` | Show full local diagnostics and executable information | `sb start --details` |
-| ↳ `--update-from <CHECKOUT>` | Trust this local source checkout for automatic updates of this PATH installation; builds wait while its source has uncommitted changes | `sb start --update-from example` |
+| ↳ `--update-from <CHECKOUT>` | Trust this local source checkout for automatic updates of this PATH installation; builds wait while its source has uncommitted changes | `sb start --update-from .` |
 | ↳ `--forget-update-source` | Revoke this user's automatic update consent for the PATH installation | `sb start --forget-update-source` |
 | ↳ `<AREA>` | Command area to browse | `sb start work` |
 | ↳ `<COMMAND...>` | Command and optional subcommands within the area | `sb start work task add` |
@@ -34,7 +34,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 
 | Command or parameter | Description | Example |
 |---|---|---|
-| ↳ `--home <PATH>` | Use a different data folder (default: SB_HOME, then the user data folder) | `sb --home ./scratch-data init` |
+| ↳ `--home <PATH>` | Use a different data folder (default: SB_HOME, then repo_data next to sb) | `sb --home ./scratch-data init` |
 | ↳ `-h, --help` | Show command help | `sb task add --help` |
 | ↳ `-V, --version` | Show the installed version | `sb --version` |
 
@@ -93,10 +93,10 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--effort <EFFORT>` | Effort level for Claude or Codex: low, medium, high, xhigh or max | `sb run --effort high --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--timeout <TIMEOUT>` | Timeout in minutes for each agent invocation or acceptance check (default: 30) | `sb run --timeout 45 --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--rounds <ROUNDS>` | Maximum implementation rounds from 1 to 10 (default 2 for built-in agents). Use 0 for a single pass without review (default for custom commands) | `sb run --rounds 3 --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters, wrappers and script hosts (such as sh, bash, cmd, pwsh, python, perl, ruby, node, npx, bun, env, xargs, sudo, nohup, timeout, find, awk, eval, exec, source, cscript, mshta, osascript), which only this flag allows; git from a task is limited to git status, git diff, git log and git show, and `--allow-cmd git` allows all of git. The list limits only the agent's own shell, not the acceptance command or Git hooks that sb runs itself, and it is best effort: a build tool such as cargo or npm can still run code | `sb run --allow-cmd example --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--allow-cmd <ALLOW_CMD>` | Program Claude Code or Gemini CLI may run without asking (Gemini 0.68+ through a per-run policy file in the data folder, older builds through --allowed-tools), such as cargo (repeatable). The programs in each task's acceptance command and Commands handoff are added, except shells, interpreters, wrappers and script hosts (such as sh, bash, cmd, pwsh, python, perl, ruby, node, npx, bun, env, xargs, sudo, nohup, timeout, find, awk, eval, exec, source, cscript, mshta, osascript), which only this flag allows; git from a task is limited to git status, git diff, git log and git show, and `--allow-cmd git` allows all of git. The list limits only the agent's own shell, not the acceptance command or Git hooks that sb runs itself, and it is best effort: a build tool such as cargo or npm can still run code | `sb run --allow-cmd cargo --agent claude --model opus --limit 1` |
 | ↳ `--isolated-accept` | Run each acceptance check in a temporary Git worktree that holds exactly the candidate tree, so edits made in the checkout while it runs cannot affect the result. Ignored files (dependencies, build output, .env) are not there, so the check starts from a clean tree | `sb run --isolated-accept --agent codex --model gpt-6.2-sol --limit 1` |
 | ↳ `--sandbox` | Run the agent inside its own OS sandbox: Claude Code with Seatbelt (macOS) or bubblewrap (Linux, WSL2) and no network unless allowed, Codex in workspace-write with network access off, Gemini CLI with sandbox-exec, Docker or Podman. The run stops if the agent has no sandbox here (Claude Code on native Windows, a custom --agent-cmd). The acceptance command and sb's own Git steps then run without credential helpers, askpass, SSH agent, GitHub tokens or network Git transports; Git hooks still run, and credentials stored in files stay readable. It also stops when GEMINI_SANDBOX=false or SANDBOX would switch off the Gemini sandbox, or the checkout's Claude settings list sandbox.excludedCommands | `sb run --sandbox --agent codex --model gpt-6.2-sol --limit 1` |
-| ↳ `--sandbox-allow-domain <DOMAIN>` | Domain the Claude Code sandbox may reach, such as crates.io (repeatable, requires --sandbox); without it the sandbox has no network. Codex and Gemini CLI keep their own network profile | `sb run --sandbox --sandbox-allow-domain crates.io --agent codex --model gpt-6.2-sol --limit 1` |
+| ↳ `--sandbox-allow-domain <DOMAIN>` | Domain the Claude Code sandbox may reach, such as crates.io (repeatable, requires --sandbox); without it the sandbox has no network. Codex and Gemini CLI keep their own network profile | `sb run --sandbox --sandbox-allow-domain crates.io --agent claude --model opus --limit 1` |
 | ↳ `--dry-run` | List the tasks that would run and the programs each may run (and any left out), then stop | `sb run --dry-run` |
 
 <!-- sb:end -->
@@ -124,7 +124,7 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | ↳ `--allow-sensitive` | Keep the source although its text, title, summary or origin looks like it holds secrets or personal data | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --allow-sensitive` |
 | `sb kb list` | List the current sources | `sb kb list` |
 | ↳ `--para <PARA>` | Only this PARA group: project, area, resource or archive | `sb kb list --para archive` |
-| ↳ `--tag <TAG>` | Only sources with this tag | `sb kb list --tag contract,2026` |
+| ↳ `--tag <TAG>` | Only sources with this tag | `sb kb list --tag contract` |
 | ↳ `--task <TASK>` | Only sources of this task | `sb kb list --task 7` |
 | ↳ `--json` | Print sources as machine-readable JSON | `sb kb list --json` |
 | `sb kb show` | Show one source with its summary and chunks | `sb kb show 7` |
@@ -138,8 +138,8 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | `sb kb move` | Move a source to another PARA group | `sb kb move 7 archive` |
 | ↳ `<ID>` | Source number (required) | `sb kb move 7 archive` |
 | ↳ `<PARA>` | project, area, resource or archive (required) | `sb kb move 7 archive` |
-| `sb kb tag` | Add or remove tags on a source | `sb kb tag 7` |
-| ↳ `<ID>` | Source number (required) | `sb kb tag 7` |
+| `sb kb tag` | Add or remove tags on a source | `sb kb tag 7 --add contract,2026` |
+| ↳ `<ID>` | Source number (required) | `sb kb tag 7 --add contract,2026` |
 | ↳ `--add <ADD>` | Tags to add, comma separated | `sb kb tag 7 --add contract,2026` |
 | ↳ `--remove <REMOVE>` | Tags to remove, comma separated | `sb kb tag 7 --remove contract,2026` |
 | `sb kb rm` | Delete a source and its chunks (the original file is never deleted) | `sb kb rm 7` |
@@ -281,7 +281,7 @@ The publication scan includes unpublished commit messages, changed Git blobs and
 | `sb mcp` | Run the MCP server on standard input and output, or register it with a client | `sb mcp` |
 | `sb mcp install` | Add `sb mcp` to a client's configuration (asked when --client is omitted) | `sb mcp install --client codex` |
 | ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client codex` |
-| ↳ `--no-allow` | For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo and set_repo_rules) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool | `sb mcp install --no-allow` |
+| ↳ `--no-allow` | For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo and set_repo_rules) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool | `sb mcp install --no-allow --client claude-code` |
 | `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client codex` |
 | ↳ `--client <CLIENT>` | codex, claude-desktop, claude-code or gemini (required) | `sb mcp align --client codex` |
 | ↳ `--check` | Check the existing registration without writing | `sb mcp align --client codex --check` |
@@ -333,7 +333,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `by` | If set, release only if this holder still owns the active claim | `{"id": 7, "by": "docs-agent"}` |
-| `update_task` | Change a task's status, title, priority, needs_user flag or body | `{"id": 7, "repo": "sample-project", "status": "done"}` |
+| `update_task` | Change a task's status, title, priority, needs_user flag, body or blockers | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `by` | If set, update only if this holder still owns the active claim | `{"id": 7, "status": "done", "by": "docs-agent"}` |
@@ -348,8 +348,8 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | `prepare_task` | Save a task handoff. Ready requires explicit answers for every category, owner confirmation, and the interview revision from get_task. Use hold for unresolved questions. The acceptance command cannot be set here | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "repo": "sample-project"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `scope` | Files or areas in scope (required) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `acceptance` | Result and acceptance criteria (required) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
+| ↳ `scope` | Files or areas in scope (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
+| ↳ `acceptance` | Result and acceptance criteria (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
 | ↳ `checks` | Checks to run before the task counts as done | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "checks": "cargo test"}` |
 | ↳ `commands` | Programs the agent may run without asking, comma separated | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "commands": "cargo, git"}` |
 | ↳ `inputs` | Inputs or access needed; note what is missing | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing"}` |

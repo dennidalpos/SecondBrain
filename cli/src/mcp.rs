@@ -367,7 +367,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "update_task",
-            "Change a task's status, title, priority, needs_user flag or body.",
+            "Change a task's status, title, priority, needs_user flag, body or blockers.",
             json!({
                 "repo": repo_prop(),
                 "id": {"type": "integer", "description": "Task number."},
@@ -393,8 +393,8 @@ fn tools() -> Vec<Value> {
             json!({
                 "repo": repo_prop(),
                 "id": {"type": "integer", "description": "Task number."},
-                "scope": {"type": "string", "description": "Files or areas in scope (required)."},
-                "acceptance": {"type": "string", "description": "Result and acceptance criteria (required)."},
+                "scope": {"type": "string", "description": "Files or areas in scope."},
+                "acceptance": {"type": "string", "description": "Result and acceptance criteria."},
                 "checks": {"type": "string", "description": "Checks to run before the task counts as done."},
                 "commands": {"type": "string", "description": "Programs the agent may run without asking, comma separated."},
                 "inputs": {"type": "string", "description": "Inputs or access needed; note what is missing."},

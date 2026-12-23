@@ -4917,6 +4917,29 @@ fn commands_md_matches_the_command_tree() {
         fs::write(&path, &expected).unwrap();
         return;
     }
+    // Examples that would parse but fail, find nothing or have no effect when run.
+    for example in [
+        "sb start --update-from .",
+        "sb kb tag 7 --add contract,2026",
+        "sb kb list --tag contract",
+        "sb mcp install --no-allow --client claude-code",
+        "sb run --allow-cmd cargo --agent claude --model opus --limit 1",
+        "sb run --sandbox --sandbox-allow-domain crates.io --agent claude --model opus --limit 1",
+    ] {
+        assert!(
+            expected.contains(&format!("| `{example}` |")),
+            "COMMANDS.md lacks the example `{example}`"
+        );
+    }
+    assert!(!expected.contains("| `sb kb tag 7` |"));
+    // `example` stands for a parameter that has no sample value.
+    for line in expected.lines().filter(|line| line.starts_with('|')) {
+        let sample = line.trim_end_matches([' ', '|']).rsplit(" | ").next();
+        assert!(
+            !sample.is_some_and(|text| text.split([' ', '`']).any(|word| word == "example")),
+            "an argument without a sample value: {line}"
+        );
+    }
     let placed = secondbrain::start::reference_commands(&doc);
     for c in Cli::command().get_subcommands() {
         if !c.is_hide_set() && c.get_name() != "help" {
