@@ -90,7 +90,8 @@ fn rules() -> &'static [Rule] {
             },
             r("url-credentials", Kind::Secret, r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:([^/\s:@]{6,})@", 1),
             r("email", Kind::Personal, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", 0),
-            r("home-path", Kind::Personal, r#"(?i)\b[A-Z]:[\\/]{1,2}Users[\\/]{1,2}([^\\/\s'"<>`|:*?,;()]+)"#, 1),
+            // Some editors write the colon of the drive as `%3A` in a `file:` address.
+            r("home-path", Kind::Personal, r#"(?i)\b[A-Z](?::|%3A)[\\/]{1,2}Users[\\/]{1,2}([^\\/\s'"<>`|:*?,;()]+)"#, 1),
             // A `file:` address may name a host, but no drive: that is for the rule above.
             r("home-path", Kind::Personal, r#"(?:^|[\s'"`(=]|\b(?i:file):(?://[^/\s'"<>`:]*)?)/(?:Users|home)/([^/\s'"<>`,;()]+)"#, 1),
         ]
@@ -1713,6 +1714,8 @@ mod tests {
             // A drive letter is for the Windows rule, and is reported once.
             j(&["file:///C:/Us", "ers/mario/x"]),
             j(&["file://C:/Us", "ers/mario/x"]),
+            j(&["file:///C%3A/Us", "ers/mario/x"]),
+            j(&["file:///c%3a/Us", "ers/mario/x"]),
         ] {
             assert_eq!(rules_on(&line), ["home-path"], "{line}");
         }
@@ -1726,6 +1729,8 @@ mod tests {
             j(&["file://ho", "me/mario"]),
             j(&["file:///ho", "me/runner/work"]),
             j(&["file://localhost/Us", "ers/<name>/x"]),
+            j(&["file:///C%3A/Us", "ers/Public/x"]),
+            j(&["file:///C%3B/Us", "ers/mario/x"]),
         ] {
             assert!(rules_on(&line).is_empty(), "{line}");
         }
