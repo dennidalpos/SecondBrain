@@ -297,15 +297,16 @@ fn check_locked(home: &Home, _held: &Lock) -> Result<Vec<String>> {
 /// held them open during a reset; used by `sb doctor`. It opens no database, which would create
 /// one, and without such files it creates nothing, not even the lock file.
 pub(crate) fn leftovers(home: &Home) -> Result<Vec<String>> {
-    leftovers_within(home, LOCK_WAIT)
+    leftovers_with(home, || lock_shared(home, LOCK_WAIT))
 }
 
-fn leftovers_within(home: &Home, wait: Duration) -> Result<Vec<String>> {
+/// `leftovers` with the step that takes the shared lock between its two looks.
+fn leftovers_with(home: &Home, lock: impl FnOnce() -> Result<Lock>) -> Result<Vec<String>> {
     if path(home).exists() || wal_files(home).is_empty() {
         return Ok(Vec::new());
     }
     // A reset removes index.db before the others: wait for it to finish, then look again.
-    let _lock = lock_shared(home, wait)?;
+    let _lock = lock()?;
     // A search creates index.db before the others, so look for it last.
     let left = wal_files(home);
     Ok(if path(home).exists() {
@@ -907,28 +908,26 @@ mod tests {
         home
     }
 
-    /// What `leftovers` reports when `change` runs while it waits for the lock. If its thread
-    /// starts late, it only sees the changed files, for which the result is the same.
+    /// What `leftovers` reports when another holder of the lock makes `change` between its first
+    /// look and the moment it gets the lock.
     fn leftovers_after(home: &Home, change: impl FnOnce(&Lock)) -> Vec<String> {
-        let held = lock_exclusive(home, LOCK_WAIT).unwrap();
-        std::thread::scope(|scope| {
-            // Moved in, so that a failed check here releases the lock before the thread is joined.
-            let held = held;
-            let looking = scope.spawn(|| leftovers(home));
-            // Long enough for the first look and to reach the lock.
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(!looking.is_finished(), "it did not wait for the lock");
+        let mut looked = false;
+        let left = leftovers_with(home, || {
+            looked = true;
+            let held = lock_exclusive(home, LOCK_WAIT)?;
             change(&held);
             drop(held);
-            looking.join().unwrap().unwrap()
-        })
+            lock_shared(home, LOCK_WAIT)
+        });
+        assert!(looked, "it did not take the lock");
+        left.unwrap()
     }
 
     #[test]
     fn leftovers_say_when_the_lock_is_busy() {
         let home = home_with_leftovers("leftovers-busy");
         let held = lock_exclusive(&home, LOCK_WAIT).unwrap();
-        let error = leftovers_within(&home, NOW).unwrap_err();
+        let error = leftovers_with(&home, || lock_shared(&home, NOW)).unwrap_err();
         assert!(is_busy(&error), "{error:#}");
         drop(held);
     }
