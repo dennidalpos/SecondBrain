@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-23
+
 ### Changed
 - `sb start` and `sb` without a command list every command by area, with a short description, between the tasks and the next step. Before, the commands were only in the menus, such as `sb start work`.
 - The `sb orchestrate` guide and the user guide say that subagents run inside the same chat and not as separate sessions, and the guide asks the coordinator to tell the owner when each one starts and what came of it.
