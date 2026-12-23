@@ -134,7 +134,10 @@ const GROUPS: &[Group] = &[
         title: "Help",
         description: "Start screen, full command list and guides",
         commands: &[
-            ("start", "Show the start screen: status and the next step"),
+            (
+                "start",
+                "Show the start screen: status, every command and the next step",
+            ),
             ("commands", "List every command with its parameters"),
             ("guide", "Explain commands and workflows"),
             ("completions", "Print a shell completion script"),
@@ -187,6 +190,32 @@ pub fn all_commands() -> String {
         }
     }
     s.push_str(COMMON_OPTIONS);
+    s
+}
+
+/// Every command by area, one row each, for the start screen.
+fn command_overview() -> String {
+    let width = width();
+    // One column for the whole list, not one for each area.
+    let label_width = GROUPS
+        .iter()
+        .flat_map(|group| group.commands)
+        .map(|(name, _)| name.len() + "sb ".len())
+        .max()
+        .unwrap_or(0);
+    let mut s = String::new();
+    for group in GROUPS {
+        s.push_str(&format!("\n{}\n", group.title));
+        let rows: Vec<_> = group
+            .commands
+            .iter()
+            .map(|(name, about)| {
+                let label = format!("sb {name}");
+                (format!("{label:<label_width$}"), about.to_string())
+            })
+            .collect();
+        table(&mut s, "  ", &rows, width);
+    }
     s
 }
 
@@ -1163,6 +1192,7 @@ fn render_compact(f: &Facts) -> String {
     if let Some(repo) = f.repo() {
         tasks_section(&mut s, f, repo, TASK_ROWS);
     }
+    s.push_str(&command_overview());
     s.push_str(&format!("\nNext: {}\n", next_action(f)));
     s.push_str("Help: sb start help · Details: sb start --details\n");
     s
@@ -1226,6 +1256,7 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
     if let Some(repo) = f.repo() {
         tasks_section(&mut s, f, repo, DETAILS_TASK_ROWS);
     }
+    s.push_str(&command_overview());
     s.push_str(&format!("\nNext: {}\n", next_action(f)));
     if let Some(path) = &f.commands_doc {
         s.push_str(&format!("Command reference: {path}\n"));

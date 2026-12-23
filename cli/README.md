@@ -82,7 +82,7 @@ Version 1.0.0 continues the 5.0.0-alpha.1 prerelease. To identify the executable
 
 ## Start screen
 
-`sb start` and bare `sb` show the current project, its link and context status, and a summary of the task queue. The preview includes up to three tasks. The screen highlights problems and repairs, then suggests one next action. When the task graph is invalid, it points to diagnostics before suggesting a run.
+`sb start` and bare `sb` show the current project, its link and context status, and a summary of the task queue. The preview includes up to three tasks. The screen highlights problems and repairs, lists every command by area with a short description, then suggests one next action. When the task graph is invalid, it points to diagnostics before suggesting a run.
 
 Use `sb start --details` for paths, executable and directive versions, MCP registrations, the pre-push hook and individual findings. The MCP section reads local configuration. Use your client's MCP status to check the connection, and `sb doctor` for a full local scan.
 

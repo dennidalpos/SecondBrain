@@ -1593,7 +1593,8 @@ fn start_screen_shows_project_and_one_contextual_action() {
         assert!(!screen.contains(needle), "unexpected {needle}: {screen}");
     }
     assert_eq!(screen.matches("Next:").count(), 1, "{screen}");
-    assert!(screen.lines().count() <= 16, "{screen}");
+    let status = screen.split("\nSet up\n").next().unwrap();
+    assert!(status.lines().count() <= 13, "{screen}");
     assert_eq!(
         sb(&home, &repo, &[]),
         screen,
@@ -1648,7 +1649,7 @@ fn start_shows_manual_work_and_never_suggests_running_an_invalid_queue() {
         assert!(screen.contains("blocked-by: no task #999"), "{screen}");
         assert!(screen.contains("Next: sb doctor"), "{screen}");
         assert!(
-            !screen.contains("sb run") && !screen.contains("sb task prepare"),
+            !screen.contains("Next: sb run") && !screen.contains("sb task prepare"),
             "{screen}"
         );
     }
@@ -1748,6 +1749,44 @@ fn start_repairs_managed_agent_files_and_explains_remaining_findings() {
             .contains("Updated fixture rules.")
     );
     assert!(!claude.exists());
+}
+
+/// The screen lists what clap knows, so a new command cannot be missing from it.
+#[test]
+fn start_screen_lists_every_command() {
+    use clap::CommandFactory;
+    let home = temp("start-list");
+    let repo = git_repo("https://example.invalid/fixtures/start-list.git");
+    let mut screens = vec![sb(&home, &repo, &["start"])];
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    screens.push(sb(&home, &repo, &["start"]));
+    screens.push(sb(&home, &repo, &["start", "--details"]));
+    for screen in screens {
+        let mut listed: Vec<&str> = screen
+            .lines()
+            .filter_map(|line| line.strip_prefix("  sb "))
+            .map(|row| {
+                let (name, about) = row.split_once("  ").expect("a description");
+                assert!(!about.trim().is_empty(), "{row}");
+                name
+            })
+            .collect();
+        listed.sort_unstable();
+        let tree = Cli::command();
+        let mut known: Vec<&str> = tree
+            .get_subcommands()
+            .filter(|command| !command.is_hide_set())
+            .map(clap::Command::get_name)
+            .collect();
+        known.sort_unstable();
+        assert_eq!(listed, known, "{screen}");
+        // The next step stays at the end, below the list.
+        assert!(
+            screen.find("  sb completions") < screen.find("\nNext: "),
+            "{screen}"
+        );
+    }
 }
 
 #[test]
