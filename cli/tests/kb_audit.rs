@@ -884,3 +884,29 @@ fn a_tag_filter_of_several_tags_is_refused() {
         assert!(list.contains("#1 ") && list.contains("#2 "), "{list}");
     }
 }
+
+#[test]
+fn an_unknown_para_filter_is_refused_without_sources_too() {
+    let (home, repo) = setup("parafilter");
+    let store = secondbrain::store::Home { root: home.clone() };
+    let mcp = |para: &str| {
+        let request = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "list_sources", "arguments": {"para": para}}});
+        let reply = secondbrain::mcp::handle(&store, &repo, &request).unwrap();
+        (
+            reply["result"]["isError"].as_bool().unwrap(),
+            reply["result"]["content"][0]["text"].to_string(),
+        )
+    };
+    // Without sources there is no database yet.
+    assert!(!dossier(&home).join("kb.db").exists());
+    let (without, message) = mcp("inbox");
+    assert!(
+        without && message.contains("para must be one of"),
+        "{message}"
+    );
+    assert!(!mcp("archive").0);
+
+    add_text(&home, &repo, "Note", "Synthetic note.", &[]);
+    assert_eq!(mcp("inbox"), (true, message));
+}

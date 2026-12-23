@@ -837,7 +837,8 @@ pub struct Filter<'a> {
 
 /// Current sources (not replaced by a later revision), newest first, archive last.
 pub fn list(d: &Dossier, filter: &Filter) -> Result<Vec<Source>> {
-    // Checked before the database is opened, so it is refused without sources too.
+    // Checked before the database is opened, so they are refused without sources too.
+    let para = filter.para.map(check_para).transpose()?;
     let tags = filter
         .tag
         .map(|t| parse_tags(&[t.to_string()]))
@@ -854,7 +855,6 @@ pub fn list(d: &Dossier, filter: &Filter) -> Result<Vec<Source>> {
     let Some(conn) = connect(d, false)? else {
         return Ok(Vec::new());
     };
-    let para = filter.para.map(check_para).transpose()?;
     let mut stmt = conn.prepare(&format!(
         "{SELECT} WHERE {CURRENT} ORDER BY (s.para = 'archive'), s.id DESC"
     ))?;

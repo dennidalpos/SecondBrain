@@ -16,6 +16,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The examples in COMMANDS.md for `sb kb tag` (also in `sb commands` and the start menus), `sb kb list --tag`, `sb start --update-from`, `sb mcp install --no-allow`, `sb run --allow-cmd` and `sb run --sandbox-allow-domain` are corrected. Before, they failed, found nothing or had no effect.
 - `sb mcp install` and `sb mcp uninstall` keep the UTF-8 byte order mark of a Claude Code settings file when they change its allow rules. Before, they wrote the file without it.
 - `sb kb list --tag` and MCP `list_sources` refuse more than one tag. Before, `--tag a,b` filtered by the first tag only and said nothing about the others.
+- MCP `list_sources` refuses an unknown PARA group in a repository without sources too. Before, it answered that there were none.
 - `sb forget` removes the search index, which the next search rebuilds, and says so when it cannot. Before, the text of the deleted dossier stayed in `index.db` until the index was rebuilt.
 - `sb export` says how many archived tasks and decisions it left out. Before, they were missing from the Markdown, JSON and pack exports without a word.
 - `sb export --format sqlite` leaves out an origin that is a path in a home folder and says how many it left out. Before, `sb kb add` accepted such an origin, but the import of the pack refused all of it.
