@@ -297,11 +297,15 @@ fn check_locked(home: &Home, _held: &Lock) -> Result<Vec<String>> {
 /// held them open during a reset; used by `sb doctor`. It opens no database, which would create
 /// one, and without such files it creates nothing, not even the lock file.
 pub(crate) fn leftovers(home: &Home) -> Result<Vec<String>> {
+    leftovers_within(home, LOCK_WAIT)
+}
+
+fn leftovers_within(home: &Home, wait: Duration) -> Result<Vec<String>> {
     if path(home).exists() || wal_files(home).is_empty() {
         return Ok(Vec::new());
     }
     // A reset removes index.db before the others: wait for it to finish, then look again.
-    let _lock = lock_shared(home, LOCK_WAIT)?;
+    let _lock = lock_shared(home, wait)?;
     // A search creates index.db before the others, so look for it last.
     let left = wal_files(home);
     Ok(if path(home).exists() {
@@ -889,6 +893,66 @@ mod tests {
             format!("{} context: one -> two\n", loaded[0].meta.identity)
         );
         assert!(path(&home).is_file());
+    }
+
+    const WAL_FILES: [&str; 2] = ["index.db-wal", "index.db-shm"];
+
+    /// A data folder with WAL files left without their index.db.
+    fn home_with_leftovers(name: &str) -> Home {
+        let home = home(name);
+        for file in WAL_FILES {
+            fs::write(home.root.join(file), "x").unwrap();
+        }
+        assert!(!path(&home).exists());
+        home
+    }
+
+    /// What `leftovers` reports when `change` runs while it waits for the lock. If its thread
+    /// starts late, it only sees the changed files, for which the result is the same.
+    fn leftovers_after(home: &Home, change: impl FnOnce(&Lock)) -> Vec<String> {
+        let held = lock_exclusive(home, LOCK_WAIT).unwrap();
+        std::thread::scope(|scope| {
+            // Moved in, so that a failed check here releases the lock before the thread is joined.
+            let held = held;
+            let looking = scope.spawn(|| leftovers(home));
+            // Long enough for the first look and to reach the lock.
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!looking.is_finished(), "it did not wait for the lock");
+            change(&held);
+            drop(held);
+            looking.join().unwrap().unwrap()
+        })
+    }
+
+    #[test]
+    fn leftovers_say_when_the_lock_is_busy() {
+        let home = home_with_leftovers("leftovers-busy");
+        let held = lock_exclusive(&home, LOCK_WAIT).unwrap();
+        let error = leftovers_within(&home, NOW).unwrap_err();
+        assert!(is_busy(&error), "{error:#}");
+        drop(held);
+    }
+
+    /// The control for the two tests below: the wait alone does not empty the result.
+    #[test]
+    fn leftovers_that_stay_during_the_wait_are_reported() {
+        let home = home_with_leftovers("leftovers-stay");
+        assert_eq!(leftovers_after(&home, |_| ()), WAL_FILES);
+    }
+
+    #[test]
+    fn leftovers_removed_during_the_wait_are_not_reported() {
+        let home = home_with_leftovers("leftovers-removed");
+        let left = leftovers_after(&home, |held| reset_locked(&home, held).unwrap());
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn leftovers_are_not_reported_when_the_index_came_back_during_the_wait() {
+        let home = home_with_leftovers("leftovers-back");
+        let left = leftovers_after(&home, |_| fs::write(path(&home), "").unwrap());
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(wal_files(&home), WAL_FILES);
     }
 
     #[test]
