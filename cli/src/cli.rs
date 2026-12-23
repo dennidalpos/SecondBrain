@@ -623,8 +623,9 @@ pub enum RulesCmd {
 }
 
 impl Cmd {
-    /// Whether standard output holds text for programs or files, JSON, an export or a completion
-    /// script, which is never colored: the codes would break it.
+    /// Whether standard output holds text for programs or files (JSON, an export, a completion
+    /// script, or a skill, rules or client entry to save), which is never colored: the codes
+    /// would break it.
     pub fn machine_readable(&self) -> bool {
         match self {
             Cmd::Completions { .. } => true,
@@ -635,6 +636,9 @@ impl Cmd {
                 TaskCmd::List { json: true, .. } | TaskCmd::Ready { json: true }
             ),
             Cmd::Kb { cmd, .. } => matches!(cmd, KbCmd::List { json: true, .. }),
+            Cmd::Skill { cmd } => matches!(cmd, SkillCmd::Show { .. }),
+            Cmd::Rules { cmd } => matches!(cmd, RulesCmd::Show { .. }),
+            Cmd::Mcp { cmd } => matches!(cmd, Some(McpCmd::Config { .. })),
             _ => false,
         }
     }

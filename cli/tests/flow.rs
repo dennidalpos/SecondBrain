@@ -140,7 +140,8 @@ fn sb_color_controls_clap_help_and_parse_errors() {
     assert!(text.contains("Usage") && !text.contains('\x1b'), "{text}");
 }
 
-/// JSON, exports and completion scripts hold no color codes, whatever `SB_COLOR` says.
+/// JSON, exports, completion scripts and texts to save hold no color codes, whatever `SB_COLOR`
+/// says.
 #[test]
 fn output_for_programs_is_never_colored() {
     let home = temp("plain-home");
@@ -157,9 +158,12 @@ fn output_for_programs_is_never_colored() {
     sb(&home, &repo, &["init"]);
     sb(&home, &repo, &["add", "--no-files"]);
     sb(&home, &repo, &["task", "add", "Ship ready blocked"]);
+    sb(&home, &repo, &["skill", "update"]);
 
+    // One profile for every call: `mcp config` prints its path.
+    let profile = temp("profile");
     let piped = |color: &str, args: &[&str]| {
-        let output = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
+        let output = isolated(env!("CARGO_BIN_EXE_sb"), &profile)
             .current_dir(&repo)
             .env("SB_COLOR", color)
             .arg("--home")
@@ -198,6 +202,9 @@ fn output_for_programs_is_never_colored() {
         &["completions", "fish"],
         &["completions", "powershell"],
         &["completions", "elvish"],
+        &["skill", "show", "rust-checks"],
+        &["rules", "show"],
+        &["mcp", "config", "--client", "codex"],
     ] {
         plain(args, 0);
     }
@@ -208,7 +215,7 @@ fn output_for_programs_is_never_colored() {
     git(&["commit", "-qm", "settings"]);
     plain(&["check", "--json"], 2);
 
-    for args in [&["task", "list"][..], &["check"]] {
+    for args in [&["task", "list"][..], &["check"], &["context"]] {
         let text = piped("always", args).1;
         assert!(text.contains('\x1b'), "{args:?}: {text:?}");
     }

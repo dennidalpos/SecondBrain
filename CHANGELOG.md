@@ -11,7 +11,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - A home folder written as a `file:` address, such as `file:///home/<name>`, is treated as a path in a home folder, so `sb check` may now report such addresses. Before, they were not found, and an exported pack kept an origin written that way, with the user name.
-- `--json` output, `sb export` to standard output and `sb completions` are never colored. Before, `SB_COLOR=always` or a terminal put color codes into them, which broke JSON readers and completion scripts.
+- `--json` output, `sb export` to standard output, `sb completions`, `sb skill show`, `sb rules show` and `sb mcp config` are never colored. Before, `SB_COLOR=always` or a terminal put color codes into them, which broke JSON readers and completion scripts and could end up in a saved skill, rule or configuration.
 - In a terminal, `sb` shows control characters in its output and messages in a visible form such as `\x1b`. Before, a task title or other stored text could recolor, move or rewrite what the terminal shows. Piped output, MCP answers and stored data do not change.
 - The examples in COMMANDS.md for `sb kb tag` (also in `sb commands` and the start menus), `sb kb list --tag`, `sb start --update-from`, `sb mcp install --no-allow`, `sb run --allow-cmd` and `sb run --sandbox-allow-domain` are corrected. Before, they failed, found nothing or had no effect.
 - `sb mcp install` and `sb mcp uninstall` keep the UTF-8 byte order mark of a Claude Code settings file when they change its allow rules. Before, they wrote the file without it.
