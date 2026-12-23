@@ -140,6 +140,42 @@ fn sb_color_controls_clap_help_and_parse_errors() {
     assert!(text.contains("Usage") && !text.contains('\x1b'), "{text}");
 }
 
+/// Only a terminal gets control characters in a visible form.
+#[test]
+fn piped_output_keeps_control_characters() {
+    let home = temp("raw-home");
+    let repo = git_repo("https://example.invalid/owner/raw.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let title = "Raw \x1b]0;t\x07 \u{9b}2J \u{202e}end";
+    let added = sb(&home, &repo, &["task", "add", &format!("{title} ready")]);
+    assert!(added.contains(title), "{added:?}");
+
+    let piped = |color: &str, args: &[&str]| {
+        let output = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
+            .current_dir(&repo)
+            .env("SB_COLOR", color)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let list = ["task", "list"];
+    assert_eq!(piped("never", &list).0, sb(&home, &repo, &list));
+    let painted = piped("always", &list).0;
+    assert!(
+        painted.contains(title) && painted.contains("\x1b[32mready"),
+        "{painted:?}"
+    );
+    let (_, error) = piped("never", &["skill", "show", "no\x07ne"]);
+    assert!(error.contains("no\x07ne"), "{error:?}");
+}
+
 fn confirm_task(home: &Path, repo: &Path, id: u32) {
     let store = Home {
         root: home.to_path_buf(),

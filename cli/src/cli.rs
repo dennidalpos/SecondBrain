@@ -16,7 +16,7 @@ use crate::sync;
 use crate::task::{Status, one_line, parse_ids};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -668,7 +668,7 @@ fn check(
     let text = if json {
         // stdout stays a plain findings array; the ignore-file warning goes to stderr.
         if let Some(warning) = &report.ignore_warning {
-            eprintln!("Warning: {warning}");
+            crate::style::eprint(&format!("Warning: {warning}\n"));
         }
         serde_json::to_string_pretty(&report.findings)? + "\n"
     } else {
@@ -996,7 +996,10 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     &d,
                     id,
                     &mut std::io::stdin().lock(),
-                    &mut std::io::stderr().lock(),
+                    &mut crate::style::Shown {
+                        terminal: std::io::stderr().is_terminal(),
+                        inner: std::io::stderr().lock(),
+                    },
                 ),
                 TaskCmd::Done { id } => {
                     let t = d.set_status(id, Status::Done)?;
@@ -1312,7 +1315,10 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 sandbox_allow_domain,
                 dry_run,
             };
-            run::run(&home, cwd, opts, &mut |line| println!("{line}"))
+            let terminal = std::io::stdout().is_terminal();
+            run::run(&home, cwd, opts, &mut |line| {
+                println!("{}", crate::style::shown(line, terminal))
+            })
         }
         Cmd::Doctor { fix } => {
             let dirs = mcp_install::Dirs::from_env()?;
@@ -1405,7 +1411,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             match out {
                 None => {
                     // Standard output carries the export alone, for pipes and JSON readers.
-                    eprint!("{note}");
+                    crate::style::eprint(&note);
                     Ok(text)
                 }
                 Some(file) => {

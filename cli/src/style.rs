@@ -4,9 +4,14 @@
 //! Colors are on when the stream is a terminal, `NO_COLOR` is not set and `TERM` is not
 //! `dumb`. `SB_COLOR=always` or `SB_COLOR=never` overrides that, also for clap's help and
 //! parse errors.
+//!
+//! Stored text can come from an agent, so a stream that is a terminal gets its control
+//! characters in a visible form ([`clean`]), whatever the color settings say. Text is always
+//! cleaned before it is painted: afterwards the codes of sb itself would be shown too.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
@@ -73,6 +78,85 @@ fn clap_choice(sb_color: Option<&str>) -> Option<clap::ColorChoice> {
         Some("always") => Some(clap::ColorChoice::Always),
         Some("never") => Some(clap::ColorChoice::Never),
         _ => None,
+    }
+}
+
+/// `text` with the characters that can act on a terminal in a visible form: C0 and DEL as
+/// `\x1b`, C1 as `\u{9b}`, and the bidirectional overrides and isolates, which reorder a line,
+/// as `\u{202e}`. Newline, tab and the carriage return of a CRLF line end stay; a carriage
+/// return elsewhere would overwrite its line, so it is shown as `\x0d`.
+pub fn clean(text: &str) -> Cow<'_, str> {
+    let acts = |c: char| {
+        c.is_control() && c != '\n' && c != '\t'
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    if !text.contains(acts) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !acts(c) || (c == '\r' && chars.peek() == Some(&'\n')) {
+            out.push(c);
+        } else if c.is_ascii() {
+            out.push_str(&format!("\\x{:02x}", u32::from(c)));
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// `text` as a stream gets it: cleaned for a terminal, unchanged for a pipe or a file.
+pub fn shown(text: &str, terminal: bool) -> Cow<'_, str> {
+    if terminal {
+        clean(text)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// [`shown`], then colored with `painter` when `color` is on.
+pub fn finish(
+    text: &str,
+    terminal: bool,
+    color: bool,
+    painter: fn(&str) -> String,
+) -> Cow<'_, str> {
+    let text = shown(text, terminal);
+    if color {
+        Cow::Owned(painter(&text))
+    } else {
+        text
+    }
+}
+
+/// Writes `text` to standard error as it is, cleaned when that is a terminal. For messages
+/// that can quote stored text or file names.
+pub fn eprint(text: &str) {
+    eprint!("{}", shown(text, std::io::stderr().is_terminal()));
+}
+
+/// A writer that cleans what it passes on when `terminal` is set. Each write must hold whole
+/// characters, as those of `write!` do.
+pub struct Shown<W> {
+    pub inner: W,
+    pub terminal: bool,
+}
+
+impl<W: Write> Write for Shown<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.terminal {
+            let text = String::from_utf8_lossy(buf);
+            self.inner.write_all(clean(&text).as_bytes())?;
+        } else {
+            self.inner.write_all(buf)?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -234,6 +318,80 @@ mod tests {
             paint_line("#7 blocked, waits for #3", false),
             format!("#7 {RED}blocked{RESET}, {RED}waits for{RESET} #3")
         );
+    }
+
+    #[test]
+    fn cleaning_shows_every_character_that_can_act_on_a_terminal() {
+        for (raw, visible) in [
+            ("\x1b[2J", "\\x1b[2J"),
+            ("\x1b]52;c;eA==\x07", "\\x1b]52;c;eA==\\x07"),
+            ("a\0b\x08\x0b\x0c", "a\\x00b\\x08\\x0b\\x0c"),
+            ("\x7f", "\\x7f"),
+            (
+                "\u{80}\u{9b}31m\u{9d}\u{9f}",
+                "\\u{80}\\u{9b}31m\\u{9d}\\u{9f}",
+            ),
+            ("a\u{202e}b\u{2066}", "a\\u{202e}b\\u{2066}"),
+            ("safe\rfake", "safe\\x0dfake"),
+            ("end\r", "end\\x0d"),
+            ("a\r\r\nb\r\n", "a\\x0d\r\nb\r\n"),
+        ] {
+            assert_eq!(clean(raw), visible);
+        }
+        let acting = ('\0'..='\u{9f}')
+            .filter(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{2069}');
+        for c in acting {
+            let shown = clean(&c.to_string()).into_owned();
+            assert!(shown.starts_with('\\') && shown.is_ascii(), "{c:?}");
+            assert!(!shown.contains(char::is_control), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn cleaning_leaves_ordinary_text_alone() {
+        for text in [
+            "",
+            "one\n\ttwo\n",
+            "C:\\x1b\\dir",
+            "perché · 日本語 · עברית\u{200f} · می\u{200c}خواهم",
+            "👩\u{200d}💻 ❤\u{fe0f} 🇮🇹",
+            "\u{a0}\u{ad}",
+        ] {
+            assert!(matches!(clean(text), Cow::Borrowed(same) if same == text));
+        }
+        assert_eq!(clean("one\r\ntwo\r\n"), "one\r\ntwo\r\n");
+    }
+
+    #[test]
+    fn text_is_cleaned_for_a_terminal_only_and_before_it_is_painted() {
+        let raw = "T\x1b[2J\n#1 ready\r\n";
+        assert_eq!(finish(raw, false, false, paint), raw);
+        assert_eq!(finish(raw, false, true, paint), paint(raw));
+        // The colors do not matter to the filter.
+        assert_eq!(finish(raw, true, false, paint), "T\\x1b[2J\n#1 ready\r\n");
+        assert_eq!(
+            finish(raw, true, true, paint),
+            format!("{BOLD}T\\x1b[2J{RESET}\n#1 {GREEN}ready{RESET}\r\n")
+        );
+        assert_eq!(
+            finish("sb: \x07", true, true, error),
+            format!("{RED}{BOLD}sb: \\x07{RESET}")
+        );
+    }
+
+    #[test]
+    fn a_writer_cleans_only_for_a_terminal() {
+        for (terminal, expected) in [(true, "é \\x1b[2J\n"), (false, "é \x1b[2J\n")] {
+            let mut out = Shown {
+                inner: Vec::new(),
+                terminal,
+            };
+            let stored = "\x1b[2J";
+            writeln!(out, "é {stored}").unwrap();
+            assert_eq!(String::from_utf8(out.inner).unwrap(), expected);
+        }
     }
 
     #[test]

@@ -608,6 +608,8 @@ fn launch(
     let child = Command::new(exe)
         .args(args)
         .current_dir(cwd)
+        // This process cleans and colors the text; codes from the child would be shown as text.
+        .env("SB_COLOR", "never")
         .stdout(Stdio::piped())
         .spawn();
     let child = match child {
@@ -1100,7 +1102,8 @@ mod tests {
                 println!("broken dashboard");
                 std::process::exit(9);
             } else {
-                println!("dashboard {}", args.join(" "));
+                let color = std::env::var("SB_COLOR").unwrap_or_default();
+                println!("dashboard {} color={color}", args.join(" "));
             }
         }"#
         .replace("MARKER", &marker("99.0.0", 1, &id));
@@ -1136,7 +1139,7 @@ mod tests {
             screen.starts_with("Updated SecondBrain at") && screen.contains("dashboard --home"),
             "{screen}"
         );
-        assert!(screen.contains("start --details"), "{screen}");
+        assert!(screen.contains("start --details color=never"), "{screen}");
         assert_eq!(fs::read(exe).unwrap(), fs::read(&candidate).unwrap());
         // The process that installed it is still the previous build: it shows the new one's.
         let screen = shown(run(None));
