@@ -1,28 +1,17 @@
 //! Sources and portable import/export: ids that are never reused, originals that are never
 //! overwritten, packs without original names, search ranking, pack merges and imports.
 
+mod temp;
+
 use clap::Parser;
 use rusqlite::{Connection, params};
 use secondbrain::cli::{Cli, run};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp(name: &str) -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let p = std::env::temp_dir().join(format!(
-        "sb-kbaudit-{name}-{}-{nanos}-{n}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&p).unwrap();
-    p
+    temp::folder("kbaudit", name)
 }
 
 fn git_repo(remote: &str) -> PathBuf {
@@ -689,19 +678,26 @@ fn sources_added_at_the_same_time_are_all_stored() {
     add_text(&home, &repo, "First", "the first text", &[]);
     let (writers, each) = (4, 4);
     std::thread::scope(|scope| {
-        for writer in 0..writers {
-            let (home, repo) = (&home, &repo);
-            scope.spawn(move || {
-                for n in 0..each {
-                    let text = format!("text {n} of writer {writer}");
-                    add_text(home, repo, &format!("w{writer}-{n}"), &text, &[]);
-                    sb(
-                        home,
-                        repo,
-                        &["kb", "tag", "1", "--add", &format!("t{writer}-{n}")],
-                    );
-                }
-            });
+        let threads: Vec<_> = (0..writers)
+            .map(|writer| {
+                let (home, repo) = (&home, &repo);
+                scope.spawn(move || {
+                    for n in 0..each {
+                        let text = format!("text {n} of writer {writer}");
+                        add_text(home, repo, &format!("w{writer}-{n}"), &text, &[]);
+                        sb(
+                            home,
+                            repo,
+                            &["kb", "tag", "1", "--add", &format!("t{writer}-{n}")],
+                        );
+                    }
+                })
+            })
+            .collect();
+        // Joined here, not by the scope alone: the join also waits for each thread to
+        // remove its temporary folders.
+        for thread in threads {
+            thread.join().unwrap();
         }
     });
     let list = sb(&home, &repo, &["kb", "list"]);

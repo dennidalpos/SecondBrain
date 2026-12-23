@@ -1,6 +1,7 @@
 //! `sb doctor` on a temporary home, temporary repositories and temporary client folders.
 
 mod profile;
+mod temp;
 
 use clap::Parser;
 use profile::isolated;
@@ -11,19 +12,9 @@ use secondbrain::store::Home;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp(name: &str) -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let p = std::env::temp_dir().join(format!("sb-doc-{name}-{}-{nanos}-{n}", std::process::id()));
-    fs::create_dir_all(&p).unwrap();
-    p
+    temp::folder("doc", name)
 }
 
 fn git_repo(remote: &str) -> PathBuf {

@@ -1,6 +1,7 @@
 //! `sb run` with a fake agent script: branch, commits, task outcomes, refusals.
 
 mod support;
+mod temp;
 
 use secondbrain::run::{self, RunOptions};
 use secondbrain::store::Home;
@@ -8,19 +9,9 @@ use secondbrain::task::Status;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp(name: &str) -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let p = std::env::temp_dir().join(format!("sb-run-{name}-{}-{nanos}-{n}", std::process::id()));
-    fs::create_dir_all(&p).unwrap();
-    p
+    temp::folder("run", name)
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

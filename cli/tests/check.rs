@@ -1,27 +1,16 @@
 //! `sb check` end to end: surfaces, dossier text, ignore file, exit code and the pre-push hook.
 
+mod temp;
+
 use clap::Parser;
 use secondbrain::cli::{Cli, Exit, run};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp(name: &str) -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let p = std::env::temp_dir().join(format!(
-        "sb-check-{name}-{}-{nanos}-{n}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&p).unwrap();
-    p
+    temp::folder("check", name)
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -617,4 +606,33 @@ fn hook_options_refuse_the_scan_options_they_would_ignore() {
         }
         assert!(Cli::try_parse_from(["sb", "check", hook]).is_ok(), "{hook}");
     }
+}
+
+/// The guard of `tests/temp`, which every integration suite uses.
+#[test]
+fn test_folders_are_removed_after_a_pass_and_kept_after_a_failure() {
+    let passed = std::thread::spawn(|| {
+        let folder = temp("guard-pass");
+        // Read-only, as Git objects are.
+        let file = folder.join("object");
+        fs::write(&file, "data").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        folder
+    })
+    .join()
+    .unwrap();
+    assert!(!passed.exists(), "{}", passed.display());
+
+    let (send, receive) = std::sync::mpsc::channel();
+    let failed = std::thread::spawn(move || {
+        send.send(temp("guard-fail")).unwrap();
+        panic!("expected by this test");
+    })
+    .join();
+    assert!(failed.is_err());
+    let kept = receive.recv().unwrap();
+    assert!(kept.is_dir(), "{}", kept.display());
+    fs::remove_dir(&kept).unwrap();
 }
