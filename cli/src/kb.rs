@@ -1613,14 +1613,20 @@ pub fn overview(d: &Dossier, budget_left: Option<usize>) -> Result<Option<String
 }
 
 /// Titles and summaries of the sources, for `sb check` to keep out of repositories.
-pub fn needles(d: &Dossier) -> Vec<String> {
-    list(d, &Filter::default())
-        .unwrap_or_default()
+/// Sources that cannot be read are an error: without them the check would pass unseen text.
+pub fn needles(d: &Dossier) -> Result<Vec<String>> {
+    let sources = list(d, &Filter::default()).with_context(|| {
+        format!(
+            "cannot read the sources of {}, so their titles and summaries cannot be checked; run `sb doctor`",
+            d.meta.identity
+        )
+    })?;
+    Ok(sources
         .into_iter()
         .flat_map(|s| [s.title, s.summary])
         .map(|t| t.trim().to_lowercase())
         .filter(|t| t.chars().count() >= 12)
-        .collect()
+        .collect())
 }
 
 /// Checks the database opens and answers; used by `sb doctor`.

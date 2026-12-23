@@ -394,7 +394,7 @@ pub fn dossier_needles(d: &Dossier) -> Result<Vec<String>> {
             needles.push(text.to_lowercase());
         }
     }
-    needles.extend(crate::kb::needles(d));
+    needles.extend(crate::kb::needles(d)?);
     needles.sort();
     needles.dedup();
     Ok(needles)

@@ -696,6 +696,50 @@ fn forgets_useless_checkout_records_but_keeps_an_offline_one() {
 }
 
 #[test]
+fn keeps_a_checkout_that_git_cannot_read() {
+    const ID: &str = "github.com/acme/refused";
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/refused.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    let recorded = dossier(&home, ID).meta.paths;
+    let config = repo.join(".git").join("config");
+    let good = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{good}broken [section\n")).unwrap();
+
+    let found = check(&home, &dirs(), true);
+    assert!(
+        has(&found, State::Manual, "so the checkout was kept"),
+        "{found:?}"
+    );
+    assert!(!has(&found, State::Fixed, "forget"), "{found:?}");
+    assert_eq!(dossier(&home, ID).meta.paths, recorded);
+
+    fs::write(&config, good).unwrap();
+    assert!(check(&home, &dirs(), true).is_empty());
+}
+
+#[test]
+fn leaves_the_blocks_alone_when_the_rules_cannot_be_read() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/unreadable-rules.git");
+    sb(&home, &repo, &["init"]);
+    fs::write(home.join("rules.md"), "Keep this rule.\n").unwrap();
+    sb(&home, &repo, &["add"]);
+    let agents = fs::read_to_string(repo.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Keep this rule."), "{agents}");
+    fs::write(home.join("rules.md"), b"Keep \xff this rule.\n").unwrap();
+
+    let found = check(&home, &dirs(), true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        has(&found, State::Manual, "cannot read shared rules"),
+        "{found:?}"
+    );
+    assert_eq!(fs::read_to_string(repo.join("AGENTS.md")).unwrap(), agents);
+}
+
+#[test]
 fn rebuilds_a_broken_index_but_never_a_broken_source_database() {
     let home = temp("home");
     let repo = git_repo("https://github.com/acme/broken-db.git");

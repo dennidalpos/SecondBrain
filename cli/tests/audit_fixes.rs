@@ -515,3 +515,166 @@ fn archiving_keeps_decisions_without_a_date() {
     let found = secondbrain::ops::search_text(&dossiers, "dated CHOICE").unwrap();
     assert!(found.contains("decision (archived) 2020-02-02"), "{found}");
 }
+
+#[test]
+fn check_stops_when_the_sources_cannot_be_read() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/unread-sources.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    assert!(sb(&home, &repo, &["check"]).contains("No findings"));
+
+    fs::write(
+        dossier_dir(&home).join("kb.db"),
+        "not a database ".repeat(100),
+    )
+    .unwrap();
+    let error = sb_err(&home, &repo, &["check"]);
+    assert!(error.contains("cannot read the sources"), "{error}");
+    assert!(error.contains("sb doctor"), "{error}");
+}
+
+#[test]
+fn unreadable_rules_never_empty_the_managed_blocks() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/linked.git");
+    let other = git_repo("https://example.invalid/acme/not-linked.git");
+    sb(&home, &repo, &["init"]);
+    fs::write(home.join("rules.md"), "Keep this rule.\n").unwrap();
+    sb(&home, &repo, &["add"]);
+    let agents = fs::read_to_string(repo.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Keep this rule."), "{agents}");
+
+    fs::write(home.join("rules.md"), b"Keep \xff this rule.\n").unwrap();
+    for args in [
+        &["rules", "sync"][..],
+        &["rules", "sync", "--agent-file", "AGENTS.md"],
+        &["rules", "show"],
+    ] {
+        let error = sb_err(&home, &repo, args);
+        assert!(error.contains("rules.md"), "{args:?}: {error}");
+    }
+    assert_eq!(fs::read_to_string(repo.join("AGENTS.md")).unwrap(), agents);
+
+    // A checkout is not left half linked.
+    sb_err(&home, &other, &["add"]);
+    assert!(!other.join("AGENTS.md").exists());
+    assert_eq!(fs::read_dir(home.join("repos")).unwrap().count(), 1);
+
+    // A client can still connect.
+    let reply = secondbrain::mcp::handle(
+        &Home { root: home },
+        &repo,
+        &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+    )
+    .unwrap();
+    assert!(reply["result"]["protocolVersion"].is_string(), "{reply}");
+}
+
+#[test]
+fn rules_sync_goes_on_after_a_file_it_cannot_write() {
+    let home = temp("home");
+    let first = git_repo("https://example.invalid/acme/a.git");
+    let second = git_repo("https://example.invalid/acme/b.git");
+    sb(&home, &first, &["init"]);
+    sb(&home, &first, &["add"]);
+    sb(&home, &second, &["add"]);
+    fs::write(home.join("rules.md"), "A new rule.\n").unwrap();
+
+    // Windows refuses to replace a read-only file, Unix to write in a read-only folder.
+    let locked = if cfg!(windows) {
+        first.join("AGENTS.md")
+    } else {
+        first.clone()
+    };
+    let before = fs::metadata(&locked).unwrap().permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&locked, read_only).unwrap();
+    let error = sb_err(&home, &first, &["rules", "sync"]);
+    fs::set_permissions(&locked, before).unwrap();
+
+    assert!(error.contains("1 file(s) updated."), "{error}");
+    assert!(error.contains("1 file(s) could not be written"), "{error}");
+    let has_rule = |repo: &Path| {
+        fs::read_to_string(repo.join("AGENTS.md"))
+            .unwrap()
+            .contains("A new rule.")
+    };
+    assert!(!has_rule(&first));
+    assert!(has_rule(&second));
+    assert!(sb(&home, &first, &["rules", "sync"]).contains("1 file(s) updated."));
+    assert!(has_rule(&first));
+}
+
+#[test]
+fn rules_show_refuses_an_unknown_repository() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/known.git");
+    sb(&home, &repo, &["init"]);
+    let error = sb_err(&home, &repo, &["rules", "show", "--repo", "mistyped"]);
+    assert!(error.contains("unknown repository 'mistyped'"), "{error}");
+    // A checkout that is not linked still gets the general rules.
+    assert!(sb(&home, &repo, &["rules", "show"]).contains("## General rules"));
+}
+
+#[test]
+fn sync_leaves_out_the_previous_context() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/backup.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let dossier = dossier_dir(&home);
+    fs::write(dossier.join("context.md.bak"), "The old state.\n").unwrap();
+    // A data folder of an earlier version, whose ignore file lacks the line.
+    let ignore = home.join(".gitignore");
+    let old = fs::read_to_string(&ignore)
+        .unwrap()
+        .replace("/repos/*/context.md.bak\n", "");
+    fs::write(&ignore, old).unwrap();
+
+    secondbrain::sync::ensure_ignore(&Home { root: home.clone() }).unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&home)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(out.stdout).unwrap();
+    assert!(listed.contains("repo.json"), "{listed}");
+    assert!(!listed.contains("context.md.bak"), "{listed}");
+}
+
+#[test]
+fn a_filtered_task_list_names_the_blocker_it_does_not_show() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/waits.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "First"]);
+    sb(
+        &home,
+        &repo,
+        &["task", "add", "Second", "--blocked-by", "1"],
+    );
+    sb(&home, &repo, &["task", "set", "2", "--status", "blocked"]);
+    let home = Home { root: home };
+    let list = || {
+        let reply = secondbrain::mcp::handle(
+            &home,
+            &repo,
+            &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "list_tasks", "arguments": {"status": "blocked"}}}),
+        )
+        .unwrap();
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let text = list();
+    assert!(text.contains("Second · waits for #1"), "{text}");
+    assert!(!text.contains("First"), "{text}");
+    sb(&home.root, &repo, &["task", "done", "1"]);
+    assert!(!list().contains("waits for"));
+}

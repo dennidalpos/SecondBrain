@@ -318,8 +318,19 @@ fn check_home(home: &Home, cx: &mut Ctx) -> bool {
 }
 
 fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {
-    let rules = home.rules();
-    let body = block::body(&rules);
+    // Without the rules the managed blocks cannot be compared, and must not be rewritten.
+    let body = match home.rules() {
+        Ok(rules) => Some(block::body(&rules)),
+        Err(error) => {
+            cx.manual(
+                "home",
+                format!(
+                    "cannot read shared rules ({error:#}); restore access and rerun `sb doctor`"
+                ),
+            );
+            None
+        }
+    };
     let mut seen: HashMap<String, String> = HashMap::new();
     let mut entries: Vec<_> = fs::read_dir(home.repos_dir())?
         .filter_map(|e| e.ok())
@@ -380,7 +391,9 @@ fn dossiers(home: &Home, cx: &mut Ctx) -> Result<()> {
             );
         }
         for root in paths(home, &mut d, cx)? {
-            linked_files(&identity, &root, &body, cx);
+            if let Some(body) = &body {
+                linked_files(&identity, &root, body, cx);
+            }
         }
         tasks(&d, cx);
         let context = match d.context() {
@@ -448,7 +461,20 @@ fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::Pa
             });
             continue;
         }
-        match git::repo_root(path) {
+        let root = match git::work_tree(path) {
+            Ok(root) => root,
+            Err(error) => {
+                cx.manual(
+                    &identity,
+                    format!(
+                        "Git could not read {p} ({error:#}), so the checkout was kept: make `git status` work there and rerun `sb doctor`"
+                    ),
+                );
+                keep.push(p);
+                continue;
+            }
+        };
+        match root {
             None => {
                 changed = true;
                 cx.out.push(Finding {

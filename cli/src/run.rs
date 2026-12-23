@@ -1487,7 +1487,7 @@ pub fn run(
             "{} task(s) would run now, in this order (tasks they unblock follow):\n",
             tasks.len()
         );
-        s.push_str(&ops::task_list_text(&tasks));
+        s.push_str(&ops::task_list_text(&tasks, &tasks));
         s.push_str(if custom {
             "Programs each task names (a custom --agent-cmd gets no shell; Codex uses its sandbox instead):\n"
         } else {

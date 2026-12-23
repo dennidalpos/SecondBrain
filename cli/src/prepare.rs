@@ -343,7 +343,7 @@ pub(crate) fn instructions(dossier: &Dossier, id: Option<u32>) -> Result<String>
 ",
                 tasks.len()
             ));
-            out.push_str(&crate::ops::task_list_text(&tasks));
+            out.push_str(&crate::ops::task_list_text(&tasks, &dossier.tasks()?));
         }
     }
     out.push_str(

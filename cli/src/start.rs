@@ -1268,8 +1268,13 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
 pub fn text(home: &Home, cwd: &Path, launch: &Launch, details: bool) -> String {
     let facts = gather(home, cwd, launch);
     if details {
-        let body = crate::block::body(&home.rules());
-        let version = crate::block::directive_version(&body).unwrap_or("unknown");
+        // The home checks report rules that cannot be read.
+        let body = home.rules().map(|rules| crate::block::body(&rules));
+        let version = body
+            .as_deref()
+            .ok()
+            .and_then(crate::block::directive_version)
+            .unwrap_or("unknown");
         render_details(&facts, version)
     } else {
         render_compact(&facts)

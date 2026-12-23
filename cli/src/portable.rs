@@ -40,6 +40,28 @@ fn cursor_rules(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Which lines of `text` are bare `@file` pointers. A line inside a fenced code block is code, such
+/// as `@Override`, and never a pointer.
+fn pointer_lines(text: &str) -> Vec<bool> {
+    // The character and length of the fence that is open.
+    let mut open: Option<(char, usize)> = None;
+    text.lines()
+        .map(|line| {
+            let t = line.trim();
+            let mark = t.chars().next().filter(|c| matches!(c, '`' | '~'));
+            let fence = mark.map(|c| (c, t.chars().take_while(|x| *x == c).count()));
+            if let Some((c, n)) = fence.filter(|(_, n)| *n >= 3) {
+                match open {
+                    None => open = Some((c, n)),
+                    Some((o, len)) if o == c && n >= len && t.len() == n => open = None,
+                    Some(_) => {}
+                }
+            }
+            open.is_none() && t.starts_with('@') && !t.contains(' ')
+        })
+        .collect()
+}
+
 /// The text worth importing: the file without the SecondBrain block, bare `@file` pointers and
 /// the front matter of a Cursor rule; empty when nothing but headings and blank lines is left.
 fn useful_text(raw: &str) -> String {
@@ -47,10 +69,9 @@ fn useful_text(raw: &str) -> String {
     let text = block::remove(&text).unwrap_or(text);
     let kept: Vec<&str> = text
         .lines()
-        .filter(|l| {
-            let t = l.trim();
-            !(t.starts_with('@') && !t.contains(' '))
-        })
+        .zip(pointer_lines(&text))
+        .filter(|(_, pointer)| !pointer)
+        .map(|(line, _)| line)
         .collect();
     let body = kept.join("\n");
     // Front matter of a Cursor rule (`---` ... `---`) is not content.
@@ -72,9 +93,9 @@ fn useful_text(raw: &str) -> String {
 }
 
 /// For each line of `useful_text(raw)`, its line number in `raw`. The kept lines appear in `raw`
-/// in the same order; the lines dropped in between are the SecondBrain block (skipped here),
-/// `@file` pointers (never equal to a kept line) and the front matter at the top, so matching
-/// from the end assigns every kept line to its own place.
+/// in the same order; the lines dropped in between are the SecondBrain block and `@file` pointers
+/// (both skipped here) and the front matter at the top, so matching from the end assigns every
+/// kept line to its own place.
 fn original_line_numbers(raw: &str, text: &str) -> Vec<usize> {
     let raw = raw.replace("\r\n", "\n");
     let line_of = |at: usize| raw[..at].matches('\n').count();
@@ -84,6 +105,7 @@ fn original_line_numbers(raw: &str, text: &str) -> Vec<usize> {
             .map(|end| line_of(start)..=line_of(start + end))
     });
     let source: Vec<&str> = raw.lines().collect();
+    let pointers = pointer_lines(&raw);
     let kept: Vec<&str> = text.lines().collect();
     let mut out: Vec<usize> = (1..=kept.len()).collect();
     let mut cursor = source.len();
@@ -92,9 +114,11 @@ fn original_line_numbers(raw: &str, text: &str) -> Vec<usize> {
         if want.is_empty() {
             continue;
         }
-        let found = (0..cursor)
-            .rev()
-            .find(|&j| !block.as_ref().is_some_and(|b| b.contains(&j)) && source[j].trim() == want);
+        let found = (0..cursor).rev().find(|&j| {
+            !block.as_ref().is_some_and(|b| b.contains(&j))
+                && !pointers[j]
+                && source[j].trim() == want
+        });
         if let Some(j) = found {
             out[i] = j + 1;
             cursor = j;
@@ -421,5 +445,20 @@ mod tests {
             useful_text("---\nalwaysApply: true\n---\nUse tabs.\n"),
             "Use tabs."
         );
+    }
+
+    #[test]
+    fn a_line_with_an_at_sign_in_a_code_block_is_kept() {
+        let raw = concat!(
+            "@",
+            "Override\nUse it:\n````java\n```\n@",
+            "Override\n````\n@",
+            "Override\n~~~\n@",
+            "Test\n"
+        );
+        let text = useful_text(raw);
+        assert_eq!(text, "Use it:\n````java\n```\n@Override\n````\n~~~\n@Test");
+        // The pointers with the same text as a kept line are not taken for it.
+        assert_eq!(original_line_numbers(raw, &text), vec![2, 3, 4, 5, 6, 8, 9]);
     }
 }

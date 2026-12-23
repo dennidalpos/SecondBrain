@@ -62,7 +62,7 @@ pub(crate) fn text(dossier: &Dossier) -> Result<String> {
     for (title, tasks) in sections {
         if !tasks.is_empty() {
             out.push_str(&format!("\n{title}: {}\n", tasks.len()));
-            out.push_str(&crate::ops::task_list_text(tasks));
+            out.push_str(&crate::ops::task_list_text(tasks, &all));
         }
     }
     out.push('\n');

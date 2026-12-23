@@ -315,7 +315,7 @@ fn render_context(
 
 /// The general rules and, for a repository, its own rules.
 pub fn rules_text(home: &Home, d: Option<&Dossier>) -> Result<String> {
-    let general = home.rules();
+    let general = home.rules()?;
     let mut s = String::from("## General rules\n\n");
     s.push_str(general.trim());
     s.push('\n');
@@ -332,7 +332,9 @@ pub fn rules_text(home: &Home, d: Option<&Dossier>) -> Result<String> {
     Ok(s)
 }
 
-pub fn task_list_text(tasks: &[Task]) -> String {
+/// One line per task of `tasks`. Blockers are looked up in `all`, so a filtered list still names
+/// an open blocker it does not show.
+pub fn task_list_text(tasks: &[Task], all: &[Task]) -> String {
     if tasks.is_empty() {
         return "No tasks.\n".into();
     }
@@ -368,7 +370,7 @@ pub fn task_list_text(tasks: &[Task]) -> String {
             let waits: Vec<String> = t
                 .blocked_by
                 .iter()
-                .filter(|b| tasks.iter().any(|x| x.id == **b && x.is_open()))
+                .filter(|b| all.iter().any(|x| x.id == **b && x.is_open()))
                 .map(|b| format!("#{b}"))
                 .collect();
             if !waits.is_empty() {
@@ -688,6 +690,12 @@ pub fn link_checkout(
         home.init()?;
     }
     home.require()?;
+    // Read before anything is written, so unreadable rules leave no half-linked checkout.
+    let rules = if files.is_empty() {
+        String::new()
+    } else {
+        home.rules()?
+    };
     let root_path = Path::new(&root);
     let (dossier, created) = match home.find_checkout(&identity, root_path)? {
         Some(dossier) => (dossier, false),
@@ -707,7 +715,7 @@ pub fn link_checkout(
             ));
         }
         if !files.is_empty() {
-            for message in link_files(root_path, &home.rules(), files)? {
+            for message in link_files(root_path, &rules, files)? {
                 result.push_str(&format!("- {message}\n"));
             }
         }
@@ -1105,12 +1113,14 @@ pub fn unlink_files(root: &Path) -> Result<Vec<String>> {
     Ok(msgs)
 }
 
-/// Rewrites the block in every recorded checkout that already has one.
+/// Rewrites the block in every recorded checkout that already has one. A file that cannot be
+/// written does not keep the others from being updated; the command then ends with an error.
 pub fn sync_rules(home: &Home) -> Result<String> {
-    let rules = home.rules();
+    let rules = home.rules()?;
     let body = block::body(&rules);
     let mut s = String::new();
     let mut updated = 0;
+    let mut failed = 0;
     for d in home.dossiers()? {
         for p in &d.meta.paths {
             let agents = Path::new(p).join("AGENTS.md");
@@ -1135,19 +1145,29 @@ pub fn sync_rules(home: &Home) -> Result<String> {
             }
             let new = block::upsert(&old, &body);
             if new != old {
-                write_atomic(&agents, &new)?;
+                if let Err(error) = write_atomic(&agents, &new) {
+                    s.push_str(&format!("not updated: {error:#}\n"));
+                    failed += 1;
+                    continue;
+                }
                 s.push_str(&format!("updated {}\n", agents.display()));
                 updated += 1;
             }
         }
     }
     s.push_str(&format!("{updated} file(s) updated.\n"));
+    if failed > 0 {
+        s.push_str(&format!(
+            "{failed} file(s) could not be written; restore access and run `sb rules sync` again.\n"
+        ));
+        return Err(crate::cli::Exit { code: 1, text: s }.into());
+    }
     Ok(s)
 }
 
 /// Compare or refresh the managed block in explicit user-level instruction files.
 pub fn sync_agent_rules(home: &Home, files: &[PathBuf], check: bool) -> Result<(String, bool)> {
-    let body = block::body(&home.rules());
+    let body = block::body(&home.rules()?);
     let expected = block::directive_version(&body).unwrap_or("unknown");
     let mut text = format!("Expected directive version: {expected}\n");
     let mut mismatch = false;

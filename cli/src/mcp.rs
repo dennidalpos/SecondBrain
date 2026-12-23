@@ -106,8 +106,13 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
                 .as_str()
                 .filter(|requested| PROTOCOLS.contains(requested))
                 .unwrap_or(PROTOCOLS[0]);
-            let body = crate::block::body(&home.rules());
-            let version = crate::block::directive_version(&body).unwrap_or("unknown");
+            // Unreadable rules must not keep a client from connecting.
+            let body = home.rules().map(|rules| crate::block::body(&rules));
+            let version = body
+                .as_deref()
+                .ok()
+                .and_then(crate::block::directive_version)
+                .unwrap_or("unknown");
             json!({
             "protocolVersion": protocol,
             "capabilities": {"tools": {}},
@@ -1037,7 +1042,8 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         "list_tasks" => {
             let d = home.resolve_task_repo(repo, cwd)?;
             let filter = opt_str("status")?;
-            let mut tasks = d.tasks()?;
+            let all = d.tasks()?;
+            let mut tasks = all.clone();
             match filter.as_deref().unwrap_or("open") {
                 "open" => {
                     tasks.retain(|t| t.is_open());
@@ -1049,7 +1055,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                     tasks.retain(|t| t.status == s);
                 }
             }
-            Ok(ops::task_list_text(&tasks))
+            Ok(ops::task_list_text(&tasks, &all))
         }
         "prepare_queue" => {
             let d = home.resolve_task_repo(repo, cwd)?;
@@ -1059,7 +1065,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
 "
                 .into());
             }
-            Ok(ops::task_list_text(&tasks))
+            Ok(ops::task_list_text(&tasks, &d.tasks()?))
         }
         "prepare_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
@@ -1181,9 +1187,10 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             }
             Ok(out)
         }
-        "ready_tasks" => Ok(ops::task_list_text(
-            &home.resolve_task_repo(repo, cwd)?.ready_tasks()?,
-        )),
+        "ready_tasks" => {
+            let tasks = home.resolve_task_repo(repo, cwd)?.ready_tasks()?;
+            Ok(ops::task_list_text(&tasks, &tasks))
+        }
         "claim_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
             let minutes = u64::from(opt_u32("minutes")?.unwrap_or(30).max(1));

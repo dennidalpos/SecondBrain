@@ -1,6 +1,7 @@
 //! Repository identity: the `origin` remote without protocol, user and `.git`
 //! (for example `github.com/owner/name`), so the same dossier serves every clone.
 
+use anyhow::{Context as _, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,17 +25,30 @@ pub fn available() -> bool {
 
 /// The top folder of the Git work tree that contains `path`.
 pub fn repo_root(path: &Path) -> Option<PathBuf> {
+    work_tree(path).ok().flatten()
+}
+
+/// [`repo_root`] that tells "Git says this is not a repository" (`None`) from "Git could not
+/// answer" (an error): Git is not installed, does not trust the owner of the folder, or cannot
+/// read its configuration.
+pub fn work_tree(path: &Path) -> Result<Option<PathBuf>> {
     let out = command()
+        // The message below is translated in other locales.
+        .env("LC_ALL", "C")
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--show-toplevel"])
         .output()
-        .ok()?;
+        .context("running git")?;
     if !out.status.success() {
-        return None;
+        let error = String::from_utf8_lossy(&out.stderr);
+        if error.contains("not a git repository") {
+            return Ok(None);
+        }
+        bail!("{}", error.lines().next().unwrap_or("git failed").trim());
     }
     let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!root.is_empty()).then(|| PathBuf::from(root))
+    Ok((!root.is_empty()).then(|| PathBuf::from(root)))
 }
 
 /// A stable marker of the repository history: the oldest root commit id, when there is one.

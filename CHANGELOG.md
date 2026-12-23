@@ -4,6 +4,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Changed
+- `sb sync` keeps `context.md.bak`, the previous context of a repository, out of Git. A copy that an earlier version already committed stays in the remote and its history until you remove it, for example with `git rm --cached` in the data folder.
+
+### Fixed
+- `sb check`, also in the pre-push hook, stops with an error when it cannot read the sources of the repository in `kb.db`. Before, it reported no findings although the titles and summaries of the sources were not checked.
+- `sb doctor --fix` keeps a recorded checkout when Git is missing, does not trust the folder or cannot read its configuration, and reports the reason. Before, it forgot such a checkout as no longer a Git repository.
+- A `rules.md` that cannot be read, for example because it is not UTF-8, is an error. Before, it counted as empty: `sb rules sync`, `sb add` and `sb doctor --fix` wrote the managed blocks without the general rules.
+- `sb rules sync` updates the other repositories when it cannot write one of the files, then ends with an error that names it. Before, it stopped at the first one.
+- `sb rules show --repo` refuses an unknown repository. Before, it showed only the general rules.
+- `sb import` keeps lines such as `@Override` inside a fenced code block. Before, it dropped them as pointers to a file.
+- Task lists that show only some tasks, such as MCP `list_tasks` with a status, `sb prepare` and `sb orchestrate`, name every open blocker of a task. Before, a blocker that was not in the same list was left out.
+
 ## [2.2.0] - 2026-12-23
 
 ### Changed

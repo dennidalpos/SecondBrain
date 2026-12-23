@@ -960,7 +960,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     if json {
                         return Ok(serde_json::to_string_pretty(&tasks)? + "\n");
                     }
-                    Ok(ops::task_list_text(&tasks))
+                    Ok(ops::task_list_text(&tasks, &tasks))
                 }
                 TaskCmd::Claim { id, by, minutes } => {
                     // The lease is at least a minute; report the length actually used.
@@ -995,7 +995,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     if json {
                         return Ok(serde_json::to_string_pretty(&tasks)? + "\n");
                     }
-                    Ok(ops::task_list_text(&tasks))
+                    Ok(ops::task_list_text(&tasks, &tasks))
                 }
                 TaskCmd::Show { id } => Ok(ops::task_text(&d.task(id)?)),
                 TaskCmd::Archive { older_than } => {
@@ -1123,7 +1123,12 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             }
             RulesCmd::Show { repo } => {
                 home.require()?;
-                let d = home.resolve_repo(repo.as_deref(), cwd).ok();
+                // Without --repo, a folder that is not a linked checkout gets the general rules
+                // only; a repository that was named but does not resolve is an error.
+                let d = match &repo {
+                    Some(_) => Some(home.resolve_repo(repo.as_deref(), cwd)?),
+                    None => home.resolve_repo(None, cwd).ok(),
+                };
                 ops::rules_text(&home, d.as_ref())
             }
             RulesCmd::Set { repo, general } => {

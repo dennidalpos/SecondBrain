@@ -368,8 +368,10 @@ impl Home {
         Ok(done)
     }
 
-    pub fn rules(&self) -> String {
-        fs::read_to_string(self.rules_path()).unwrap_or_default()
+    /// The general rules; empty when `rules.md` does not exist. A file that cannot be read is an
+    /// error: treated as empty, it would remove the rules from every managed block.
+    pub fn rules(&self) -> Result<String> {
+        Ok(read_optional(&self.rules_path())?.unwrap_or_default())
     }
 
     pub fn dossiers(&self) -> Result<Vec<Dossier>> {
