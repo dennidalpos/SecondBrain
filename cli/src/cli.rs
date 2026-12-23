@@ -350,7 +350,7 @@ pub enum KbCmd {
         /// Only this PARA group: project, area, resource or archive
         #[arg(long, value_parser = values::para(), ignore_case = true, hide_possible_values = true)]
         para: Option<String>,
-        /// Only sources with this tag
+        /// Only sources with this one tag
         #[arg(long)]
         tag: Option<String>,
         /// Only sources of this task

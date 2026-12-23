@@ -479,7 +479,7 @@ fn tools() -> Vec<Value> {
             json!({
                 "repo": repo_prop(),
                 "para": {"type": "string", "enum": ["project", "area", "resource", "archive"], "description": "Only sources in this PARA group."},
-                "tag": {"type": "string", "description": "Only sources with this tag."},
+                "tag": {"type": "string", "description": "Only sources with this one tag."},
                 "task_id": {"type": "integer", "description": "Only sources of this task."}
             }),
             &[],

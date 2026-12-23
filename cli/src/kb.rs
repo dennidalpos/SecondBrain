@@ -837,15 +837,24 @@ pub struct Filter<'a> {
 
 /// Current sources (not replaced by a later revision), newest first, archive last.
 pub fn list(d: &Dossier, filter: &Filter) -> Result<Vec<Source>> {
+    // Checked before the database is opened, so it is refused without sources too.
+    let tags = filter
+        .tag
+        .map(|t| parse_tags(&[t.to_string()]))
+        .transpose()?
+        .unwrap_or_default();
+    if tags.len() > 1 {
+        bail!(
+            "give one tag to filter by, not {} ({})",
+            tags.len(),
+            tags.join(", ")
+        );
+    }
+    let tag = tags.first();
     let Some(conn) = connect(d, false)? else {
         return Ok(Vec::new());
     };
     let para = filter.para.map(check_para).transpose()?;
-    let tag = filter
-        .tag
-        .map(|t| parse_tags(&[t.to_string()]))
-        .transpose()?
-        .and_then(|t| t.into_iter().next());
     let mut stmt = conn.prepare(&format!(
         "{SELECT} WHERE {CURRENT} ORDER BY (s.para = 'archive'), s.id DESC"
     ))?;
@@ -854,7 +863,7 @@ pub fn list(d: &Dossier, filter: &Filter) -> Result<Vec<Source>> {
     for row in rows {
         let s = row?;
         if para.as_ref().is_some_and(|p| &s.para != p)
-            || tag.as_ref().is_some_and(|t| !s.tags.contains(t))
+            || tag.is_some_and(|t| !s.tags.contains(t))
             || filter.task.is_some_and(|t| s.task_id != Some(i64::from(t)))
         {
             continue;

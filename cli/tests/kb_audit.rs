@@ -842,3 +842,45 @@ fn title_summary_and_origin_are_checked_like_the_text() {
     let agreed = serde_json::json!({"id": 1, "summary": mail, "allow_sensitive": true});
     assert!(!update(agreed).0);
 }
+
+#[test]
+fn a_tag_filter_of_several_tags_is_refused() {
+    let (home, repo) = setup("tagfilter");
+    let store = secondbrain::store::Home { root: home.clone() };
+    let mcp = |tag: &str| {
+        let request = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "list_sources", "arguments": {"tag": tag}}});
+        let reply = secondbrain::mcp::handle(&store, &repo, &request).unwrap();
+        (
+            reply["result"]["isError"].as_bool().unwrap(),
+            reply["result"]["content"][0]["text"].to_string(),
+        )
+    };
+    let refused = "give one tag to filter by, not 2 (a, b)";
+    let check = || {
+        let err = sb_err(&home, &repo, &["kb", "list", "--tag", "A, b,a"]);
+        assert!(err.contains(refused), "{err}");
+        let (is_error, text) = mcp("a,b");
+        assert!(is_error && text.contains(refused), "{text}");
+    };
+
+    // Without sources there is no database yet.
+    assert!(!dossier(&home).join("kb.db").exists());
+    check();
+
+    add_text(&home, &repo, "Tagged", "Synthetic note.", &["--tag", "a"]);
+    add_text(&home, &repo, "Other", "Another note.", &["--tag", "b"]);
+    check();
+    // One tag, however it is written, filters as before; an empty filter does not filter.
+    for tag in ["a", " A ", "a,a", "a,"] {
+        let list = sb(&home, &repo, &["kb", "list", "--tag", tag]);
+        assert!(list.contains("#1 ") && !list.contains("#2 "), "{list}");
+        let (is_error, text) = mcp(tag);
+        assert!(!is_error, "{text}");
+        assert!(text.contains("#1 ") && !text.contains("#2 "), "{text}");
+    }
+    for tag in ["", ","] {
+        let list = sb(&home, &repo, &["kb", "list", "--tag", tag]);
+        assert!(list.contains("#1 ") && list.contains("#2 "), "{list}");
+    }
+}

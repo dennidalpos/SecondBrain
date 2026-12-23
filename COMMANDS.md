@@ -124,7 +124,7 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | ↳ `--allow-sensitive` | Keep the source although its text, title, summary or origin looks like it holds secrets or personal data | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --allow-sensitive` |
 | `sb kb list` | List the current sources | `sb kb list` |
 | ↳ `--para <PARA>` | Only this PARA group: project, area, resource or archive | `sb kb list --para archive` |
-| ↳ `--tag <TAG>` | Only sources with this tag | `sb kb list --tag contract` |
+| ↳ `--tag <TAG>` | Only sources with this one tag | `sb kb list --tag contract` |
 | ↳ `--task <TASK>` | Only sources of this task | `sb kb list --task 7` |
 | ↳ `--json` | Print sources as machine-readable JSON | `sb kb list --json` |
 | `sb kb show` | Show one source with its summary and chunks | `sb kb show 7` |
@@ -394,7 +394,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | `list_sources` | List the repository's current sources, newest first, archive last | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `para` | Only sources in this PARA group (project, area, resource, archive) | `{"para": "archive", "repo": "sample-project"}` |
-| ↳ `tag` | Only sources with this tag | `{"tag": "contract"}` |
+| ↳ `tag` | Only sources with this one tag | `{"tag": "contract"}` |
 | ↳ `task_id` | Only sources of this task | `{"task_id": 7}` |
 | `get_source` | Read one source with its summary and chunks. Pass chunk to read a single chunk or budget (tokens) to keep the answer small | `{"id": 7, "chunk": 2, "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "chunk": 2, "repo": "sample-project"}` |
