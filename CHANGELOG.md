@@ -21,7 +21,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb forget` removes the search index, which the next search rebuilds, and says so when it cannot. Before, the text of the deleted dossier stayed in `index.db` until the index was rebuilt.
 - `sb forget` keeps other searches out of the index while it works, and deletes nothing when a search does not finish within 10 seconds. It also removes the index when the deletion fails halfway. Before, a search running at the same moment could write the deleted text back into the index. Clients that still run an earlier build do not take part in this, so restart them after the update.
 - `sb relink` removes the search index when the dossier takes another identity, and the next search rebuilds it. It changes nothing when a running search does not finish within 10 seconds. Before, the text stayed in `index.db` under the old identity until `sb doctor --fix`.
-- `sb doctor` reports a search index that still holds text of dossiers that no longer exist, for example because an earlier version forgot them, and `sb doctor --fix` removes it. The next search rebuilds it.
+- `sb doctor` reports a search index that still holds text of dossiers that no longer exist or have another identity now, for example because an earlier version forgot or relinked them, and `sb doctor --fix` removes it. The next search rebuilds it.
 - `sb export` says how many archived tasks and decisions it left out. Before, they were missing from the Markdown, JSON and pack exports without a word.
 - `sb export --format sqlite` leaves out an origin that is a path in a home folder and says how many it left out. Before, `sb kb add` accepted such an origin, but the import of the pack refused all of it.
 - `sb add`, `sb rules sync` and `sb unlink` leave an `AGENTS.md` alone when its SecondBrain markers are damaged or doubled, and say so. Before, the text a person had written between such markers was deleted.
@@ -30,6 +30,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb task archive` keeps decision lines without a date. Some of them counted as older than any date.
 - `sb search` also finds archived tasks and decisions when the search index cannot be used.
 - `sb search` and MCP `search` say in the first line when the search index could not be used, and still list the hits from the sources. Before, they searched for the whole text of the query and left out the sources without a word.
+- `sb search` with a query of punctuation only, such as `->`, leaves the search index alone. Before, it took the index for damaged and removed it, and the next search had to rebuild it.
 - On Linux, two checkouts whose folders differ only in upper and lower case are recorded separately.
 - Programs are no longer looked up in the current folder when `PATH` has an empty or relative entry.
 
