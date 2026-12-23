@@ -719,12 +719,20 @@ fn a_pack_leaves_out_home_folder_origins_so_that_it_can_be_imported() {
     let (home, repo) = setup("homeorigin");
     let path = j(&["C:\\Us", "ers\\janeroe\\quarterly-notes.md"]);
     let unix = j(&["/ho", "me/janeroe/minutes.md"]);
+    let address = j(&["file:///ho", "me/janeroe/agenda.md"]);
     let url = "https://example.invalid/prices";
     // Two revisions of one file: the superseded one loses its origin too.
     add_text(&home, &repo, "Notes", "Text one.", &["--origin", &path]);
     add_text(&home, &repo, "Notes", "Text two.", &["--origin", &path]);
     add_text(&home, &repo, "Minutes", "Text three.", &["--origin", &unix]);
-    add_text(&home, &repo, "Prices", "Text four.", &["--origin", url]);
+    add_text(
+        &home,
+        &repo,
+        "Agenda",
+        "Text four.",
+        &["--origin", &address],
+    );
+    add_text(&home, &repo, "Prices", "Text five.", &["--origin", url]);
     let origins = |db: PathBuf| -> Vec<Option<String>> {
         let conn = Connection::open(db).unwrap();
         let mut stmt = conn
@@ -743,11 +751,11 @@ fn a_pack_leaves_out_home_folder_origins_so_that_it_can_be_imported() {
         &["export", "--format", "sqlite", "--out", file],
     );
     assert!(
-        out.contains("Left out 2 origin(s) that are paths in a home folder."),
+        out.contains("Left out 3 origin(s) that are paths in a home folder."),
         "{out}"
     );
     let bytes = fs::read(&pack).unwrap();
-    for needle in ["janeroe", "quarterly-notes", "minutes.md"] {
+    for needle in ["janeroe", "quarterly-notes", "minutes.md", "agenda.md"] {
         assert!(
             !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
             "{needle} is still in the pack file"
@@ -763,7 +771,7 @@ fn a_pack_leaves_out_home_folder_origins_so_that_it_can_be_imported() {
     // The superseded revision is not merged.
     assert_eq!(
         origins(dossier(&other).join("kb.db")),
-        [None, None, Some(url.to_string())]
+        [None, None, None, Some(url.to_string())]
     );
 
     // A pack written by an earlier version still holds the path and is still refused.

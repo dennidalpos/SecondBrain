@@ -91,7 +91,8 @@ fn rules() -> &'static [Rule] {
             r("url-credentials", Kind::Secret, r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:([^/\s:@]{6,})@", 1),
             r("email", Kind::Personal, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", 0),
             r("home-path", Kind::Personal, r#"(?i)\b[A-Z]:[\\/]{1,2}Users[\\/]{1,2}([^\\/\s'"<>`|:*?,;()]+)"#, 1),
-            r("home-path", Kind::Personal, r#"(?:^|[\s'"`(=])/(?:Users|home)/([^/\s'"<>`,;()]+)"#, 1),
+            // A `file:` address may name a host, but no drive: that is for the rule above.
+            r("home-path", Kind::Personal, r#"(?:^|[\s'"`(=]|\b(?i:file):(?://[^/\s'"<>`:]*)?)/(?:Users|home)/([^/\s'"<>`,;()]+)"#, 1),
         ]
     })
 }
@@ -1695,6 +1696,45 @@ mod tests {
         assert_eq!(rules_on(&j(&["see /ho", "me/mario/x"])), ["home-path"]);
         assert!(rules_on(r"C:\Users\Public\x and /home/runner/work").is_empty());
         assert!(rules_on(&format!("{email}  {INLINE_IGNORE}")).is_empty());
+    }
+
+    #[test]
+    fn home_paths_in_file_addresses() {
+        let unix = j(&["/ho", "me/mario/x"]);
+        let mac = j(&["/Us", "ers/mario/x"]);
+        for line in [
+            format!("file://{unix}"),
+            format!("file://{mac}"),
+            format!("file://localhost{unix}"),
+            format!("File://files.example.invalid{mac}"),
+            format!("FILE:{unix}"),
+            format!("see [notes](file://{unix}) today"),
+            format!("a link <file://{mac}> here"),
+            // A drive letter is for the Windows rule, and is reported once.
+            j(&["file:///C:/Us", "ers/mario/x"]),
+            j(&["file://C:/Us", "ers/mario/x"]),
+        ] {
+            assert_eq!(rules_on(&line), ["home-path"], "{line}");
+        }
+        for line in [
+            j(&["https://example.invalid/ho", "me/news"]),
+            j(&["https://example.invalid/us", "ers/list"]),
+            j(&["https://example.invalid/Us", "ers/list"]),
+            j(&["profile://localhost/ho", "me/mario"]),
+            j(&["profile:/ho", "me/mario"]),
+            // Here `home` is the host, not a folder.
+            j(&["file://ho", "me/mario"]),
+            j(&["file:///ho", "me/runner/work"]),
+            j(&["file://localhost/Us", "ers/<name>/x"]),
+        ] {
+            assert!(rules_on(&line).is_empty(), "{line}");
+        }
+        let scope = Scope {
+            needles: Vec::new(),
+            repo: "shopapp".into(),
+        };
+        let line = j(&["file:///ho", "me/shopapp/app"]);
+        assert!(scan_line("Dockerfile", 1, &line, "working", &scope).is_empty());
     }
 
     #[test]
