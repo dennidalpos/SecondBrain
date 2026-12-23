@@ -5,8 +5,8 @@
 //! `index.db` loses nothing: the next search rebuilds it. No model, no network.
 //!
 //! `<data folder>/.lock` guards the index between processes. Searches share it; removing the
-//! index and forgetting a dossier take it alone, so a search that read a dossier before its
-//! deletion cannot write the text into the next index.
+//! index, forgetting a dossier and giving it another identity take it alone, so a search that
+//! read a dossier before the change cannot write the old text into the next index.
 
 use crate::store::{Dossier, Home};
 use anyhow::{Context as _, Result, anyhow};
@@ -422,6 +422,182 @@ mod tests {
         drop(held);
         #[cfg(unix)]
         mode(0o755);
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    /// A Git repository without a remote inside the data folder: its folder and local identity.
+    fn checkout(home: &Home, name: &str) -> (PathBuf, String) {
+        let folder = home.root.join("checkouts").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q"]);
+        let (_, identity) = ops::checkout(&folder).unwrap();
+        assert!(identity.starts_with("local/"), "{identity}");
+        (folder, identity)
+    }
+
+    fn git(folder: &Path, args: &[&str]) {
+        let mut command = crate::git::command();
+        command.arg("-C").arg(folder).args(args);
+        assert!(command.status().unwrap().success());
+    }
+
+    /// Every file below `dir` with its content.
+    fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(files(&path));
+            } else {
+                out.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_relink_to_another_identity_removes_the_index() {
+        let home = home("relink");
+        let (folder, local) = checkout(&home, "proj");
+        let relinked = |from: &str, to: &str| {
+            search(&home, &home.dossiers().unwrap(), "sharedword").unwrap();
+            assert!(check(&home).unwrap().iter().any(|id| id == from));
+            let out = ops::relink(&home, from, &folder).unwrap();
+            assert!(out.contains(&format!("Relinked {to}")), "{out}");
+            assert!(out.contains("search index was removed"), "{out}");
+            assert!(check(&home).unwrap().is_empty());
+
+            let hits = search(&home, &home.dossiers().unwrap(), "zanzibarquokka").unwrap();
+            assert!(hits.len() == 1 && hits[0].starts_with(to), "{hits:?}");
+            let indexed = check(&home).unwrap();
+            assert!(!indexed.iter().any(|id| id == from), "{indexed:?}");
+        };
+        // The remote is gone, then it is back.
+        relinked(GONE, &local);
+        let url = format!("https://{GONE}.git");
+        git(&folder, &["remote", "add", "origin", &url]);
+        relinked(&local, GONE);
+
+        // Without an index there is nothing to say about it.
+        reset(&home).unwrap();
+        git(&folder, &["remote", "remove", "origin"]);
+        let out = ops::relink(&home, GONE, &folder).unwrap();
+        assert!(!out.contains("search index"), "{out}");
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn a_relink_to_another_identity_changes_nothing_while_a_search_holds_the_lock() {
+        let home = home("relink-busy");
+        let (folder, local) = checkout(&home, "proj");
+        // An empty dossier that records the folder: a relink takes the folder from it.
+        let (mut other, _) = home.find_or_create("local/other@0123456789abcdef").unwrap();
+        let (root, _) = ops::checkout(&folder).unwrap();
+        other.add_path(&root);
+        other.save_meta().unwrap();
+        search(&home, &home.dossiers().unwrap(), "sharedword").unwrap();
+        let before = files(&home.repos_dir());
+
+        let held = lock_shared(&home, NOW).unwrap();
+        let error = ops::relink_within(&home, GONE, &folder, NOW).unwrap_err();
+        assert!(is_not_locked(&error), "{error:#}");
+        assert!(format!("{error:#}").contains("nothing was changed"));
+        assert_eq!(files(&home.repos_dir()), before);
+        assert!(index_holds(&home, "zanzibarquokka"));
+
+        drop(held);
+        ops::relink_within(&home, GONE, &folder, NOW).unwrap();
+        assert!(home.find(&local).unwrap().unwrap().has_path(&root));
+        assert!(!Dossier::load(&other.dir).unwrap().has_path(&root));
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn a_relink_that_keeps_the_identity_leaves_a_busy_index_alone() {
+        let home = home("relink-same");
+        let (folder, local) = checkout(&home, "proj");
+        home.find_or_create(&local).unwrap();
+        search(&home, &home.dossiers().unwrap(), "sharedword").unwrap();
+        let moved = home.root.join("checkouts").join("moved");
+        fs::rename(&folder, &moved).unwrap();
+
+        let held = lock_shared(&home, NOW).unwrap();
+        let out = ops::relink_within(&home, &local, &moved, NOW).unwrap();
+        assert!(out.contains(&format!("Relinked {local}")), "{out}");
+        assert!(!out.contains("search index"), "{out}");
+        assert!(index_holds(&home, "zanzibarquokka"));
+        drop(held);
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn a_relink_that_waited_for_the_lock_keeps_what_changed_meanwhile() {
+        let home = home("relink-wait");
+        let (folder, local) = checkout(&home, "proj");
+        let added = home.root.join("checkouts").join("added");
+        fs::create_dir(&added).unwrap();
+        let added = added.to_string_lossy();
+
+        let held = lock_shared(&home, NOW).unwrap();
+        std::thread::scope(|scope| {
+            let relink = scope.spawn(|| ops::relink(&home, GONE, &folder));
+            // Long enough for the relink to reach the lock.
+            std::thread::sleep(Duration::from_secs(1));
+            let mut dossier = home.find(GONE).unwrap().unwrap();
+            dossier.add_path(&added);
+            dossier.save_meta().unwrap();
+            drop(held);
+            relink.join().unwrap().unwrap();
+        });
+        assert!(home.find(&local).unwrap().unwrap().has_path(&added));
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn a_relink_removes_the_index_only_once_the_dossier_was_renamed() {
+        let home = home("relink-half");
+        let (folder, local) = checkout(&home, "proj");
+        search(&home, &home.dossiers().unwrap(), "sharedword").unwrap();
+        // Refused before the renaming: another dossier that holds work records the folder.
+        let (mut other, _) = home.find_or_create("local/other@0123456789abcdef").unwrap();
+        other.set_context("Work\n").unwrap();
+        other.add_path(&ops::checkout(&folder).unwrap().0);
+        other.save_meta().unwrap();
+        let error = ops::relink(&home, GONE, &folder).unwrap_err();
+        assert!(format!("{error:#}").contains("holds work"), "{error:#}");
+        assert!(index_holds(&home, "zanzibarquokka"));
+        fs::remove_dir_all(&other.dir).unwrap();
+
+        // A folder in place of the dossier's lock file: the step after the renaming fails.
+        let lock = home.find(GONE).unwrap().unwrap().tasks_dir().join(".lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let error = ops::relink(&home, GONE, &folder).unwrap_err();
+        assert!(format!("{error:#}").contains("dossier lock"), "{error:#}");
+        assert!(home.find(&local).unwrap().is_some());
+        assert!(!path(&home).exists());
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    /// Windows does not remove a file that another program holds open.
+    #[cfg(windows)]
+    #[test]
+    fn a_relink_that_cannot_remove_the_index_says_what_to_do() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let home = home("relink-stuck");
+        let (folder, local) = checkout(&home, "proj");
+        search(&home, &home.dossiers().unwrap(), "sharedword").unwrap();
+        const FILE_SHARE_READ: u32 = 1;
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path(&home))
+            .unwrap();
+        let out = ops::relink(&home, GONE, &folder).unwrap();
+        assert!(out.contains(&format!("Relinked {local}")), "{out}");
+        assert!(out.contains("sb doctor --fix"), "{out}");
+        assert!(!out.contains("index was removed"), "{out}");
+        drop(held);
         fs::remove_dir_all(&home.root).unwrap();
     }
 

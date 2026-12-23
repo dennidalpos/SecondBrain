@@ -694,10 +694,25 @@ pub fn link_checkout(
 /// checkout would otherwise get a new, empty dossier, and so would a second clone of a repository
 /// published after it was added. Folders that no longer exist are forgotten.
 pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
-    home.require()?;
+    relink_within(home, spec, folder, index::LOCK_WAIT)
+}
+
+/// What a relink will do, decided from the state on disk.
+struct RelinkPlan {
+    root: String,
+    identity: String,
+    marker: Option<String>,
+    target: Dossier,
+    /// Where the dossier goes when it takes the checkout's identity.
+    new_dir: Option<PathBuf>,
+    /// Another dossier that records this folder.
+    current: Option<Dossier>,
+}
+
+fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
     let (root, identity) = checkout(folder)?;
     let root_path = Path::new(&root);
-    let mut target = home.resolve_repo(Some(spec), folder)?;
+    let target = home.resolve_repo(Some(spec), folder)?;
     // The dossier takes the checkout's identity when exactly one of the two has a GitHub remote:
     // the remote was removed, or it was added after the repository. Two GitHub identities have
     // nothing to relink, and two local ones keep the dossier's.
@@ -759,11 +774,49 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
     let current = home
         .find_checkout(&identity, root_path)?
         .filter(|dossier| dossier.dir != target.dir && dossier.has_path(&root));
+    Ok(RelinkPlan {
+        root,
+        identity,
+        marker,
+        target,
+        new_dir,
+        current,
+    })
+}
+
+pub(crate) fn relink_within(
+    home: &Home,
+    spec: &str,
+    folder: &Path,
+    wait: Duration,
+) -> Result<String> {
+    home.require()?;
+    let mut plan = plan_relink(home, spec, folder)?;
+    // A new identity leaves the text under the old one in the index, so the index goes too. The
+    // lock is held to the end, so that no search indexes the old identity between the renaming
+    // and the reset. The plan is made again under it: nothing it says is older than the wait.
+    let lock = if plan.new_dir.is_some() {
+        let lock = index::lock_exclusive(home, wait).context("nothing was changed")?;
+        plan = plan_relink(home, spec, folder)?;
+        Some(lock)
+    } else {
+        None
+    };
+    let RelinkPlan {
+        root,
+        identity,
+        marker,
+        mut target,
+        new_dir,
+        current,
+    } = plan;
+    let mut renamed = false;
     let link_target = || {
         if let Some(new_dir) = new_dir {
             let old = target.meta.identity.clone();
             fs::rename(&target.dir, &new_dir)
                 .with_context(|| format!("moving the dossier of {old} to {}", new_dir.display()))?;
+            renamed = true;
             target.dir = new_dir;
             target.meta.identity = identity.clone();
             target.save_meta()?;
@@ -782,7 +835,7 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
             ))
         })
     };
-    if let Some(current) = current {
+    let result = if let Some(current) = current {
         current.with_lock(|| {
             let mut other = Dossier::load(&current.dir)?;
             if !other.context()?.trim().is_empty() || !other.tasks()?.is_empty() {
@@ -798,7 +851,24 @@ pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
         })
     } else {
         link_target()
+    };
+    let Some(lock) = lock.filter(|_| renamed) else {
+        return result;
+    };
+    // Also when a step after the renaming failed: the old identity is gone by then.
+    let indexed = index::path(home).exists();
+    let reset = index::reset_locked(home, &lock);
+    let mut text = result?;
+    match reset {
+        Ok(()) if indexed => {
+            text.push_str("The search index was removed; the next search rebuilds it.\n");
+        }
+        Ok(()) => {}
+        Err(error) => text.push_str(&format!(
+            "Text under the old identity may still be in the search index ({error:#}). Close the programs that use sb, then run `sb doctor --fix`.\n"
+        )),
     }
+    Ok(text)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
