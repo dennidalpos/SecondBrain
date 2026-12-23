@@ -1,5 +1,5 @@
 use clap::{CommandFactory, FromArgMatches};
-use secondbrain::cli::{Cli, Exit, run};
+use secondbrain::cli::{Cli, Cmd, Exit, run};
 use secondbrain::style;
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -71,14 +71,17 @@ fn shown_error(args: &[OsString], error: clap::Error, terminal: bool) -> clap::E
 fn real_main() -> i32 {
     let cli = parse_cli();
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    // Read before `run` consumes the command.
+    let plain = cli.cmd.as_ref().is_some_and(Cmd::machine_readable);
+    let color = !plain && style::enabled(false);
     match run(cli, &cwd) {
         Ok(out) => {
-            print_out(&out);
+            print_out(&out, color);
             0
         }
         Err(e) => match e.downcast_ref::<Exit>() {
             Some(exit) => {
-                print_out(&exit.text);
+                print_out(&exit.text, color);
                 exit.code
             }
             None => {
@@ -92,12 +95,12 @@ fn real_main() -> i32 {
     }
 }
 
-fn print_out(out: &str) {
+fn print_out(out: &str, color: bool) {
     if out.is_empty() {
         return;
     }
     let terminal = std::io::stdout().is_terminal();
-    let out = style::finish(out, terminal, style::enabled(false), style::paint);
+    let out = style::finish(out, terminal, color, style::paint);
     // A reader that stops early (`sb commands | head`) closes the pipe: stop quietly instead
     // of panicking.
     use std::io::Write;

@@ -622,6 +622,24 @@ pub enum RulesCmd {
     },
 }
 
+impl Cmd {
+    /// Whether standard output holds text for programs or files, JSON, an export or a completion
+    /// script, which is never colored: the codes would break it.
+    pub fn machine_readable(&self) -> bool {
+        match self {
+            Cmd::Completions { .. } => true,
+            Cmd::Export { out, .. } => out.is_none(),
+            Cmd::Check { json, .. } | Cmd::Prepare { json, .. } => *json,
+            Cmd::Task { cmd, .. } => matches!(
+                cmd,
+                TaskCmd::List { json: true, .. } | TaskCmd::Ready { json: true }
+            ),
+            Cmd::Kb { cmd, .. } => matches!(cmd, KbCmd::List { json: true, .. }),
+            _ => false,
+        }
+    }
+}
+
 /// An outcome that is not an error but needs a non-zero exit code (for example `sb check` findings).
 #[derive(Debug)]
 pub struct Exit {
@@ -1475,6 +1493,46 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     Ok(s)
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// The command paths, without `sb`, that have a `--json` option.
+    fn json_commands(command: &clap::Command, path: &[String], found: &mut Vec<Vec<String>>) {
+        if command
+            .get_arguments()
+            .any(|a| a.get_long() == Some("json"))
+        {
+            found.push(path.to_vec());
+        }
+        for sub in command.get_subcommands() {
+            let mut path = path.to_vec();
+            path.push(sub.get_name().to_string());
+            json_commands(sub, &path, found);
+        }
+    }
+
+    /// A new command with `--json` must be added to `Cmd::machine_readable`.
+    #[test]
+    fn every_command_with_a_json_option_is_machine_readable_with_it() {
+        let mut found = Vec::new();
+        json_commands(&Cli::command(), &[], &mut found);
+        assert!(found.len() >= 5, "{found:?}");
+        for path in found {
+            let mut argv = vec!["sb".to_string()];
+            argv.extend(path);
+            let readable = |argv: &[String]| {
+                let cli = Cli::try_parse_from(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                cli.cmd.is_some_and(|cmd| cmd.machine_readable())
+            };
+            assert!(!readable(&argv), "{argv:?}");
+            argv.push("--json".to_string());
+            assert!(readable(&argv), "{argv:?}");
         }
     }
 }

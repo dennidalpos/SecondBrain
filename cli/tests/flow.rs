@@ -140,6 +140,80 @@ fn sb_color_controls_clap_help_and_parse_errors() {
     assert!(text.contains("Usage") && !text.contains('\x1b'), "{text}");
 }
 
+/// JSON, exports and completion scripts hold no color codes, whatever `SB_COLOR` says.
+#[test]
+fn output_for_programs_is_never_colored() {
+    let home = temp("plain-home");
+    let repo = git_repo("https://example.invalid/owner/plain.git");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Ship ready blocked"]);
+
+    let piped = |color: &str, args: &[&str]| {
+        let output = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
+            .current_dir(&repo)
+            .env("SB_COLOR", color)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    let plain = |args: &[&str], code: i32| {
+        let always = piped("always", args);
+        assert_eq!(always, piped("never", args), "{args:?}");
+        assert_eq!(always.0, Some(code), "{args:?}: {}", always.1);
+        assert!(!always.1.contains('\x1b'), "{args:?}: {:?}", always.1);
+        if args.contains(&"--json") || args.contains(&"json") {
+            serde_json::from_str::<serde_json::Value>(&always.1)
+                .unwrap_or_else(|e| panic!("{args:?}: {e}: {:?}", always.1));
+        }
+    };
+    for args in [
+        &["check", "--json"][..],
+        &["prepare", "--json"],
+        &["task", "list", "--json"],
+        &["task", "ready", "--json"],
+        &["kb", "list", "--json"],
+        &["export"],
+        &["export", "--format", "markdown"],
+        &["export", "--format", "json"],
+        &["export", "--all"],
+        &["export", "--all", "--format", "json"],
+        &["completions", "bash"],
+        &["completions", "zsh"],
+        &["completions", "fish"],
+        &["completions", "powershell"],
+        &["completions", "elvish"],
+    ] {
+        plain(args, 0);
+    }
+    // With findings, `check` returns its JSON beside exit code 2.
+    let secret = pieces(&["AKIA", "IOSFODNN7", "EXAMPLE"]);
+    fs::write(repo.join("settings.txt"), format!("key = {secret}\n")).unwrap();
+    git(&["add", "settings.txt"]);
+    git(&["commit", "-qm", "settings"]);
+    plain(&["check", "--json"], 2);
+
+    for args in [&["task", "list"][..], &["check"]] {
+        let text = piped("always", args).1;
+        assert!(text.contains('\x1b'), "{args:?}: {text:?}");
+    }
+}
+
 /// Only a terminal gets control characters in a visible form.
 #[test]
 fn piped_output_keeps_control_characters() {

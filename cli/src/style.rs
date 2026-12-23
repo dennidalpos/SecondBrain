@@ -3,7 +3,8 @@
 //!
 //! Colors are on when the stream is a terminal, `NO_COLOR` is not set and `TERM` is not
 //! `dumb`. `SB_COLOR=always` or `SB_COLOR=never` overrides that, also for clap's help and
-//! parse errors.
+//! parse errors. JSON, exports and completion scripts are never colored
+//! ([`Cmd::machine_readable`](crate::cli::Cmd::machine_readable)).
 //!
 //! Stored text can come from an agent, so a stream that is a terminal gets its control
 //! characters in a visible form ([`clean`]), whatever the color settings say. Text is always
