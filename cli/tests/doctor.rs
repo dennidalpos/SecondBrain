@@ -838,3 +838,80 @@ fn removes_an_index_with_text_of_a_deleted_dossier() {
     assert!(sb(&home, &kept, &["search", "platypuslantern"]).contains("index-kept"));
     assert!(about_index(false).is_empty());
 }
+
+/// `sb doctor` asks `claude mcp get` for Claude Code. The real program would write the account of
+/// the person running the tests into the temporary profile, so a process of `isolated` must not
+/// start a `claude` on their PATH. The test runs itself again as that person: with a `claude` on
+/// PATH that leaves a mark, and with the variables of a Claude session.
+#[test]
+fn isolated_programs_do_not_start_the_installed_claude() {
+    const NAME: &str = "isolated_programs_do_not_start_the_installed_claude";
+    const SESSION: [&str; 3] = ["CLAUDECODE", "CLAUDE_CODE_USER_EMAIL", "ANTHROPIC_API_KEY"];
+    const INSTALLED: &str = "SB_TEST_INSTALLED_CLAUDE";
+
+    let Some(installed) = std::env::var_os(INSTALLED).map(PathBuf::from) else {
+        let installed = temp("installed-claude");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(installed.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(INSTALLED, &installed)
+            .env("PATH", path)
+            .envs(SESSION.map(|name| (name, "of-the-caller")))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    // Written here, where no other test forks meanwhile and keeps the file busy on Unix.
+    let (file, script) = if cfg!(windows) {
+        (
+            "claude.cmd",
+            "@echo off\r\necho x>\"%~dp0started\"\r\nexit /b 1\r\n",
+        )
+    } else {
+        ("claude", "#!/bin/sh\n: >\"${0%/*}/started\"\nexit 1\n")
+    };
+    let program = installed.join(file);
+    fs::write(&program, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(secondbrain::run::which("claude"), Some(program));
+
+    let home = temp("claude-home");
+    let profile = temp("profile");
+    for command in ["init", "doctor"] {
+        let mut sb = isolated(env!("CARGO_BIN_EXE_sb"), &profile);
+        for name in SESSION {
+            assert!(
+                sb.get_envs().any(|(n, v)| n == name && v.is_none()),
+                "{name} reaches the program"
+            );
+        }
+        let output = sb
+            .current_dir(&home)
+            .arg("--home")
+            .arg(&home)
+            .arg(command)
+            .output()
+            .unwrap();
+        // `doctor` may report findings (exit code 2); it must have run.
+        assert!(
+            matches!(output.status.code(), Some(0 | 2)),
+            "{command}: {output:?}"
+        );
+    }
+    assert!(!installed.join("started").exists(), "claude was started");
+}

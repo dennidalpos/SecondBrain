@@ -5,7 +5,7 @@ mod support;
 mod temp;
 
 use clap::Parser;
-use profile::isolated;
+use profile::{isolated, search_path};
 use secondbrain::cli::{Cli, run};
 use secondbrain::mcp;
 use secondbrain::store::Home;
@@ -2126,13 +2126,7 @@ fn start_finds_a_newer_build_behind_an_unmarked_path_entry_without_running_it() 
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    let path = std::env::var_os("PATH").unwrap();
-    let search = std::env::join_paths(
-        [shadow, alternate]
-            .into_iter()
-            .chain(std::env::split_paths(&path)),
-    )
-    .unwrap();
+    let search = search_path([shadow, alternate]);
     let result = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
         .current_dir(&repo)
         .env("PATH", search)
@@ -2215,13 +2209,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         fs::remove_file(&installed).unwrap();
         fs::copy(original, &installed).unwrap();
     };
-    let path = std::env::var_os("PATH").unwrap();
-    let path = std::env::join_paths(
-        [bin.clone()]
-            .into_iter()
-            .chain(std::env::split_paths(&path)),
-    )
-    .unwrap();
+    let path = search_path([bin.clone()]);
     let start = |args: &[&str]| {
         let output = isolated(&installed, &profile)
             .current_dir(&root)
