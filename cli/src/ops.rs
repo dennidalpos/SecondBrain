@@ -729,7 +729,7 @@ pub fn link_checkout(
 /// checkout would otherwise get a new, empty dossier, and so would a second clone of a repository
 /// published after it was added. Folders that no longer exist are forgotten.
 pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
-    relink_within(home, spec, folder, index::LOCK_WAIT)
+    relink_within(home, spec, folder, index::LOCK_WAIT, || ())
 }
 
 /// What a relink will do, decided from the state on disk.
@@ -819,11 +819,14 @@ fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
     })
 }
 
+/// `after_rename` runs right after the dossier folder was renamed: a test acts there as another
+/// program that still writes to the old folder.
 pub(crate) fn relink_within(
     home: &Home,
     spec: &str,
     folder: &Path,
     wait: Duration,
+    after_rename: impl FnOnce(),
 ) -> Result<String> {
     home.require()?;
     let mut plan = plan_relink(home, spec, folder)?;
@@ -845,6 +848,7 @@ pub(crate) fn relink_within(
         new_dir,
         current,
     } = plan;
+    let old_dir = target.dir.clone();
     let mut renamed = false;
     let link_target = || {
         if let Some(new_dir) = new_dir {
@@ -852,6 +856,7 @@ pub(crate) fn relink_within(
             fs::rename(&target.dir, &new_dir)
                 .with_context(|| format!("moving the dossier of {old} to {}", new_dir.display()))?;
             renamed = true;
+            after_rename();
             target.dir = new_dir;
             target.meta.identity = identity.clone();
             target.save_meta()?;
@@ -893,7 +898,20 @@ pub(crate) fn relink_within(
     // Also when a step after the renaming failed: the old identity is gone by then.
     let indexed = index::path(home).exists();
     let reset = index::reset_locked(home, &lock);
-    let mut text = result?;
+    // The renaming cannot hold the dossier's lock: its file lies in the folder, and Windows does
+    // not rename a folder with an open file. A program that loaded the dossier before creates the
+    // old folder again when it writes. Checked last, to see as much of that as possible.
+    let returned = old_dir.exists().then(|| {
+        format!(
+            "Another program wrote to the old dossier folder {} during the relink. Look at what is in it, take over what is missing into the dossier of {identity}, then delete that folder.",
+            old_dir.display()
+        )
+    });
+    let mut text = match &returned {
+        Some(note) => result
+            .with_context(|| format!("{note} The relink failed after the dossier was renamed"))?,
+        None => result?,
+    };
     match reset {
         Ok(()) if indexed => {
             text.push_str("The search index was removed; the next search rebuilds it.\n");
@@ -902,6 +920,10 @@ pub(crate) fn relink_within(
         Err(error) => text.push_str(&format!(
             "Text under the old identity may still be in the search index ({error:#}). Close the programs that use sb, then run `sb doctor --fix`.\n"
         )),
+    }
+    if let Some(note) = returned {
+        text.push_str(&note);
+        text.push('\n');
     }
     Ok(text)
 }

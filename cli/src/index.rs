@@ -519,7 +519,7 @@ mod tests {
         let before = files(&home.repos_dir());
 
         let held = lock_shared(&home, NOW).unwrap();
-        let error = ops::relink_within(&home, GONE, &folder, NOW).unwrap_err();
+        let error = ops::relink_within(&home, GONE, &folder, NOW, || ()).unwrap_err();
         assert!(is_not_locked(&error), "{error:#}");
         assert!(format!("{error:#}").contains("nothing was changed"));
         assert_eq!(files(&home.repos_dir()), before);
@@ -541,7 +541,7 @@ mod tests {
         fs::rename(&folder, &moved).unwrap();
 
         let held = lock_shared(&home, NOW).unwrap();
-        let out = ops::relink_within(&home, &local, &moved, NOW).unwrap();
+        let out = ops::relink_within(&home, &local, &moved, NOW, || ()).unwrap();
         assert!(out.contains(&format!("Relinked {local}")), "{out}");
         assert!(!out.contains("search index"), "{out}");
         assert!(index_holds(&home, "zanzibarquokka"));
@@ -593,6 +593,63 @@ mod tests {
         assert!(format!("{error:#}").contains("dossier lock"), "{error:#}");
         assert!(home.find(&local).unwrap().is_some());
         assert!(!path(&home).exists());
+    }
+
+    #[test]
+    fn a_relink_says_when_the_old_folder_came_back() {
+        const NOTE: &str = "Another program wrote to the old dossier folder";
+        let home = home("relink-returned");
+        let (folder, local) = checkout(&home, "proj");
+        let url = format!("https://{GONE}.git");
+
+        // Nothing came back, in either direction.
+        let out = ops::relink(&home, GONE, &folder).unwrap();
+        assert!(!out.contains(NOTE), "{out}");
+        git(&folder, &["remote", "add", "origin", &url]);
+        let out = ops::relink(&home, &local, &folder).unwrap();
+        assert!(!out.contains(NOTE), "{out}");
+        git(&folder, &["remote", "remove", "origin"]);
+
+        // A client that loaded the dossier before the renaming adds a task after it.
+        let stale = home.find(GONE).unwrap().unwrap();
+        let write = || {
+            stale.add_task("Stray task", "", None, false).unwrap();
+        };
+        let out = ops::relink_within(&home, GONE, &folder, NOW, write).unwrap();
+        assert!(out.contains(&format!("Relinked {local}")), "{out}");
+        let note = out.lines().last().unwrap();
+        assert!(note.starts_with(NOTE), "{out}");
+        assert!(note.contains(&stale.dir.display().to_string()), "{out}");
+        assert!(note.contains(&local), "{out}");
+        assert!(!out.contains("Stray task"), "{out}");
+        let stray = stale.tasks().unwrap();
+        assert!(stray.len() == 1 && stray[0].title == "Stray task");
+
+        let relinked = home.find(&local).unwrap().unwrap();
+        assert_ne!(relinked.dir, stale.dir);
+        assert!(relinked.has_path(&ops::checkout(&folder).unwrap().0));
+        assert_eq!(relinked.context().unwrap(), "sharedword zanzibarquokka\n");
+        assert!(relinked.tasks().unwrap().is_empty());
+
+        // The same when a step after the renaming fails, here on a folder in place of the lock file.
+        fs::remove_dir_all(&stale.dir).unwrap();
+        git(&folder, &["remote", "add", "origin", &url]);
+        let lock = relinked.tasks_dir().join(".lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let write = || {
+            relinked.add_task("Stray task", "", None, false).unwrap();
+        };
+        let error = ops::relink_within(&home, &local, &folder, NOW, write).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.starts_with(NOTE), "{error}");
+        assert!(
+            error.contains(&relinked.dir.display().to_string()),
+            "{error}"
+        );
+        assert!(error.contains(GONE), "{error}");
+        assert!(error.contains("opening dossier lock"), "{error}");
+        assert_eq!(relinked.tasks().unwrap().len(), 1);
     }
 
     /// Windows does not remove a file that another program holds open.
