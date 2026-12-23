@@ -605,3 +605,16 @@ fn a_pushed_annotated_tag_has_its_message_checked() {
     assert_eq!(code, 2, "{report}");
     assert_eq!(report.matches("<tag message>").count(), 1, "{report}");
 }
+
+#[test]
+fn hook_options_refuse_the_scan_options_they_would_ignore() {
+    for hook in ["--install-hook", "--uninstall-hook"] {
+        for scan in ["--json", "--history"] {
+            let error = Cli::try_parse_from(["sb", "check", hook, scan])
+                .err()
+                .unwrap_or_else(|| panic!("{hook} {scan} is accepted"));
+            assert!(error.to_string().contains("cannot be used with"), "{error}");
+        }
+        assert!(Cli::try_parse_from(["sb", "check", hook]).is_ok(), "{hook}");
+    }
+}

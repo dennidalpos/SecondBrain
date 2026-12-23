@@ -1181,6 +1181,15 @@ fn options_a_run_would_ignore_are_refused_before_it_branches() {
             },
         ),
         (
+            "--task and --limit cannot be used together",
+            RunOptions {
+                task: Some(1),
+                limit: Some(1),
+                all: false,
+                ..opts(agent())
+            },
+        ),
+        (
             "--model and --effort do not apply to --agent-cmd",
             RunOptions {
                 model: Some("opus".into()),
@@ -1217,6 +1226,7 @@ fn the_command_line_refuses_options_that_a_run_would_ignore() {
             "invalid value '0' for '--timeout <TIMEOUT>'",
         ),
         (vec!["--task", "1", "--all"], "cannot be used with"),
+        (vec!["--task", "1", "--limit", "1"], "cannot be used with"),
         (vec!["--all", "--model", "opus"], "cannot be used with"),
         (vec!["--all", "--effort", "high"], "cannot be used with"),
     ] {
@@ -1287,6 +1297,94 @@ fn a_dry_run_refuses_the_model_and_effort_that_a_run_refuses() {
     ] {
         let plan = dry(agent, model, effort).unwrap();
         assert!(plan.starts_with("1 task(s) would run"), "{plan}");
+    }
+}
+
+#[test]
+fn a_dry_run_refuses_the_sandbox_that_a_run_refuses() {
+    let (repo, home_dir, dossier) = one_ready_task("dry-sandbox");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    let dry = |agent: Option<&str>, agent_cmd: Option<&str>| {
+        run::run(
+            &home,
+            &repo,
+            RunOptions {
+                agent: agent.map(str::to_string),
+                sandbox: true,
+                dry_run: true,
+                ..opts(agent_cmd.map(str::to_string))
+            },
+            &mut |_| {},
+        )
+    };
+    let refused = |agent: Option<&str>, agent_cmd: Option<&str>, expected: &str| {
+        let error = dry(agent, agent_cmd).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert_untouched(&repo, &dossier, expected);
+    };
+
+    refused(
+        None,
+        Some("sb-no-such-agent"),
+        "a custom --agent-cmd provides its own isolation",
+    );
+    // No agent named: a dry run cannot tell which one would run.
+    assert!(dry(None, None).is_ok());
+    assert!(dry(Some("codex"), None).is_ok());
+
+    if cfg!(windows) {
+        refused(
+            Some("CLAUDE"),
+            None,
+            "Claude Code has no sandbox on native Windows",
+        );
+    } else {
+        assert!(dry(Some("claude"), None).is_ok());
+        fs::create_dir_all(repo.join(".claude")).unwrap();
+        fs::write(
+            repo.join(".claude/settings.local.json"),
+            r#"{"sandbox":{"excludedCommands":["docker"]}}"#,
+        )
+        .unwrap();
+        refused(Some("claude"), None, "lists sandbox.excludedCommands");
+        // The exclusions are a Claude Code setting.
+        assert!(dry(Some("codex"), None).is_ok());
+    }
+}
+
+/// The environment is set on a child process, never on the test process.
+#[test]
+fn a_dry_run_refuses_a_gemini_sandbox_that_the_environment_switches_off() {
+    let (repo, home_dir, dossier) = one_ready_task("dry-gemini");
+    for (set, expected) in [
+        (None, None),
+        (
+            Some(("GEMINI_SANDBOX", "false")),
+            Some("GEMINI_SANDBOX=false"),
+        ),
+        (Some(("SANDBOX", "x")), Some("SANDBOX is set")),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sb"));
+        command
+            .arg("--home")
+            .arg(&home_dir)
+            .args(["run", "--agent", "gemini", "--sandbox", "--dry-run"])
+            .current_dir(&repo)
+            .env_remove("GEMINI_SANDBOX")
+            .env_remove("SANDBOX");
+        if let Some((name, value)) = set {
+            command.env(name, value);
+        }
+        let out = command.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        match expected {
+            Some(expected) => {
+                assert!(!out.status.success(), "{set:?}");
+                assert!(err.contains(expected), "{set:?}: {err}");
+            }
+            None => assert!(out.status.success(), "{err}"),
+        }
+        assert_untouched(&repo, &dossier, &format!("{set:?}"));
     }
 }
 

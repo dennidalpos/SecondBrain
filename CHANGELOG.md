@@ -7,7 +7,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ### Changed
 - The `sb orchestrate` guide and the user guide say that subagents run inside the same chat and not as separate sessions, and the guide asks the coordinator to tell the owner when each one starts and what came of it.
 - A task that leaves `doing` has no holder any more, whoever changes its status. Before, a task closed or reopened without naming the holder was still listed as held and could not be claimed again until the lease ran out.
-- `sb run` refuses options that it ignored before: `--limit 0`, `--timeout 0`, `--task` with `--all`, and `--model` or `--effort` with `--agent-cmd`. `--dry-run` with `--agent` refuses the model and effort that a run refuses. Scripts that pass such combinations now fail.
+- `sb run` refuses options that it ignored before: `--limit 0`, `--timeout 0`, `--task` with `--all` or `--limit`, and `--model` or `--effort` with `--agent-cmd`. `--dry-run` with `--agent` refuses the model and effort that a run refuses, and `--dry-run --sandbox` with `--agent` or `--agent-cmd` refuses where a run would refuse because of the sandbox. `sb check --install-hook` and `--uninstall-hook` refuse `--json` and `--history`. Scripts that pass such combinations now fail.
 
 ### Fixed
 - A home folder written as a `file:` address, such as `file:///home/<name>`, also with the colon of a Windows drive written as `%3A`, is treated as a path in a home folder, so `sb check` may now report such addresses. Before, they were not found, and an exported pack kept an origin written that way, with the user name.

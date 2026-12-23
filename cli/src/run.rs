@@ -473,6 +473,18 @@ fn claude_sandbox_exclusions(root: &Path) -> Option<String> {
     None
 }
 
+/// Refuses `--sandbox` for Claude Code when [`claude_sandbox_exclusions`] finds a reason.
+fn refuse_sandbox_exclusions(agent: &str, root: &Path) -> Result<()> {
+    if agent == "claude"
+        && let Some(why) = claude_sandbox_exclusions(root)
+    {
+        bail!(
+            "--sandbox: {why}, so some commands would run outside the Claude Code sandbox; remove them or run without --sandbox"
+        );
+    }
+    Ok(())
+}
+
 /// Variables that hand out credentials or reach an agent holding them.
 const CREDENTIAL_VARS: &[&str] = &[
     "SSH_AUTH_SOCK",
@@ -1371,13 +1383,8 @@ struct Execution {
 
 fn execute(agent: &Agent, root: &Path, input: &str, timeout: Duration) -> Result<Execution> {
     // Checked before every start: an earlier round may have changed the project settings.
-    if SANDBOXED.get()
-        && agent.name == "claude"
-        && let Some(why) = claude_sandbox_exclusions(root)
-    {
-        bail!(
-            "--sandbox: {why}, so some commands would run outside the Claude Code sandbox; remove them or run without --sandbox"
-        );
+    if SANDBOXED.get() {
+        refuse_sandbox_exclusions(&agent.name, root)?;
     }
     let mut command = Command::new(&agent.program);
     command.args(&agent.args).current_dir(root);
@@ -1426,6 +1433,9 @@ pub fn run(
     if opts.task.is_some() && opts.all {
         bail!("--task and --all cannot be used together");
     }
+    if opts.task.is_some() && opts.limit.is_some() {
+        bail!("--task and --limit cannot be used together");
+    }
     if opts.agent_cmd.is_some() && (opts.model.is_some() || opts.effort.is_some()) {
         bail!("--model and --effort do not apply to --agent-cmd, which chooses its own model");
     }
@@ -1438,13 +1448,7 @@ pub fn run(
         bail!("--rounds must be between 0 and 10");
     }
     let mut tasks = runnable(&d, opts.task, None)?;
-    let configured_limit = if opts.task.is_some() && opts.agent_cmd.is_none() {
-        Some(1)
-    } else if opts.all {
-        None
-    } else {
-        opts.limit
-    };
+    let configured_limit = if opts.all { None } else { opts.limit };
     if tasks.is_empty() {
         return Ok(
             "No task can run unattended. Use `sb prepare` for tasks that need an owner interview or input. Nothing to do.\n"
@@ -1453,13 +1457,28 @@ pub fn run(
     }
     if opts.dry_run {
         // A dry run asks nothing and needs no model, but refuses what a real run would refuse.
-        if let Some(agent) = opts.agent.as_deref().map(str::to_lowercase) {
+        let named = opts.agent.as_deref().map(str::to_lowercase);
+        if let Some(agent) = &named {
             if let Some(model) = &opts.model {
-                chosen_model(&agent, model)?;
+                chosen_model(agent, model)?;
             }
             if let Some(effort) = &opts.effort {
-                chosen_effort(&agent, effort)?;
+                chosen_effort(agent, effort)?;
             }
+        }
+        // Without --agent or --agent-cmd the agent is not known yet, so there is nothing to check.
+        if opts.sandbox && (custom || named.is_some()) {
+            // A stand-in that is never started: the program need not be installed for a dry run.
+            let name = named.unwrap_or_default();
+            let stand_in = Agent {
+                name: name.clone(),
+                program: PathBuf::new(),
+                args: Vec::new(),
+                model: None,
+                effort: None,
+            };
+            with_sandbox(stand_in, &opts.sandbox_allow_domain, custom)?;
+            refuse_sandbox_exclusions(&name, &root_path)?;
         }
         if let Some(limit) = configured_limit {
             tasks.truncate(limit);

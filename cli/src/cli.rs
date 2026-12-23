@@ -192,10 +192,10 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
         /// Install a Git pre-push hook that runs `sb check` (`sb add`, `sb start` and `sb doctor --fix` do it by default; an existing shell hook gets a managed block and a `.sb-backup` copy)
-        #[arg(long, conflicts_with_all = ["uninstall_hook", "hook"])]
+        #[arg(long, conflicts_with_all = ["uninstall_hook", "hook", "json", "history"])]
         install_hook: bool,
         /// Remove the pre-push hook installed by sb, or its block from an existing hook
-        #[arg(long, conflicts_with = "hook")]
+        #[arg(long, conflicts_with_all = ["hook", "json", "history"])]
         uninstall_hook: bool,
         /// Used by the pre-push hook: reads the pushed refs on standard input
         #[arg(long, hide = true)]
@@ -213,7 +213,7 @@ pub enum Cmd {
         #[arg(long, conflicts_with_all = ["agent", "model", "effort"])]
         agent_cmd: Option<String>,
         /// Run only this task
-        #[arg(long)]
+        #[arg(long, conflicts_with = "limit")]
         task: Option<u32>,
         /// Run at most this many tasks (1 or more)
         #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
