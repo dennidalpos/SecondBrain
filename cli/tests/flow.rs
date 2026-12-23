@@ -11,8 +11,10 @@ use secondbrain::mcp;
 use secondbrain::store::Home;
 use serde_json::json;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 fn temp(name: &str) -> PathBuf {
     temp::folder("test", name)
@@ -2211,15 +2213,28 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     };
     let path = search_path([bin.clone()]);
     let start = |args: &[&str]| {
-        let output = isolated(&installed, &profile)
+        let mut command = isolated(&installed, &profile);
+        command
             .current_dir(&root)
             .env("PATH", &path)
             .arg("--home")
             .arg(&home)
             .arg("start")
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args);
+        // On Linux a program that another test starts during the copy keeps the new file open for
+        // writing until it runs, and this start fails with "Text file busy".
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let output = loop {
+            match command.output() {
+                Err(error)
+                    if error.kind() == ErrorKind::ExecutableFileBusy
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => break result.unwrap(),
+            }
+        };
         assert!(output.status.success(), "sb start {args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
     };
