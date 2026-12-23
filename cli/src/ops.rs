@@ -1162,13 +1162,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "sb-ops-{name}-{}-{}",
-            std::process::id(),
-            crate::store::unique_token()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::temp::folder("ops", name)
     }
 
     /// A checkout whose AGENTS.md is a symbolic link to a file holding a SecondBrain block.

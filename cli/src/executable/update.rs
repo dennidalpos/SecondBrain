@@ -690,8 +690,7 @@ mod tests {
 
     #[test]
     fn a_release_build_comes_first_and_replaces_a_debug_build_of_its_source() {
-        let root = std::env::temp_dir().join(format!("sb-candidates-{}", unique_token()));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::temp::folder("update", "candidates");
         let root = root.canonicalize().unwrap();
         let source = "a".repeat(16);
         let marker = |stamp: u8, profile: &str| {
@@ -727,13 +726,11 @@ mod tests {
         assert!(found(&release, &[]).is_empty());
         // A release build that failed to start is not tried again over the debug build.
         assert!(found(&debug, &[release.id()]).is_empty());
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn pruning_keeps_the_new_backup_and_the_latest_older_one() {
-        let dir = std::env::temp_dir().join(format!("sb-prune-{}", unique_token()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp::folder("update", "prune");
         let suffix = env::consts::EXE_SUFFIX;
         let exe = dir.join(format!("sb{suffix}"));
         fs::write(&exe, "current").unwrap();
@@ -761,13 +758,11 @@ mod tests {
         assert!(!middle.exists() && !oldest.exists());
         assert!(unrelated.exists() && exe.exists());
         assert_eq!(prune_backups(&exe, &new), 0, "nothing left to remove");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A new folder with an installed `sb` (content `old`) and a staged build (content `new`).
     fn installed_and_staged() -> (PathBuf, PathBuf, Staged, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("sb-replace-{}", unique_token()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp::folder("update", "replace");
         let suffix = env::consts::EXE_SUFFIX;
         let exe = dir.join(format!("sb{suffix}"));
         fs::write(&exe, "old").unwrap();
@@ -789,7 +784,6 @@ mod tests {
         // Nothing staged stays behind; on Windows the backup does, as it can still be running.
         let left = fs::read_dir(&dir).unwrap().count();
         assert_eq!(left, if cfg!(windows) { 2 } else { 1 });
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -798,14 +792,13 @@ mod tests {
         drop(staged);
         assert_eq!(fs::read(&exe).unwrap(), b"old");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(windows)]
     #[test]
     fn a_replacement_waits_for_a_file_in_use() {
         use std::os::windows::fs::OpenOptionsExt;
-        let (dir, exe, staged, backup) = installed_and_staged();
+        let (_, exe, staged, backup) = installed_and_staged();
         // Sharing only reads blocks the replacement, as a scan of a new executable does.
         let held = OpenOptions::new()
             .read(true)
@@ -821,7 +814,6 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), b"new");
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         drop(staged);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(windows)]
@@ -856,7 +848,7 @@ mod tests {
 
     #[test]
     fn uncommitted_changes_are_counted_only_where_builds_come_from() {
-        let root = std::env::temp_dir().join(format!("sb-uncommitted-{}", unique_token()));
+        let root = crate::temp::folder("update", "uncommitted");
         fs::create_dir_all(root.join("cli/target")).unwrap();
         let outside = uncommitted(&root).unwrap();
         assert!(outside.contains("Git cannot confirm"), "{outside}");
@@ -873,7 +865,6 @@ mod tests {
         fs::write(root.join("cli/main.rs"), "").unwrap();
         let changed = uncommitted(&root).unwrap();
         assert!(changed.contains("has 1 uncommitted change"), "{changed}");
-        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Removes the consent of `0` even when an assertion fails.
@@ -901,7 +892,7 @@ mod tests {
     /// A new folder with an installed `sb` that only carries this build's marker, and a
     /// checkout next to it. Returns the folder, the installation and the checkout.
     fn installation_and_checkout() -> (PathBuf, Consented, PathBuf) {
-        let dir = env::temp_dir().join(format!("sb-update-{}", unique_token()));
+        let dir = crate::temp::folder("update", "checkout");
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::create_dir_all(dir.join("checkout/cli/src")).unwrap();
         fs::write(dir.join("checkout/cli/Cargo.toml"), "").unwrap();
@@ -1034,7 +1025,6 @@ mod tests {
             "{screen}"
         );
         assert!(consent::get(exe).unwrap().is_none());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn marker(version: &str, stamp: u8, source: &str) -> String {
@@ -1079,7 +1069,6 @@ mod tests {
         assert!(consent::rejected(exe).unwrap().is_empty());
         let left = fs::read_dir(dir.join("bin")).unwrap().count();
         assert_eq!(left, 2, "only the installation and its lock stay");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1144,7 +1133,6 @@ mod tests {
         // The process that installed it is still the previous build: it shows the new one's.
         let screen = shown(run(None));
         assert!(screen.starts_with("dashboard --home"), "{screen}");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1198,6 +1186,5 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(fs::read_to_string(exe).unwrap(), "previous");
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

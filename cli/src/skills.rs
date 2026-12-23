@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn retired_skills_go_only_when_unchanged() {
-        let root = std::env::temp_dir().join(format!("sb-retired-{}", unique_token()));
+        let root = crate::temp::folder("skills", "retired");
         let file = root.join("old-name").join("SKILL.md");
         let text = "---\nname: old-name\ndescription: Old\n---\nBody\n";
         let hash = crate::kb::text_hash(text);
@@ -510,7 +510,6 @@ mod tests {
         assert!(remove_retired(&root, "old-name", &hash).unwrap());
         assert!(!file.parent().unwrap().exists());
         assert!(!remove_retired(&root, "old-name", &hash).unwrap());
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

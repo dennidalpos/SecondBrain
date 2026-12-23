@@ -1360,12 +1360,7 @@ mod tests {
 
     #[test]
     fn claude_user_entry_reads_the_user_scope_server() {
-        let dir = std::env::temp_dir().join(format!(
-            "sb-claude-entry-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp::folder("mcp", "claude-entry");
         fs::write(
             dir.join(".claude.json"),
             "\u{feff}{\"mcpServers\": {\"secondbrain\": {\"command\": \"sb\", \"args\": [\"mcp\"]}}}",
@@ -1378,7 +1373,6 @@ mod tests {
             overrides: Overrides::default(),
         };
         let found = claude_user_entry(&dirs);
-        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Some(json!({"command": "sb", "args": ["mcp"]})));
     }
 
@@ -1398,14 +1392,9 @@ mod tests {
                 .is_none()
         );
 
-        let path = std::env::temp_dir().join(format!(
-            "sb-bom-{}-{:?}.json",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let path = crate::temp::folder("mcp", "bom").join("bom.json");
         fs::write(&path, &new).unwrap();
         let found = json_registration(&path, "mcpServers");
-        fs::remove_file(&path).unwrap();
         assert_eq!(found, Some((r"C:\Tools\sb.exe".to_string(), None)));
 
         let removed = json_uninstall(&new, "mcpServers").unwrap().unwrap();
@@ -1682,12 +1671,7 @@ mod tests {
     }
 
     fn temp_dirs(name: &str) -> Dirs {
-        let home = std::env::temp_dir().join(format!(
-            "sb-mcp-install-{name}-{}-{}",
-            std::process::id(),
-            crate::store::unique_token()
-        ));
-        fs::create_dir_all(&home).unwrap();
+        let home = crate::temp::folder("mcp", name);
         Dirs {
             config: home.join("cfg"),
             home,
@@ -1848,7 +1832,6 @@ mod tests {
         // A program that does not start is an error.
         let error = claude_uninstall(&dirs.home.join("missing"), &dirs).unwrap_err();
         assert_eq!(error.to_string(), "running claude mcp");
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]
@@ -1862,7 +1845,6 @@ mod tests {
         assert!(fs::read_to_string(&path).unwrap().contains(SERVER));
         uninstall(&client, &dirs).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains(SERVER));
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]
@@ -1892,7 +1874,6 @@ mod tests {
             assert_eq!(registered(client, &dirs, false), None, "{id}");
             assert!(uninstall(client, &dirs).unwrap().contains("has no"));
         }
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]
@@ -1958,7 +1939,6 @@ mod tests {
         let dirs_only = find("cursor").unwrap();
         let error = align(&dirs_only, &dirs, "new", true).unwrap_err();
         assert!(error.to_string().contains("alignment supports"), "{error}");
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]
@@ -2002,7 +1982,6 @@ mod tests {
         fs::write(&path, commented).unwrap();
         assert!(claude_allow_in(&path, true).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), commented);
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]
@@ -2039,7 +2018,6 @@ mod tests {
                 ),
             }
         }
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[cfg(unix)]
@@ -2075,7 +2053,6 @@ mod tests {
                 .is_symlink()
         );
         assert!(fs::read_to_string(&target).unwrap().contains(SERVER));
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[cfg(unix)]
@@ -2100,7 +2077,6 @@ mod tests {
         let mode = fs::metadata(&backup).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert!(fs::read_to_string(&backup).unwrap().contains("\"old\""));
-        fs::remove_dir_all(&dirs.home).unwrap();
     }
 
     #[test]

@@ -322,12 +322,7 @@ mod tests {
 
     /// A data folder with two dossiers, each with a word of its own in its context.
     fn home(name: &str) -> Home {
-        let root = std::env::temp_dir().join(format!(
-            "sb-index-{name}-{}-{}",
-            std::process::id(),
-            crate::store::unique_token()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::temp::folder("index", name);
         let home = Home { root };
         home.init().unwrap();
         for (identity, word) in [(GONE, "zanzibarquokka"), (KEPT, "platypuslantern")] {
@@ -384,7 +379,6 @@ mod tests {
         drop((first, second));
         reset(&home).unwrap();
         assert!(!path(&home).exists());
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -409,7 +403,6 @@ mod tests {
         let out = ops::forget(&home, GONE, &home.root, false).unwrap();
         assert!(out.contains("search index was removed"), "{out}");
         assert!(home.find(GONE).unwrap().is_none());
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     /// A file held open on Windows, a folder without write permission elsewhere.
@@ -449,7 +442,6 @@ mod tests {
         drop(held);
         #[cfg(unix)]
         mode(0o755);
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     /// A Git repository without a remote inside the data folder: its folder and local identity.
@@ -510,7 +502,6 @@ mod tests {
         git(&folder, &["remote", "remove", "origin"]);
         let out = ops::relink(&home, GONE, &folder).unwrap();
         assert!(!out.contains("search index"), "{out}");
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -536,7 +527,6 @@ mod tests {
         ops::relink_within(&home, GONE, &folder, NOW).unwrap();
         assert!(home.find(&local).unwrap().unwrap().has_path(&root));
         assert!(!Dossier::load(&other.dir).unwrap().has_path(&root));
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -554,7 +544,6 @@ mod tests {
         assert!(!out.contains("search index"), "{out}");
         assert!(index_holds(&home, "zanzibarquokka"));
         drop(held);
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -577,7 +566,6 @@ mod tests {
             relink.join().unwrap().unwrap();
         });
         assert!(home.find(&local).unwrap().unwrap().has_path(&added));
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -603,7 +591,6 @@ mod tests {
         assert!(format!("{error:#}").contains("dossier lock"), "{error:#}");
         assert!(home.find(&local).unwrap().is_some());
         assert!(!path(&home).exists());
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     /// Windows does not remove a file that another program holds open.
@@ -625,7 +612,6 @@ mod tests {
         assert!(out.contains("sb doctor --fix"), "{out}");
         assert!(!out.contains("index was removed"), "{out}");
         drop(held);
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -642,7 +628,6 @@ mod tests {
         assert!(ops::forget(&home, GONE, &home.root, false).is_err());
         assert!(home.find(GONE).unwrap().is_some());
         assert!(path(&home).is_file());
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -664,7 +649,6 @@ mod tests {
         // The plain text search leaves it out as well.
         let out = ops::search_text(&loaded, "sharedword").unwrap();
         assert!(out.contains(KEPT) && !out.contains(GONE), "{out}");
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -677,7 +661,6 @@ mod tests {
         assert!(index_holds(&home, "zanzibarquokka"));
         assert!(search(&home, &loaded, "zanzibarquokka").unwrap().is_empty());
         assert_eq!(search(&home, &loaded, "sharedword").unwrap().len(), 1);
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -700,7 +683,6 @@ mod tests {
         drop(held);
         ops::search(&home, &loaded, "freshmarmot").unwrap();
         assert!(index_holds(&home, "freshmarmot"));
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -747,7 +729,6 @@ mod tests {
         expected(&out, UNUSABLE);
         assert!(out.lines().next().unwrap().contains("`sb doctor`"));
         assert!(!out.contains(&home.root.display().to_string()), "{out}");
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -771,7 +752,6 @@ mod tests {
         assert!(!out.contains(GONE), "{out}");
         assert!(!gone.dir.exists());
         drop(held);
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
@@ -786,22 +766,15 @@ mod tests {
             format!("{} context: one -> two\n", loaded[0].meta.identity)
         );
         assert!(path(&home).is_file());
-        fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]
     fn the_lock_file_does_not_make_a_new_data_folder_look_customized() {
-        let root = std::env::temp_dir().join(format!(
-            "sb-index-adopt-{}-{}",
-            std::process::id(),
-            crate::store::unique_token()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::temp::folder("index", "adopt");
         let home = Home { root };
         home.init().unwrap();
         search(&home, &[], "anything").unwrap();
         assert!(lock_path(&home).is_file());
         assert!(home.can_adopt_remote().unwrap());
-        fs::remove_dir_all(&home.root).unwrap();
     }
 }

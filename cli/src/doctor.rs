@@ -1004,10 +1004,7 @@ mod tests {
 
     #[test]
     fn fixing_checkouts_keeps_one_recorded_meanwhile() {
-        let root = std::env::temp_dir().join(format!(
-            "sb-test-doctor-paths-{}",
-            crate::store::unique_token()
-        ));
+        let root = crate::temp::folder("doctor", "paths");
         let dir = root.join("dossier");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -1024,7 +1021,6 @@ mod tests {
 
         let stored = Dossier::load(&dir).unwrap();
         assert_eq!(stored.meta.paths, ["/work/kept", "/work/new"]);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     fn only(existing: &[&str]) -> impl Fn(&Path) -> bool {

@@ -1555,7 +1555,7 @@ mod tests {
 
     #[test]
     fn forgetting_a_checkout_keeps_one_recorded_meanwhile() {
-        let root = std::env::temp_dir().join(format!("sb-test-forget-{}", unique_token()));
+        let root = crate::temp::folder("store", "forget");
         let home = Home { root: root.clone() };
         home.init().unwrap();
         let mut earlier = home.create("local/forget-checkout").unwrap();
@@ -1569,7 +1569,6 @@ mod tests {
 
         let stored = Dossier::load(&earlier.dir).unwrap();
         assert_eq!(stored.meta.paths, ["/work/second"]);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1585,7 +1584,7 @@ mod tests {
 
     #[test]
     fn a_decision_gets_one_date() {
-        let root = std::env::temp_dir().join(format!("sb-test-decision-{}", unique_token()));
+        let root = crate::temp::folder("store", "decision");
         let home = Home { root: root.clone() };
         home.init().unwrap();
         let d = home.create("local/decision-dates").unwrap();
@@ -1605,12 +1604,11 @@ mod tests {
             assert_eq!(error, "the decision text is empty");
         }
         assert_eq!(d.decisions().unwrap().len(), 5);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn write_atomic_replaces_content() {
-        let dir = std::env::temp_dir().join(format!("sb-test-atomic-{}", unique_token()));
+        let dir = crate::temp::folder("store", "atomic").join("d");
         let file = dir.join("a.txt");
         write_atomic(&file, "one\n").unwrap();
         write_atomic(&file, "two\n").unwrap();
@@ -1620,12 +1618,11 @@ mod tests {
             1,
             "no temporary file left"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn write_new_never_replaces_a_file() {
-        let dir = std::env::temp_dir().join(format!("sb-test-new-{}", unique_token()));
+        let dir = crate::temp::folder("store", "new").join("d");
         // A missing parent folder is created, as write_atomic does.
         let file = dir.join("sub").join("out.md");
         write_new(&file, "first\n").unwrap();
@@ -1640,14 +1637,12 @@ mod tests {
             1,
             "no temporary file left"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn write_new_does_not_follow_a_dangling_link() {
-        let dir = std::env::temp_dir().join(format!("sb-test-link-{}", unique_token()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp::folder("store", "link");
         let target = dir.join("elsewhere.md");
         let link = dir.join("out.md");
         std::os::unix::fs::symlink(&target, &link).unwrap();
@@ -1660,26 +1655,24 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn write_atomic_keeps_the_mode_of_a_replaced_file() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("sb-test-mode-{}", unique_token()));
+        let dir = crate::temp::folder("store", "mode").join("d");
         let file = dir.join("config.json");
         write_atomic(&file, "{}\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         write_atomic(&file, "{\"a\":1}\n").unwrap();
         let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn data_folder_stays_next_to_sb() {
-        let root = std::env::temp_dir().join(format!("sb-test-data-{}", unique_token()));
+        let root = crate::temp::folder("store", "data");
         let installed = root.join("bin").join("sb");
         assert_eq!(data_dir(&installed), root.join("bin").join(DATA_FOLDER));
 
@@ -1689,6 +1682,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(data_dir(&installed), root.join(DATA_FOLDER));
-        fs::remove_dir_all(&root).unwrap();
     }
 }

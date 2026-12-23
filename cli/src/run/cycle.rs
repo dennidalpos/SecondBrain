@@ -535,8 +535,7 @@ mod tests {
 
     #[test]
     fn a_review_commit_stuck_in_a_clean_filter_is_stopped_at_its_deadline() {
-        let root = std::env::temp_dir().join(format!("sb-review-{}", crate::store::unique_token()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::temp::folder("cycle", "review");
         fixture_git(&root, &["init", "-q"]);
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         fixture_git(&root, &["add", "a.txt"]);
@@ -592,8 +591,6 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         assert_eq!(fixture_git(&root, &["rev-parse", "HEAD"]), head);
-        drop(cycle);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -135,9 +135,7 @@ mod tests {
 
     #[test]
     fn a_staging_directory_is_private_held_and_removed() {
-        let parent =
-            std::env::temp_dir().join(format!("sb-stage-{}", crate::store::unique_token()));
-        fs::create_dir_all(&parent).unwrap();
+        let parent = crate::temp::folder("stage", "private");
         let path = parent.join("stage.dir");
         let directory = create(path.clone()).unwrap();
         let payload = path.join("payload.exe");

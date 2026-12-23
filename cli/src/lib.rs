@@ -27,3 +27,6 @@ pub mod store;
 pub mod style;
 pub mod sync;
 pub mod task;
+#[cfg(test)]
+#[path = "../tests/temp/mod.rs"]
+pub(crate) mod temp;

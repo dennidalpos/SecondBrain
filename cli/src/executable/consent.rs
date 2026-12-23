@@ -205,11 +205,7 @@ mod platform {
     #[test]
     fn consent_file_is_private_under_a_permissive_umask() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!(
-            "sb-consent-{}-{}",
-            std::process::id(),
-            crate::store::unique_token()
-        ));
+        let dir = crate::temp::folder("consent", "private").join("d");
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let path = dir.join("key.json");
         // Group-writable to begin with, as a permissive umask would leave a plain write.
@@ -220,7 +216,6 @@ mod platform {
         assert_eq!(meta.mode() & 0o777, 0o600);
         assert_eq!(fs::read(&path).unwrap(), b"{}");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     pub(super) fn forget(key: &str) -> Result<()> {
@@ -356,8 +351,7 @@ pub(super) mod tests {
         if std::env::var_os(MARK).is_some() {
             return true;
         }
-        let home =
-            std::env::temp_dir().join(format!("sb-consent-home-{}", crate::store::unique_token()));
+        let home = crate::temp::folder("consent", "home").join("home");
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&home)
@@ -378,7 +372,6 @@ pub(super) mod tests {
             "{text}{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        std::fs::remove_dir_all(&home).unwrap();
         false
     }
 

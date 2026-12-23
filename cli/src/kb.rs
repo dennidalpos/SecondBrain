@@ -2847,8 +2847,7 @@ mod tests {
 
     #[test]
     fn pack_file_failure_restores_written_files_and_rolls_back_sqlite() {
-        let dir = std::env::temp_dir().join(format!("sb-pack-{}", crate::store::unique_token()));
-        fs::create_dir(&dir).unwrap();
+        let dir = crate::temp::folder("kb", "pack");
         let existing = dir.join("context.md");
         let new = dir.join("rules.md");
         let failed = dir.join("decisions.md");

@@ -458,8 +458,7 @@ mod tests {
 
     #[test]
     fn a_failed_wait_stops_the_whole_tree_and_returns_the_error() {
-        let dir = std::env::temp_dir().join(format!("sb-wait-{}", crate::store::unique_token()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp::folder("process", "wait");
         let file = dir.join("descendant");
         // The direct child starts a long-running descendant, records its id and waits for it.
         let mut command;
@@ -501,6 +500,5 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(!running(descendant), "descendant {descendant} still runs");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

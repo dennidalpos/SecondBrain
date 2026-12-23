@@ -383,11 +383,7 @@ mod tests {
 
     #[test]
     fn resolved_paths_apply_dot_dot_after_the_existing_ancestor() {
-        let base = std::env::temp_dir().join(format!(
-            "sb-resolved-{}-{}",
-            std::process::id(),
-            crate::store::unique_token()
-        ));
+        let base = crate::temp::folder("portable", "resolved");
         std::fs::create_dir_all(base.join("a")).unwrap();
         std::fs::create_dir_all(base.join("b")).unwrap();
         let canonical = std::fs::canonicalize(&base).unwrap();
@@ -409,7 +405,6 @@ mod tests {
         assert!(
             !resolved(&base.join("a").join("..").join("b")).starts_with(resolved(&base.join("a")))
         );
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

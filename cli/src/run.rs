@@ -2007,8 +2007,7 @@ mod tests {
 
     #[test]
     fn a_status_check_stuck_in_a_clean_filter_is_stopped_at_its_deadline() {
-        let root = std::env::temp_dir().join(format!("sb-status-{}", crate::store::unique_token()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::temp::folder("run", "status");
         fixture_git(&root, &["init", "-q"]);
         assert!(head_unborn(&root, Duration::from_secs(30)).unwrap());
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
@@ -2034,7 +2033,6 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2637,8 +2635,7 @@ python
         assert!(gemini_sandbox_overridden(env(&[("GEMINI_SANDBOX", "0")])).is_some());
         assert!(gemini_sandbox_overridden(env(&[("SANDBOX", "x")])).is_some());
 
-        let root =
-            std::env::temp_dir().join(format!("sb-sandbox-{}", crate::store::unique_token()));
+        let root = crate::temp::folder("run", "sandbox");
         let settings = root.join(".claude");
         std::fs::create_dir_all(&settings).unwrap();
         assert!(claude_sandbox_exclusions(&root).is_none());
@@ -2677,13 +2674,11 @@ python
                 "{error}"
             );
         }
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn which_accepts_a_name_with_its_extension() {
-        let dir = std::env::temp_dir().join(format!("sb-which-{}", crate::store::unique_token()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp::folder("run", "which");
         for file in ["tool.exe", "script.CMD", "notes.txt"] {
             std::fs::write(dir.join(file), "").unwrap();
         }
@@ -2695,7 +2690,6 @@ python
             assert_eq!(find("tool"), Some(dir.join("tool.exe")));
             assert_eq!(find("notes.txt"), None, "not a program");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// On Windows only names with a program extension are found, and the package folder, where

@@ -1,5 +1,6 @@
-//! Temporary folders for the integration tests. A test that passes removes the folders it
-//! made; a test that fails keeps them for inspection.
+//! Temporary folders for the tests: the integration suites include this module, and the unit
+//! tests use it as `crate::temp`. A test that passes removes the folders it made; a test that
+//! fails keeps them for inspection.
 //!
 //! Each folder is recorded on the thread that made it and removed when that thread ends,
 //! and libtest runs every test on a thread of its own. A helper thread inside a test

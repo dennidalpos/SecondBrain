@@ -357,19 +357,18 @@ Agent: read `sb guide prepare` (MCP get_guide topic prepare). Use the structured
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{Home, unique_token};
-    use std::path::PathBuf;
+    use crate::store::Home;
 
     /// A dossier with one task that waits for its owner.
-    fn dossier() -> (PathBuf, Dossier) {
-        let root = std::env::temp_dir().join(format!("sb-prepare-{}", unique_token()));
+    fn dossier() -> Dossier {
+        let root = crate::temp::folder("prepare", "home");
         let home = Home::resolve(Some(&root)).unwrap();
         home.init().unwrap();
         let dossier = home.create("example.invalid/owner/prepare").unwrap();
         dossier
             .add_task("Fixture", "Original text.", None, true)
             .unwrap();
-        (root, dossier)
+        dossier
     }
 
     fn interview(dossier: &Dossier, answers: &str) -> (Result<String>, String) {
@@ -380,7 +379,7 @@ mod tests {
 
     #[test]
     fn an_interview_without_a_decision_changes_nothing() {
-        let (root, dossier) = dossier();
+        let dossier = dossier();
         let before = dossier.task(1).unwrap();
         for (answers, reason) in [
             ("", "ended before confirmation"),
@@ -401,12 +400,11 @@ mod tests {
         assert!(result.unwrap().contains("left unchanged"));
         assert!(output.contains("Choose ready, hold or cancel."), "{output}");
         assert_eq!(dossier.task(1).unwrap(), before);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn ready_asks_again_for_blank_answers() {
-        let (root, dossier) = dossier();
+        let dossier = dossier();
         assert_eq!(queue(&dossier).unwrap().len(), 1);
         assert!(
             instructions(&dossier, None)
@@ -459,12 +457,11 @@ mod tests {
         ] {
             assert!(error.to_string().contains("is closed"), "{error}");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn saving_needs_complete_answers_and_an_unchanged_task() {
-        let (root, dossier) = dossier();
+        let dossier = dossier();
         let mut answers = Answers {
             scope: "src".into(),
             ..Answers::default()
@@ -484,7 +481,6 @@ mod tests {
                 .contains("Run the interview again")
         );
         assert!(dossier.task(1).unwrap().needs_user);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
