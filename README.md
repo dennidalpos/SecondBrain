@@ -31,7 +31,7 @@ flowchart LR
 3. **Link a project** (once per Git repository, from inside it): `sb add`. This adds a managed block to `AGENTS.md`, and a `CLAUDE.md` and a `GEMINI.md` that point to it; commit them if you want the project's agents to find it.
 4. **Connect your agent** (optional), then reopen the client: `sb mcp install --client claude-code`. Other clients: `sb mcp clients`.
 
-Then run `sb start` to see the state of the project and the next steps.
+Then run `sb start` to see the state of the project, every command with a short description and the next step.
 
 ## Usage
 

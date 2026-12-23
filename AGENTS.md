@@ -22,6 +22,8 @@ Run `typos` from the repository root (settings in [_typos.toml](_typos.toml)). C
 
 To save time the test suites can run side by side: build once with `cargo test --locked --no-run`, then start `cargo test --locked --test <suite>` for each file of `cli/tests/`, plus `--lib`, `--bins` and `--doc`, at most three at a time. `flow` and `run` take the longest, so start them first. Set `TMP` and `TEMP` (`TMPDIR` on Unix) to an empty private folder for the run: when another program deletes recent folders in the shared temporary folder, tests fail with messages such as "is not inside a Git repository" or "SecondBrain is not set up". The integration suites remove the folders of passing tests and keep those of failing ones for inspection; the unit tests in `cli/src` may still leave some.
 
+Code and tests under `cfg(unix)` are not compiled on Windows. When a change touches them, run the suites on Linux before the push if a Linux system with Rust is at hand, for example in WSL: copy the files Git knows and the new ones to a folder of the Linux file system, and set `CARGO_TARGET_DIR`, `TMPDIR` and, for the test programs, `HOME` to folders of their own. Otherwise say that this part is checked only by CI. macOS is always left to CI.
+
 After changing command or parameter help in `cli/src/cli.rs`, or an MCP tool, its parameters or the `EXAMPLES` map in `cli/src/mcp.rs`, refresh the generated tables of COMMANDS.md with `SB_BLESS=1 cargo test --locked --test flow commands_md` (the test fails while they differ).
 
 Before a push, run `cargo run --quiet --manifest-path cli/Cargo.toml -- check` from the repository root. Handle findings as described under Security. The last line must not say `dossier text not checked`: a build outside the checkout, for example with `CARGO_TARGET_DIR` elsewhere, does not find the dossiers and skips that part.
@@ -43,6 +45,10 @@ Client path variables such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME` can point at 
 On a clean tree `sb start` installs the build of the current source, and a debug build when there is no release one. Run `cargo build --release --locked` before `sb start` once the changes are committed, so that a test build does not replace the installed release build.
 
 Text that can come from a dossier, a file name or an agent never goes to a terminal raw: the text a command returns is cleaned in `print_out`, and any other print goes through `shown`, `eprint` or `Shown` in `cli/src/style.rs`. Clean before coloring, never after, and leave pipes and MCP answers unchanged. A Unix test runs `sb` in a pseudo-terminal through `script`; on Windows this is checked by hand. A new command with `--json`, or one that prints a script, an export or a text to save, is added to `Cmd::machine_readable` in `cli/src/cli.rs`, so that its output is never colored; a test covers only the `--json` ones.
+
+The start screen, the menus and `sb commands` take the commands from `GROUPS` in `cli/src/start.rs`. A new command goes there with a short description; a test compares the start screen with the command tree.
+
+Code that writes text of a dossier to `index.db`, or removes the index, holds the lock of `cli/src/index.rs`: `lock_shared` for a search, `lock_exclusive` for a reset and for all of `sb forget`. A second handle in the same process waits like another process, so never ask for the lock while holding it: pass the `Lock` on, as `reset_locked` does.
 
 In `cli/src/kb.rs` a change to the sources starts its transaction with `TransactionBehavior::Immediate` and reads through that transaction. `get` and the other functions that call `connect` open a second connection, and `connect` always writes: called inside the transaction they wait for its lock and fail with "database is locked". Every new free-text field of a source goes through `refuse_sensitive`, on add and on update.
 
