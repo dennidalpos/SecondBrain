@@ -22,6 +22,15 @@ pub fn path(home: &Home) -> PathBuf {
     home.root.join("index.db")
 }
 
+/// What follows `index.db` in the names of its files: the database, then SQLite's WAL files.
+const SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
+
+fn file(home: &Home, suffix: &str) -> PathBuf {
+    let mut p = path(home).into_os_string();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
 fn lock_path(home: &Home) -> PathBuf {
     home.root.join(".lock")
 }
@@ -284,6 +293,34 @@ fn check_locked(home: &Home, _held: &Lock) -> Result<Vec<String>> {
     Ok(repos.collect::<rusqlite::Result<Vec<String>>>()?)
 }
 
+/// The names of the WAL files left without their `index.db`, for example because another program
+/// held them open during a reset; used by `sb doctor`. It opens no database, which would create
+/// one, and without such files it creates nothing, not even the lock file.
+pub(crate) fn leftovers(home: &Home) -> Result<Vec<String>> {
+    if path(home).exists() || wal_files(home).is_empty() {
+        return Ok(Vec::new());
+    }
+    // A reset removes index.db before the others: wait for it to finish, then look again.
+    let _lock = lock_shared(home, LOCK_WAIT)?;
+    // A search creates index.db before the others, so look for it last.
+    let left = wal_files(home);
+    Ok(if path(home).exists() {
+        Vec::new()
+    } else {
+        left
+    })
+}
+
+/// The names of the WAL files that exist.
+fn wal_files(home: &Home) -> Vec<String> {
+    SUFFIXES[1..]
+        .iter()
+        .map(|suffix| file(home, suffix))
+        .filter(|p| p.exists())
+        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
 /// Removes the index and its WAL files; the next search rebuilds it.
 pub fn reset(home: &Home) -> Result<()> {
     reset_within(home, LOCK_WAIT)
@@ -296,11 +333,8 @@ pub(crate) fn reset_within(home: &Home, wait: Duration) -> Result<()> {
 
 /// `reset` for a caller that already holds the exclusive lock.
 pub(crate) fn reset_locked(home: &Home, _held: &Lock) -> Result<()> {
-    let base = path(home);
-    for suffix in ["", "-wal", "-shm"] {
-        let mut p = base.as_os_str().to_owned();
-        p.push(suffix);
-        let p = PathBuf::from(p);
+    for suffix in SUFFIXES {
+        let p = file(home, suffix);
         if p.exists() {
             fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
         }

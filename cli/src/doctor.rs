@@ -799,9 +799,33 @@ fn tasks(d: &Dossier, cx: &mut Ctx) {
 }
 
 /// The search index is disposable: a damaged one, or one that still holds text of dossiers that
-/// were deleted, is removed and rebuilt by the next search.
+/// were deleted, is removed and rebuilt by the next search. So are the WAL files of one that is
+/// gone.
 fn search_index(home: &Home, cx: &mut Ctx) {
     let scope = "search index";
+    match index::leftovers(home) {
+        Ok(left) if left.is_empty() => {}
+        Ok(left) => {
+            let (are, they) = if left.len() == 1 {
+                ("is", "it")
+            } else {
+                ("are", "they")
+            };
+            let names = left.join(" and ");
+            cx.repairable(
+                scope,
+                format!(
+                    "index.db is gone but {names} {are} left; {they} can still hold text of dossiers and will be removed"
+                ),
+                || index::reset(home),
+            );
+            return;
+        }
+        Err(e) => {
+            cx.manual(scope, format!("not checked: {e:#}"));
+            return;
+        }
+    }
     let indexed = match index::check(home) {
         Ok(indexed) => indexed,
         Err(e) if index::is_not_locked(&e) => {

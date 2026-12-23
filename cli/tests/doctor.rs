@@ -839,6 +839,53 @@ fn removes_an_index_with_text_of_a_deleted_dossier() {
     assert!(about_index(false).is_empty());
 }
 
+#[test]
+fn removes_the_wal_files_of_an_index_that_is_gone() {
+    let home = temp("home");
+    sb(&home, &home, &["init"]);
+    let about_index = |fix| -> Vec<_> {
+        let mut found = check(&home, &dirs(), fix);
+        found.retain(|f| f.scope == "search index");
+        found
+    };
+    let files = ["index.db", "index.db-wal", "index.db-shm", ".lock"];
+
+    // With no file of an index there is nothing to say or to create.
+    assert!(about_index(true).is_empty());
+    for file in files {
+        assert!(!home.join(file).exists(), "{file} was created");
+    }
+
+    for (left, names) in [
+        (&["index.db-wal"][..], "index.db-wal is left; it"),
+        (&["index.db-shm"][..], "index.db-shm is left; it"),
+        (
+            &["index.db-wal", "index.db-shm"][..],
+            "index.db-wal and index.db-shm are left; they",
+        ),
+    ] {
+        for file in left {
+            fs::write(home.join(file), "zanzibarquokka").unwrap();
+        }
+        let text = format!("index.db is gone but {names} can still hold text of dossiers");
+
+        let found = about_index(false);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(has(&found, State::Fixable, &text), "{found:?}");
+        assert!(!home.join("index.db").exists());
+        for file in left {
+            assert_eq!(fs::read(home.join(file)).unwrap(), b"zanzibarquokka");
+        }
+
+        let fixed = about_index(true);
+        assert!(has(&fixed, State::Fixed, &text), "{fixed:?}");
+        for file in &files[..3] {
+            assert!(!home.join(file).exists(), "{file} is still there");
+        }
+        assert!(about_index(false).is_empty());
+    }
+}
+
 /// `sb doctor` asks `claude mcp get` for Claude Code. The real program would write the account of
 /// the person running the tests into the temporary profile, so a process of `isolated` must not
 /// start a `claude` on their PATH. The test runs itself again as that person: with a `claude` on
