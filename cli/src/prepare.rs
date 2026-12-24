@@ -1,7 +1,7 @@
 //! The task interview saves a handoff only after an explicit decision.
 
 use crate::store::Dossier;
-use crate::task::{Status, Task};
+use crate::task::{Status, Task, acceptance_command};
 use anyhow::{Result, bail};
 use std::io::{BufRead, Write};
 
@@ -217,6 +217,7 @@ pub(crate) fn save(
             );
         }
     }
+    let accept = acceptance_command(&answers.accept)?;
     let handoff = answers.handoff();
     let task = dossier.update_task(id, |task| {
         if expected.is_some_and(|e| task.interview_revision() != e)
@@ -225,8 +226,8 @@ pub(crate) fn save(
             bail!("task #{id} changed during the interview, is closed or claimed; check it again");
         }
         task.body = update_handoff(&task.body, &handoff);
-        if !answers.accept.is_empty() {
-            task.accept = Some(answers.accept.clone());
+        if accept.is_some() {
+            task.accept = accept;
         }
         if ready {
             task.status = Status::Todo;

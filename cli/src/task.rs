@@ -378,6 +378,19 @@ fn parse_bool(value: &str) -> Result<bool> {
     }
 }
 
+/// The acceptance command to keep, without the spaces and line breaks around it; None when
+/// nothing is left. A line break inside is refused: `cmd.exe` runs only the first line, and
+/// for `sh` only the last status counts, so a failing check could pass.
+pub(crate) fn acceptance_command(value: &str) -> Result<Option<String>> {
+    let command = value.trim();
+    if command.contains(['\n', '\r']) {
+        bail!(
+            "the acceptance command has more than one line, and the shell would not check every line; join the commands with && or put them in a script file"
+        );
+    }
+    Ok((!command.is_empty()).then(|| command.to_string()))
+}
+
 /// Collapses line breaks so a title stays on one front matter line.
 pub fn one_line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -400,6 +413,18 @@ fn unquote(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_acceptance_command_has_one_line() {
+        let kept = |value| acceptance_command(value).unwrap();
+        assert_eq!(kept("cargo test"), Some("cargo test".into()));
+        assert_eq!(kept("\r\n cargo test\r\n"), Some("cargo test".into()));
+        assert_eq!(kept(" \n"), None);
+        for value in ["echo ok\nexit 1", "echo ok\r\nexit 1", "echo ok\rexit 1"] {
+            let error = acceptance_command(value).unwrap_err().to_string();
+            assert!(error.contains("more than one line"), "{error}");
+        }
+    }
 
     #[test]
     fn round_trip_keeps_every_field() {

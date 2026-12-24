@@ -26,7 +26,7 @@ mod process;
 use crate::date;
 use crate::ops;
 use crate::store::{Dossier, Home, write_atomic};
-use crate::task::{Status, Task};
+use crate::task::{Status, Task, acceptance_command};
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -649,9 +649,16 @@ pub fn runnable(d: &Dossier, only: Option<u32>, limit: Option<usize>) -> Result<
     Ok(tasks)
 }
 
+/// Whether `sb run` can check the acceptance command of the task as a whole.
+fn checkable(t: &Task) -> Result<()> {
+    acceptance_command(t.accept.as_deref().unwrap_or_default()).map(|_| ())
+}
+
 /// Runs the acceptance command and returns its status, summary and recent output.
 fn check_accept(root: &Path, command: &str, timeout: Duration) -> Result<(bool, String, String)> {
-    let mut cmd = shell_command(command);
+    // The shell would not check every line of a longer command.
+    acceptance_command(command)?;
+    let mut cmd = shell_command(command.trim());
     cmd.current_dir(root);
     without_credentials(&mut cmd);
     let capture = process::capture(cmd, None, timeout)
@@ -1499,6 +1506,9 @@ pub fn run(
                 t.id,
                 describe_allowed(&allowed_for(t, &opts.allow_cmd))
             ));
+            if let Err(error) = checkable(t) {
+                s.push_str(&format!("  #{} would be skipped: {error}\n", t.id));
+            }
         }
         if rounds > 0 {
             s.push_str(&format!(
@@ -1596,6 +1606,12 @@ pub fn run(
             break;
         };
         attempted.push(task.key.clone());
+        // A task stored by an earlier version, or edited by hand, can still have such a command.
+        if let Err(error) = checkable(&task) {
+            progress(&format!("#{} {} skipped: {error}", task.id, task.title));
+            summary.push(format!("#{} skipped: {error}", task.id));
+            continue;
+        }
         let programs = allowed_programs(&task, &opts.allow_cmd);
         let absent = missing_programs(&programs);
         if !absent.is_empty() {

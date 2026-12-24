@@ -13,7 +13,7 @@ use crate::skills;
 use crate::start;
 use crate::store::Home;
 use crate::sync;
-use crate::task::{Status, one_line, parse_ids};
+use crate::task::{Status, acceptance_command, one_line, parse_ids};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use std::io::{IsTerminal, Read};
@@ -479,7 +479,7 @@ pub enum TaskCmd {
         /// Ids of tasks that must be done first (comma separated)
         #[arg(long, value_name = "IDS")]
         blocked_by: Option<String>,
-        /// A command that must exit 0 before an unattended run marks the task done
+        /// A one-line command that must exit 0 before an unattended run marks the task done
         #[arg(long, value_name = "COMMAND")]
         accept: Option<String>,
     },
@@ -950,7 +950,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                         if let Some(ids) = blocked_by {
                             task.blocked_by = parse_ids(&ids)?;
                         }
-                        task.accept = accept.filter(|command| !command.trim().is_empty());
+                        if let Some(command) = accept {
+                            task.accept = acceptance_command(&command)?;
+                        }
                         Ok(())
                     })?;
                     Ok(format!("Created {}\n", t.summary()))
@@ -1063,7 +1065,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                             t.blocker_keys.clear();
                         }
                         if let Some(a) = accept {
-                            t.accept = (!a.trim().is_empty()).then_some(a);
+                            t.accept = acceptance_command(&a)?;
                         }
                         if let Some(s) = status {
                             t.status = Status::parse(&s)?;

@@ -94,6 +94,37 @@ fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn an_acceptance_command_with_a_line_break_is_refused_when_it_is_set() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/owner/one-line.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    let two = "echo ok\nexit 1";
+    let error = sb_err(&home, &repo, &["task", "add", "First", "--accept", two]);
+    assert!(error.contains("more than one line"), "{error}");
+    let accept = || {
+        let task = sb(&home, &repo, &["task", "list", "--json"]);
+        let tasks: serde_json::Value = serde_json::from_str(&task).unwrap();
+        tasks
+            .as_array()
+            .unwrap()
+            .first()
+            .map(|t| t["accept"].clone())
+    };
+    assert_eq!(accept(), None, "no task was created");
+
+    sb(
+        &home,
+        &repo,
+        &["task", "add", "First", "--accept", "cargo test\r\n"],
+    );
+    assert_eq!(accept(), Some(json!("cargo test")));
+    let error = sb_err(&home, &repo, &["task", "set", "1", "--accept", two]);
+    assert!(error.contains("more than one line"), "{error}");
+    assert_eq!(accept(), Some(json!("cargo test")), "the old one is kept");
+}
+
+#[test]
 fn sb_color_controls_clap_help_and_parse_errors() {
     let run = |color: &str, arg: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_sb"))

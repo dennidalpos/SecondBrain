@@ -169,7 +169,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `-p, --priority <PRIORITY>` | 1 (highest) to 4 | `sb task add "Fix the login redirect" --priority 2` |
 | ↳ `--needs-user` | A person must act or decide | `sb task add "Fix the login redirect" --needs-user` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated) | `sb task add "Fix the login redirect" --blocked-by 3,5` |
-| ↳ `--accept <COMMAND>` | A command that must exit 0 before an unattended run marks the task done | `sb task add "Fix the login redirect" --accept "cargo test"` |
+| ↳ `--accept <COMMAND>` | A one-line command that must exit 0 before an unattended run marks the task done | `sb task add "Fix the login redirect" --accept "cargo test"` |
 | `sb task list` | List open tasks (--all includes done ones) | `sb task list` |
 | ↳ `--all` | Include completed tasks | `sb task list --all` |
 | ↳ `--json` | Print tasks as machine-readable JSON | `sb task list --json` |

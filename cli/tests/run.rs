@@ -1090,6 +1090,44 @@ fn a_resumed_run_names_where_its_branch_started() {
     assert!(!out.contains(&format!("{branch}..{branch}")), "{out}");
 }
 
+/// On Windows the shell runs only the first line, so the failing second one was not seen.
+#[test]
+fn a_stored_acceptance_command_with_two_lines_is_skipped_before_the_agent_starts() {
+    let (repo, home_dir, dossier) = one_ready_task("two-lines");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    let mut task = dossier.task(1).unwrap();
+    task.accept = Some("echo ok\nexit 1".into());
+    dossier.save_task(&task).unwrap();
+    support::confirm(&home, &dossier, 1);
+
+    let plan = run::run(
+        &home,
+        &repo,
+        RunOptions {
+            dry_run: true,
+            ..opts(None)
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(
+        plan.contains("#1 would be skipped: the acceptance command has more than one line"),
+        "{plan}"
+    );
+
+    let agent = fake_agent(&temp("agent"));
+    let cmd = Some(format!("\"{}\" write done", agent.display()));
+    let out = run::run(&home, &repo, opts(cmd), &mut |_| {}).unwrap();
+    assert!(
+        out.contains("#1 skipped: the acceptance command has more than one line"),
+        "{out}"
+    );
+    assert!(!repo.join("work.txt").exists(), "the agent did not start");
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Todo);
+    assert!(task.claimed_by.is_none());
+}
+
 #[test]
 fn a_dry_run_lists_what_each_task_may_run() {
     let (repo, home_dir) = repo_with_home("https://example.invalid/owner/dry-allow.git");
