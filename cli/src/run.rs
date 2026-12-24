@@ -89,6 +89,17 @@ impl Agent {
             _ => self.name.clone(),
         }
     }
+
+    /// The label for a commit message, which can be pushed: a custom program can be named by
+    /// its full path, so only its file name stays.
+    fn commit_label(&self) -> String {
+        let file = self.name.rsplit(['/', '\\']).next().unwrap_or_default();
+        Agent {
+            name: file.to_string(),
+            ..self.clone()
+        }
+        .label()
+    }
 }
 
 /// The models and effort levels sb offers for each known agent. Edit here when a provider
@@ -1884,7 +1895,14 @@ fn run_tasks(
                 } else {
                     format!("Not done: sb task #{}", t.id)
                 };
-                let body = format!("sb run with {}: {label}", agent.label());
+                // Reasons and check output can hold private text: they stay in the dossier.
+                let word = match &outcome {
+                    Outcome::Done => "done",
+                    Outcome::Blocked(_) => "blocked",
+                    Outcome::NeedsUser(_) => "needs you",
+                    Outcome::Failed(_) => "failed",
+                };
+                let body = format!("sb run with {}: {word}", agent.commit_label());
                 if let Some(tree) = cycle.reviewed_tree.as_deref() {
                     let result = cycle.commit_reviewed(tree, &subject, &body, &still_allowed)?;
                     reviewed_tree_changed = result.is_none();

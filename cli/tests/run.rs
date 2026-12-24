@@ -1256,6 +1256,60 @@ fn done_with_a_reservation_waits_for_the_owner() {
     );
 }
 
+#[test]
+fn commit_messages_hold_no_agent_text_and_no_path() {
+    let agent = fake_agent(&temp("message"));
+    let file = agent.file_name().unwrap().to_str().unwrap();
+    std::thread::scope(|scope| {
+        for (name, result, accept, word) in [
+            ("message-done", "done", None, "done"),
+            (
+                "message-reserved",
+                "done except secret-word",
+                None,
+                "needs you",
+            ),
+            ("message-blocked", "blocked secret-word", None, "blocked"),
+            ("message-failed", "secret-word", None, "failed"),
+            (
+                "message-check",
+                "done",
+                Some("echo secret-word&& exit 3"),
+                "blocked",
+            ),
+        ] {
+            let (agent, file) = (&agent, &file);
+            scope.spawn(move || {
+                let (repo, home_dir, dossier) = one_ready_task(name);
+                dossier
+                    .update_task(1, |task| {
+                        task.accept = accept.map(String::from);
+                        Ok(())
+                    })
+                    .unwrap();
+                let home = Home::resolve(Some(&home_dir)).unwrap();
+                support::confirm(&home, &dossier, 1);
+                let agent = format!("\"{}\" write {result}", agent.display());
+                run::run(&home, &repo, opts(Some(agent)), &mut |_| {}).unwrap();
+                let subject = if word == "done" {
+                    "Complete sb task #1"
+                } else {
+                    "Not done: sb task #1"
+                };
+                assert_eq!(
+                    git(&repo, &["log", "-1", "--format=%B"]),
+                    format!("{subject}\n\nsb run with {file}: {word}"),
+                    "{name}"
+                );
+                if name != "message-done" && name != "message-failed" {
+                    let body = dossier.task(1).unwrap().body;
+                    assert!(body.contains("secret-word"), "{name}: {body}");
+                }
+            });
+        }
+    });
+}
+
 /// Nothing was branched and task #1 was not claimed.
 fn assert_untouched(repo: &Path, dossier: &secondbrain::store::Dossier, case: &str) {
     assert_eq!(

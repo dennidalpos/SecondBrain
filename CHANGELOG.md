@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb sync` keeps `context.md.bak`, the previous context of a repository, out of Git. A copy that an earlier version already committed stays in the remote and its history until you remove it, for example with `git rm --cached` in the data folder.
 
 ### Fixed
+- Commit messages of `sb run` no longer hold the agent's reason, the output of the acceptance command or the full path of a custom agent program. They name the outcome in a fixed word and the program by its file name; the rest stays in the task and the log. Commits made by earlier versions keep their messages, and `sb check` still scans them before a push.
 - `sb run` reads the result of an implementation round from standard output only, as it does for a review. Before, a line on error output replaced it, so a task that the agent reported as blocked could count as done and be committed. A custom agent command must write its `SB-RESULT` line to standard output.
 - A result such as `SB-RESULT: done except the migration` marks the task as needing you, with that text as the reason. Before, it counted as done.
 - `sb run` handles Ctrl+C, Ctrl+Break, a closed terminal and, on Linux and macOS, `SIGTERM`: it stops the agent, check or hook that is running with everything it started, sets the task back to `todo` with a note, keeps the edits in the checkout and ends with exit code 130 (129 or 143 for the other signals). Before, the agent could go on editing without a timeout while the task stayed claimed.
