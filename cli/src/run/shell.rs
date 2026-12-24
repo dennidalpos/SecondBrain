@@ -325,7 +325,7 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                 variable: true,
                 ..
             } => {
-                if dialect == Dialect::Sh && super::is_assignment(&text) {
+                if dialect == Dialect::Sh && super::programs::is_assignment(&text) {
                     previous = Previous::Assignment;
                     continue;
                 }
@@ -410,7 +410,7 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
             match word {
                 "cd" => Kind::ChangeFolder,
                 "pushd" | "popd" => Kind::Elsewhere,
-                _ if super::is_assignment(word) => Kind::Assignment,
+                _ if super::programs::is_assignment(word) => Kind::Assignment,
                 _ if SH_BUILTINS.contains(&word) => Kind::Builtin,
                 _ => Kind::Program,
             }
@@ -436,7 +436,7 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
                 _ if matches!(glued, Some("cd" | "chdir" | "pushd" | "popd")) => Kind::Elsewhere,
                 name if glued.is_some() || CMD_BUILTINS.contains(&name) => Kind::Builtin,
                 // Not how cmd sets a variable: it would look for a program of this name.
-                _ if super::is_assignment(word) => Kind::Unknown,
+                _ if super::programs::is_assignment(word) => Kind::Unknown,
                 // These end the name of a command, as a space does.
                 _ if !quoted && word.contains([',', ';', '=']) => Kind::Unknown,
                 _ => Kind::Program,

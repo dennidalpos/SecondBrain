@@ -1051,3 +1051,55 @@ fn isolated_programs_do_not_start_the_installed_claude() {
     }
     assert!(!installed.join("started").exists(), "claude was started");
 }
+
+#[test]
+fn doctor_fix_does_not_create_pointer_files_left_out() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/pointers.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--files", "agents"]);
+    assert!(repo.join("AGENTS.md").is_file());
+    assert!(!repo.join("CLAUDE.md").exists());
+
+    let user = temp("user");
+    let dirs = Dirs {
+        config: user.join("config"),
+        local: None,
+        overrides: Overrides::default(),
+        home: user,
+    };
+    let launch = Launch {
+        command: std::env::current_exe().unwrap().display().to_string(),
+        sb_home: Some(home.display().to_string()),
+    };
+    let found = doctor::run(
+        &Home {
+            root: home.to_path_buf(),
+        },
+        &Options {
+            fix: true,
+            launch: &launch,
+            dirs: &dirs,
+            external: false,
+        },
+    )
+    .unwrap();
+    assert!(!repo.join("CLAUDE.md").exists());
+    assert!(!repo.join("GEMINI.md").exists());
+    for name in ["CLAUDE.md", "GEMINI.md"] {
+        assert!(
+            found.iter().any(|f| f.state == State::Manual
+                && f.text.contains(&format!("{name} is missing"))
+                && f.text.contains("sb add")),
+            "{found:?}"
+        );
+    }
+
+    // The command in the finding creates the file when the user wants it.
+    let root = repo.display().to_string();
+    sb(&home, &repo, &["add", &root, "--files", "claude"]);
+    assert_eq!(
+        fs::read_to_string(repo.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+}

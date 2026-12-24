@@ -1,51 +1,18 @@
 //! Sources and portable import/export: ids that are never reused, originals that are never
 //! overwritten, packs without original names, search ranking, pack merges and imports.
 
+mod repo;
 mod temp;
 
-use clap::Parser;
+use repo::{git_repo, sb, sb_err};
 use rusqlite::{Connection, params};
-use secondbrain::cli::{Cli, run};
+use secondbrain::store::Home;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn temp(name: &str) -> PathBuf {
-    temp::folder("kbaudit", name)
-}
-
-fn git_repo(remote: &str) -> PathBuf {
-    let p = temp("repo");
-    for args in [
-        &["init", "-q"][..],
-        &["remote", "add", "origin", remote][..],
-    ] {
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&p)
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-    p
-}
-
-fn sb(home: &Path, cwd: &Path, args: &[&str]) -> String {
-    let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
-    argv.extend_from_slice(args);
-    run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap()
-}
-
-fn sb_err(home: &Path, cwd: &Path, args: &[&str]) -> String {
-    let mut argv = vec!["sb", "--home", home.to_str().unwrap()];
-    argv.extend_from_slice(args);
-    format!(
-        "{:#}",
-        run(Cli::try_parse_from(argv).unwrap(), cwd).unwrap_err()
-    )
+    temp::folder("sources", name)
 }
 
 /// Joins pieces so scanners do not match a sample secret in this file.
@@ -742,4 +709,96 @@ fn an_unknown_para_filter_is_refused_without_sources_too() {
 
     add_text(&home, &repo, "Note", "Synthetic note.", &[]);
     assert_eq!(mcp("inbox"), (true, message));
+}
+
+#[test]
+fn text_export_refuses_a_repository_target_and_an_existing_file() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/export.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+
+    // A relative --out resolves against the working folder, which is the repository here.
+    let inside = sb_err(&home, &repo, &["export", "--out", "dossier.md"]);
+    assert!(inside.contains("inside a Git repository"), "{inside}");
+    assert!(!repo.join("dossier.md").exists());
+    let nested = sb_err(
+        &home,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "json",
+            "--out",
+            "sub/dir/dossier.json",
+        ],
+    );
+    assert!(nested.contains("inside a Git repository"), "{nested}");
+
+    let outside = temp("export-out");
+    let target = outside.join("dossier.md");
+    fs::write(&target, "keep me\n").unwrap();
+    let exists = sb_err(&home, &repo, &["export", "--out", target.to_str().unwrap()]);
+    assert!(exists.contains("exists already"), "{exists}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep me\n");
+
+    let fresh = outside.join("fresh.md");
+    let out = sb(&home, &repo, &["export", "--out", fresh.to_str().unwrap()]);
+    assert!(out.contains("Wrote"), "{out}");
+    assert!(fresh.is_file());
+}
+
+#[test]
+fn a_failed_pack_export_removes_only_the_file_it_created() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/pack-export.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let outside = temp("pack-out");
+    let pack = |name: &str| {
+        let path = outside.join(name);
+        let args = [
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            path.to_str().unwrap(),
+        ]
+        .map(String::from);
+        (path, args)
+    };
+
+    let (existing, args) = pack("existing.sbkb");
+    fs::write(&existing, "keep me\n").unwrap();
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let e = sb_err(&home, &repo, &refs);
+    assert!(e.contains("exists already"), "{e}");
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "keep me\n");
+
+    // A task file that is not UTF-8 makes the export fail after the pack file was created.
+    let h = Home::resolve(Some(&home)).unwrap();
+    let (dossier, _) = h
+        .find_or_create("example.invalid/acme/pack-export")
+        .unwrap();
+    let tasks = dossier.dir.join("tasks");
+    fs::create_dir_all(&tasks).unwrap();
+    fs::write(tasks.join("0001-broken.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let (failed, args) = pack("failed.sbkb");
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    sb_err(&home, &repo, &refs);
+    assert!(!failed.exists(), "a failed export leaves no file behind");
+}
+
+#[test]
+fn check_stops_when_the_sources_cannot_be_read() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/unread-sources.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    assert!(sb(&home, &repo, &["check"]).contains("No findings"));
+
+    fs::write(dossier(&home).join("kb.db"), "not a database ".repeat(100)).unwrap();
+    let error = sb_err(&home, &repo, &["check"]);
+    assert!(error.contains("cannot read the sources"), "{error}");
+    assert!(error.contains("sb doctor"), "{error}");
 }

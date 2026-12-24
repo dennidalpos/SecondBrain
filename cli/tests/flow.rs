@@ -5539,3 +5539,91 @@ fn commands_md_matches_the_command_tree() {
         );
     }
 }
+
+#[test]
+fn mcp_tools_reject_mistyped_optional_arguments() {
+    use serde_json::{Value, json};
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/mcp-types.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let h = Home::resolve(Some(&home)).unwrap();
+    let call = |name: &str, args: Value| -> Value {
+        secondbrain::mcp::handle(
+            &h,
+            &repo,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}}),
+        )
+        .unwrap()["result"]
+            .clone()
+    };
+    let error = |result: &Value| {
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    };
+
+    // A repository that is not a string must not fall back to the server's own checkout.
+    let r = call("add_task", json!({"title": "Wrong target", "repo": 123}));
+    assert!(error(&r).contains("repo must be a string"));
+    let r = call(
+        "add_task",
+        json!({"title": "Flag as text", "needs_user": "yes"}),
+    );
+    assert!(error(&r).contains("needs_user must be a boolean"));
+    let r = call("add_task", json!({"title": "Body as list", "body": ["x"]}));
+    assert!(error(&r).contains("body must be a string"));
+    let r = call("list_tasks", json!({"status": 3}));
+    assert!(error(&r).contains("status must be a string"));
+    let r = call("list_tasks", json!([1, 2]));
+    assert!(error(&r).contains("arguments must be a JSON object"));
+    let listed = call("list_tasks", json!({}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert!(
+        !listed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Wrong target"),
+        "no task was created by the rejected calls"
+    );
+
+    // null arguments still mean none.
+    let r = call("list_tasks", Value::Null);
+    assert_eq!(r["isError"], false, "{r}");
+
+    // A named repository that does not resolve is an error, not the general rules alone.
+    let r = call("get_rules", json!({"repo": "example.invalid/acme/missing"}));
+    error(&r);
+    let r = call("get_rules", json!({}));
+    assert_eq!(r["isError"], false, "{r}");
+}
+
+#[test]
+fn sync_leaves_out_the_previous_context() {
+    let home = temp("home");
+    let repo = git_repo("https://example.invalid/acme/backup.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let dossier = Home { root: home.clone() }
+        .resolve_repo(None, &repo)
+        .unwrap()
+        .dir;
+    fs::write(dossier.join("context.md.bak"), "The old state.\n").unwrap();
+    // A data folder of an earlier version, whose ignore file lacks the line.
+    let ignore = home.join(".gitignore");
+    let old = fs::read_to_string(&ignore)
+        .unwrap()
+        .replace("/repos/*/context.md.bak\n", "");
+    fs::write(&ignore, old).unwrap();
+
+    secondbrain::sync::ensure_ignore(&Home { root: home.clone() }).unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&home)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(out.stdout).unwrap();
+    assert!(listed.contains("repo.json"), "{listed}");
+    assert!(!listed.contains("context.md.bak"), "{listed}");
+}

@@ -1,7 +1,7 @@
-use super::{
-    Agent, Outcome, QUOTA_HINTS, REVIEW_MARKER, check_accept, execute, git_timed, git_timed_env,
-    interrupt, parse_outcome, tail, verdicts,
-};
+use super::agent::{Agent, Execution, execute};
+use super::prompt::{Outcome, REVIEW_MARKER, parse_outcome, verdicts};
+use super::worktree::{check_accept, git_timed, git_timed_env};
+use super::{QUOTA_HINTS, interrupt, tail};
 use crate::store::write_atomic;
 use crate::task::Task;
 use anyhow::{Result, bail};
@@ -249,13 +249,7 @@ impl Cycle<'_> {
         Ok(())
     }
 
-    fn invoke(
-        &mut self,
-        round: u8,
-        role: &str,
-        agent: &Agent,
-        input: &str,
-    ) -> Result<super::Execution> {
+    fn invoke(&mut self, round: u8, role: &str, agent: &Agent, input: &str) -> Result<Execution> {
         let exec = execute(agent, self.root, input, self.timeout)?;
         let _ = write!(
             self.transcript,
@@ -476,7 +470,7 @@ fn parse_review(output: &str) -> Option<Outcome> {
 
 /// Only standard output can hold the verdict: error output also carries what tools print.
 fn outcome(
-    exec: &super::Execution,
+    exec: &Execution,
     timeout: Duration,
     parse: fn(&str) -> Option<Outcome>,
     marker: &str,

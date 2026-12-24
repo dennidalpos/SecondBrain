@@ -1,0 +1,121 @@
+//! The `kb.db` file of a dossier: its schema and how it is opened.
+
+use super::text::TEXT_HASH_LEN;
+use crate::store::{Dossier, Outdated};
+use anyhow::{Context as _, Result, bail};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub(super) const SCHEMA_VERSION: i64 = 1;
+
+pub fn db_path(d: &Dossier) -> PathBuf {
+    d.dir.join("kb.db")
+}
+
+/// Columns of `sources`. `AUTOINCREMENT` keeps the id of a removed source from being given to a
+/// new one, so a kept original (named after its id) is never claimed by another source.
+const SOURCES_COLUMNS: &str = "
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             kind TEXT NOT NULL,
+             title TEXT NOT NULL,
+             origin TEXT,
+             original_name TEXT,
+             original_rel TEXT,
+             mime TEXT,
+             bytes INTEGER NOT NULL DEFAULT 0,
+             text_hash TEXT NOT NULL,
+             para TEXT NOT NULL,
+             tags TEXT NOT NULL DEFAULT '',
+             summary TEXT NOT NULL DEFAULT '',
+             task_id INTEGER,
+             rev INTEGER NOT NULL DEFAULT 1,
+             supersedes INTEGER,
+             added_at TEXT NOT NULL,
+             added_by TEXT";
+
+/// Refuses a database with the first `sources` schema, whose ids SQLite may give out again, or
+/// with the short text hashes written before 2.0.1. It only reads, so the file stays as it is.
+fn refuse_outdated(conn: &Connection, file: &Path) -> Result<()> {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(sql) = sql else {
+        return Ok(());
+    };
+    let outdated = !sql.to_ascii_uppercase().contains("AUTOINCREMENT")
+        || conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sources WHERE length(text_hash) <> ?1)",
+            params![TEXT_HASH_LEN],
+            |r| r.get(0),
+        )?;
+    if outdated {
+        return Err(Outdated::new(format!("{} has an old format", file.display())).into());
+    }
+    Ok(())
+}
+
+pub(super) fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
+    let file = db_path(d);
+    if !create && !file.exists() {
+        return Ok(None);
+    }
+    let mut flags = OpenFlags::default();
+    // `sb forget` may delete the file after the check above: do not put an empty one back.
+    flags.set(OpenFlags::SQLITE_OPEN_CREATE, create);
+    let conn = Connection::open_with_flags(&file, flags)
+        .with_context(|| format!("opening {}", file.display()))?;
+    conn.busy_timeout(Duration::from_secs(10))?;
+    refuse_outdated(&conn, &file)?;
+    conn.execute_batch(&format!(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sources ({SOURCES_COLUMNS});
+         CREATE TABLE IF NOT EXISTS chunks (
+             id INTEGER PRIMARY KEY,
+             source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+             ord INTEGER NOT NULL,
+             text TEXT NOT NULL,
+             tokens INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS chunks_by_source ON chunks(source_id, ord);
+         CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+             text, title, tags,
+             tokenize = 'unicode61 remove_diacritics 2'
+         );"
+    ))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    conn.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
+        params![SCHEMA_VERSION.to_string()],
+    )?;
+    let version: i64 = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get::<_, String>(0),
+        )?
+        .parse()
+        .unwrap_or(0);
+    if version > SCHEMA_VERSION {
+        bail!("{} was written by a newer SecondBrain", file.display());
+    }
+    Ok(Some(conn))
+}
+
+/// Checks the database opens and answers; used by `sb doctor`.
+pub fn check(d: &Dossier) -> Result<()> {
+    let Some(conn) = connect(d, false)? else {
+        return Ok(());
+    };
+    let state: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if state != "ok" {
+        bail!("integrity check: {state}");
+    }
+    conn.query_row("SELECT count(*) FROM chunks", [], |r| r.get::<_, i64>(0))?;
+    Ok(())
+}
