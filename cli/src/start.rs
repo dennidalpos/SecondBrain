@@ -645,6 +645,8 @@ struct Facts {
     initialized: bool,
     home: String,
     checkout: Option<Checkout>,
+    /// Why Git could not say whether the current folder is in a checkout.
+    git_error: Option<String>,
     health: Option<doctor::StartupHealth>,
     dossier_error: Option<String>,
     executable: executable::Status,
@@ -703,6 +705,7 @@ impl Facts {
                     .count()
             })
             + usize::from(self.dossier_error.is_some())
+            + usize::from(self.git_error.is_some())
     }
 }
 
@@ -804,7 +807,10 @@ fn github_url(identity: &str) -> Option<String> {
 
 fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
     let initialized = home.is_initialized();
-    let location = ops::checkout(cwd).ok();
+    let (location, git_error) = match ops::find_checkout(cwd) {
+        Ok(location) => (location, None),
+        Err(error) => (None, Some(format!("{error:#}"))),
+    };
     let source_identity = crate::git::normalize_remote(env!("CARGO_PKG_REPOSITORY"));
     let mut sources: Vec<PathBuf> = source_identity
         .as_ref()
@@ -873,6 +879,7 @@ fn gather(home: &Home, cwd: &Path, launch: &Launch) -> Facts {
         initialized,
         home: home.root.display().to_string(),
         checkout,
+        git_error,
         health,
         dossier_error,
         executable,
@@ -1075,6 +1082,9 @@ fn next_action(f: &Facts) -> String {
     if f.dossier_error.is_some() {
         return "sb doctor".into();
     }
+    if f.git_error.is_some() {
+        return "git status".into();
+    }
     let Some(checkout) = &f.checkout else {
         return "sb repos".into();
     };
@@ -1172,6 +1182,8 @@ fn render_compact(f: &Facts) -> String {
             None => "none linked here",
         };
         s.push_str(&format!("Project: {} ({state})\n", checkout.identity));
+    } else if let Some(error) = &f.git_error {
+        s.push_str(&format!("Project: unknown, {error}\n"));
     } else {
         s.push_str("Project: outside a Git checkout\n");
     }
@@ -1248,7 +1260,10 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
         }
         alignment(&mut s, f);
     } else {
-        row(&mut s, "Repository", "outside a Git checkout");
+        match &f.git_error {
+            Some(error) => row(&mut s, "Repository", format!("unknown, {error}")),
+            None => row(&mut s, "Repository", "outside a Git checkout"),
+        }
         if f.initialized {
             alignment(&mut s, f);
         }

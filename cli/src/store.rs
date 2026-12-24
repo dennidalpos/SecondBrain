@@ -475,13 +475,15 @@ impl Home {
             Some(_) => None,
         };
         if let Some(folder) = folder {
-            let root = git::repo_root(&folder).ok_or_else(|| {
-                anyhow!(
-                    "{} is not inside a Git repository; pass a repository ({})",
-                    folder.display(),
-                    self.known()
-                )
-            })?;
+            let root = git::work_tree(&folder)
+                .with_context(|| crate::ops::unreadable(&folder))?
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{} is not inside a Git repository; pass a repository ({})",
+                        folder.display(),
+                        self.known()
+                    )
+                })?;
             let id = git::identity(&root);
             return self.find_checkout(&id, &root)?.ok_or_else(|| {
                 anyhow!(

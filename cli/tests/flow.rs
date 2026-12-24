@@ -4730,6 +4730,113 @@ fn relink_moves_a_local_dossier_to_the_github_remote_added_later() {
     assert!(sb(&home, &clone, &["context"]).contains("Keep this too"));
 }
 
+/// Makes the Git configuration of a checkout unreadable and returns the working text.
+fn break_git_config(repo: &Path) -> String {
+    let config = repo.join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}[broken\n")).unwrap();
+    text
+}
+
+/// The clone does not have the remote, so relinking would take the dossier away from it. That
+/// check, and the one of the history, need an answer from Git.
+#[test]
+fn relink_stops_at_a_recorded_checkout_that_git_cannot_read() {
+    let home = temp("relink-unreadable-home");
+    let parent = temp("relink-unreadable");
+    let (repo, clone) = (parent.join("proj"), parent.join("clone"));
+    fs::create_dir(&repo).unwrap();
+    git_in(&repo, &["init", "-q"]);
+    git_in(&repo, &["config", "user.name", "Test"]);
+    git_in(&repo, &["config", "user.email", "test@example.invalid"]);
+    git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    git_in(&parent, &["clone", "-q", "proj", "clone"]);
+    git_in(&clone, &["remote", "remove", "origin"]);
+    let url = "https://example.invalid/o/unreadable.git";
+    git_in(&repo, &["remote", "add", "origin", url]);
+    let data = Home::resolve(Some(&home)).unwrap();
+    let mut dossier = data.resolve_repo(None, &repo).unwrap();
+    // The unreadable folder comes first: with no recorded history it is asked for it.
+    dossier
+        .meta
+        .paths
+        .insert(0, clone.to_string_lossy().into_owned());
+    let working = break_git_config(&clone);
+
+    for root in [None, secondbrain::git::root_commit(&repo)] {
+        dossier.meta.root = root;
+        dossier.save_meta().unwrap();
+        let refused = sb_err(&home, &repo, &["relink", "proj"]);
+        assert!(
+            refused.contains("a recorded checkout, so nothing was relinked")
+                && refused.contains("bad config"),
+            "{refused}"
+        );
+        assert!(sb(&home, &repo, &["repos"]).contains("local/proj@"));
+    }
+
+    // Readable again, the check gives its own answer; a folder that is gone does not count.
+    fs::write(clone.join(".git/config"), working).unwrap();
+    let refused = sb_err(&home, &repo, &["relink", "proj"]);
+    assert!(refused.contains("does not have the remote"), "{refused}");
+    fs::rename(&clone, parent.join("away")).unwrap();
+    let out = sb(&home, &repo, &["relink", "proj"]);
+    assert!(
+        out.contains("Relinked example.invalid/o/unreadable"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_checkout_that_git_cannot_read_is_named_with_the_reason() {
+    let home = temp("unreadable-home");
+    let url = "https://github.com/owner/unreadable.git";
+    let (repo, other) = (git_repo(url), git_repo(url));
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &other, &["add", "--no-files"]);
+    break_git_config(&other);
+
+    // In the checkout itself.
+    for args in [&["start"][..], &["start", "--details"]] {
+        let text = sb(&home, &other, args);
+        assert!(
+            text.contains("unknown, Git could not read") && text.contains("bad config"),
+            "{text}"
+        );
+        assert!(!text.contains("outside a Git checkout"), "{text}");
+    }
+    for args in [&["task", "list"][..], &["add", "--no-files"], &["context"]] {
+        let error = sb_err(&home, &other, args);
+        assert!(
+            error.contains("Git could not read") && error.contains("bad config"),
+            "{args:?}: {error}"
+        );
+        assert!(!error.contains("not inside a Git repository"), "{error}");
+    }
+
+    // From another checkout of the repository, once.
+    let named = |text: &str| {
+        text.lines()
+            .filter(|l| l.contains("Checkpoint unavailable for") && l.contains("bad config"))
+            .count()
+    };
+    let context = sb(&home, &repo, &["context"]);
+    assert_eq!(named(&context), 1, "{context}");
+    sb(&home, &repo, &["task", "add", "Still works"]);
+    let changed = sb(&home, &repo, &["task", "set", "1", "--status", "blocked"]);
+    assert_eq!(named(&changed), 1, "{changed}");
+
+    // A recorded folder that is gone, or no longer a repository, is not named here.
+    fs::remove_dir_all(other.join(".git")).unwrap();
+    assert_eq!(named(&sb(&home, &repo, &["context"])), 0);
+    fs::remove_dir_all(&other).unwrap();
+    let context = sb(&home, &repo, &["context"]);
+    assert!(!context.contains("Checkpoint unavailable"), "{context}");
+}
+
 #[test]
 fn relink_names_a_folder_in_the_way_that_is_not_a_dossier() {
     let home = temp("relink-blocked-home");

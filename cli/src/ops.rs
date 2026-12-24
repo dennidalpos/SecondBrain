@@ -770,16 +770,17 @@ fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
     }
     let marker = git::root_commit(root_path);
     // Older dossiers may predate root recording. A still available checkout supplies it.
-    let recorded = target.meta.root.clone().or_else(|| {
-        target.meta.paths.iter().find_map(|path| {
-            let path = Path::new(path);
-            if path != root_path && git::repo_root(path).as_deref() == Some(path) {
-                git::root_commit(path)
-            } else {
-                None
+    let mut recorded = target.meta.root.clone();
+    if recorded.is_none() {
+        for path in target.meta.paths.iter().map(Path::new) {
+            if path != root_path && recorded_work_tree(path)?.as_deref() == Some(path) {
+                recorded = git::root_commit(path);
             }
-        })
-    });
+            if recorded.is_some() {
+                break;
+            }
+        }
+    }
     if let (Some(recorded), Some(actual)) = (&recorded, &marker)
         && recorded != actual
     {
@@ -795,7 +796,7 @@ fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
             if path == root_path {
                 continue;
             }
-            if let Some(other) = git::repo_root(path)
+            if let Some(other) = recorded_work_tree(path)?
                 && git::identity(&other) != identity
             {
                 bail!(
@@ -1202,9 +1203,32 @@ pub fn sync_agent_rules(home: &Home, files: &[PathBuf], check: bool) -> Result<(
 
 /// The checkout root of `path` and its identity.
 pub fn checkout(path: &Path) -> Result<(String, String)> {
-    let root = git::repo_root(path)
-        .ok_or_else(|| anyhow!("{} is not inside a Git repository", path.display()))?;
-    Ok((native_path(&root), git::identity(&root)))
+    find_checkout(path)?.ok_or_else(|| anyhow!("{} is not inside a Git repository", path.display()))
+}
+
+/// [`checkout`], where None means that Git found no repository; an error when it cannot answer.
+pub(crate) fn find_checkout(path: &Path) -> Result<Option<(String, String)>> {
+    let root = git::work_tree(path).with_context(|| unreadable(path))?;
+    Ok(root.map(|root| (native_path(&root), git::identity(&root))))
+}
+
+/// The message for a folder that Git cannot answer about; its reason follows.
+pub(crate) fn unreadable(path: &Path) -> String {
+    format!("Git could not read {}", path.display())
+}
+
+/// The work tree of a folder recorded for a dossier; None when the folder is gone or no longer
+/// in a repository.
+fn recorded_work_tree(path: &Path) -> Result<Option<PathBuf>> {
+    if !path.is_dir() {
+        return Ok(None);
+    }
+    git::work_tree(path).with_context(|| {
+        format!(
+            "{}, a recorded checkout, so nothing was relinked; make `git status` work there and try again",
+            unreadable(path)
+        )
+    })
 }
 
 /// The path as text with the platform's separator (Git reports forward slashes on Windows).

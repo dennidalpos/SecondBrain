@@ -532,12 +532,31 @@ pub(crate) fn location<'a>(cwd: &'a Path, spec: Option<&'a str>) -> &'a Path {
         .unwrap_or(cwd)
 }
 
-fn roots(dossier: &Dossier, cwd: &Path) -> Vec<PathBuf> {
+/// The checkouts of `dossier` that Git can read, and the ones it cannot, with the reason.
+struct Roots {
+    readable: Vec<PathBuf>,
+    unreadable: Vec<(PathBuf, String)>,
+}
+
+fn roots(dossier: &Dossier, cwd: &Path) -> Roots {
     let mut roots = Vec::new();
+    let mut unreadable = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for candidate in std::iter::once(cwd).chain(dossier.meta.paths.iter().map(Path::new)) {
-        let Some(root) = crate::git::repo_root(candidate) else {
-            continue;
+        let root = match crate::git::work_tree(candidate) {
+            Ok(Some(root)) => root,
+            Ok(None) => continue,
+            Err(error) => {
+                // A folder that is gone is no news here; `sb doctor` reports it. Neither is the
+                // current folder when the dossier does not record it.
+                if candidate.is_dir()
+                    && dossier.has_path(&candidate.to_string_lossy())
+                    && seen.insert(crate::git::local_path_key(candidate))
+                {
+                    unreadable.push((candidate.to_path_buf(), format!("{error:#}")));
+                }
+                continue;
+            }
         };
         if !seen.insert(crate::git::local_path_key(&root))
             || !dossier.matches_checkout(&crate::git::identity(&root), &root)
@@ -562,23 +581,32 @@ fn roots(dossier: &Dossier, cwd: &Path) -> Vec<PathBuf> {
             if !path.is_absolute() || !path.is_dir() {
                 continue;
             }
-            if seen.insert(crate::git::local_path_key(&path))
-                && crate::git::repo_root(&path).is_some_and(|actual| {
-                    crate::git::local_path_key(&actual) == crate::git::local_path_key(&path)
-                        && dossier.matches_checkout(&crate::git::identity(&actual), &actual)
-                })
-            {
-                siblings.push(path);
+            if !seen.insert(crate::git::local_path_key(&path)) {
+                continue;
+            }
+            match crate::git::work_tree(&path) {
+                Ok(Some(actual))
+                    if crate::git::local_path_key(&actual) == crate::git::local_path_key(&path)
+                        && dossier.matches_checkout(&crate::git::identity(&actual), &actual) =>
+                {
+                    siblings.push(path);
+                }
+                Ok(_) => {}
+                Err(error) => unreadable.push((path, format!("{error:#}"))),
             }
         }
     }
     roots.extend(siblings);
-    roots
+    Roots {
+        readable: roots,
+        unreadable,
+    }
 }
 
 /// A task mutation is already durable when this runs. Report capture errors separately.
 pub(crate) fn after_task(dossier: &Dossier, cwd: &Path, task: &Task, output: &mut String) {
-    for root in roots(dossier, cwd) {
+    let roots = roots(dossier, cwd);
+    for root in roots.readable {
         if let Err(error) = record_for_task(dossier, &root, Some((task.id, task.status))) {
             let _ = writeln!(
                 output,
@@ -587,11 +615,26 @@ pub(crate) fn after_task(dossier: &Dossier, cwd: &Path, task: &Task, output: &mu
             );
         }
     }
+    for (path, error) in roots.unreadable {
+        let _ = writeln!(
+            output,
+            "Checkpoint unavailable for {} ({error})",
+            path.display()
+        );
+    }
 }
 
 pub(crate) fn overview(dossier: &Dossier, cwd: &Path, compact: bool) -> String {
     let mut out = String::new();
-    for root in roots(dossier, cwd) {
+    let roots = roots(dossier, cwd);
+    for (path, error) in roots.unreadable {
+        let _ = writeln!(
+            out,
+            "- Checkpoint unavailable for {} ({error})",
+            path.display()
+        );
+    }
+    for root in roots.readable {
         match record(dossier, &root) {
             Ok(state) => {
                 let head = if state.head.is_empty() {
