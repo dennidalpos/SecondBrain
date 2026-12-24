@@ -56,6 +56,13 @@ impl Drop for Directory {
 }
 
 pub(super) fn create(path: PathBuf) -> Result<Directory> {
+    // Protect the directory from parent ACL inheritance. Its files inherit
+    // access for the owner and SYSTEM only.
+    create_with(path, "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)")
+}
+
+/// Creates a directory with the access list `specification`, in the notation of Windows (SDDL).
+pub(super) fn create_with(path: PathBuf, specification: &str) -> Result<Directory> {
     let parent = path.parent().context("missing staging parent")?;
     let volume = open_directory(parent, 7)?;
     let mut flags = 0;
@@ -80,12 +87,7 @@ pub(super) fn create(path: PathBuf) -> Result<Directory> {
         "automatic updates require a volume that enforces Windows ACLs"
     );
 
-    // Protect the directory from parent ACL inheritance. Its files inherit
-    // access for the owner and SYSTEM only.
-    let specification: Vec<u16> = "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)"
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let specification: Vec<u16> = specification.encode_utf16().chain([0]).collect();
     let mut descriptor = null_mut();
     // The specification is NUL-terminated. The API returns a LocalFree allocation on success.
     let ok = unsafe {

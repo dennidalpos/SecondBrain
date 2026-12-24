@@ -302,7 +302,7 @@ fn restore(exe: &Path, backup: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
-    let own_access = super::windows_acl::OwnAccess::of(exe);
+    let own_access = super::windows_acl::OwnAccess::of(exe, staged);
     swap(exe, staged, backup)?;
     // The new file still has the access list of the private staging folder. The replacement
     // is done, so a failure here only leaves the file to its owner and SYSTEM.
@@ -752,7 +752,10 @@ mod tests {
 
     /// A new folder with an installed `sb` (content `old`) and a staged build (content `new`).
     fn installed_and_staged() -> (PathBuf, PathBuf, Staged, PathBuf) {
-        let dir = crate::temp::folder("update", "replace");
+        installed_in(crate::temp::folder("update", "replace"))
+    }
+
+    fn installed_in(dir: PathBuf) -> (PathBuf, PathBuf, Staged, PathBuf) {
         let suffix = env::consts::EXE_SUFFIX;
         let exe = dir.join(format!("sb{suffix}"));
         fs::write(&exe, "old").unwrap();
@@ -821,24 +824,52 @@ mod tests {
                 swap(exe, &staged.path, &backup).unwrap();
             }),
         ];
-        for (case, prepare) in cases {
-            let (dir, exe, staged, backup) = installed_and_staged();
-            // A file made in the folder has the permissions the installation should have.
-            let fresh = dir.join("fresh.exe");
-            fs::write(&fresh, "").unwrap();
-            let plain = icacls(&fresh, &[]);
-            prepare(&exe, &fresh);
-            let expected = icacls(&fresh, &[]);
-            assert_eq!(expected != plain, case != "inherited" && case != "damaged");
-            assert_eq!(icacls(&exe, &[]) != expected, case == "damaged", "{case}");
+        for older in [false, true] {
+            for (case, prepare) in cases {
+                let mut dir = crate::temp::folder("update", "permissions");
+                // The files of a folder made this way have inherited entries without a mark, as
+                // on volumes and in folders set up by older programs.
+                let _older = older.then(|| {
+                    dir = dir.join("older");
+                    crate::executable::windows_stage::create_with(
+                        dir.clone(),
+                        "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;AU)(A;OICI;0x1200a9;;;BU)",
+                    )
+                    .unwrap()
+                });
+                let (dir, exe, staged, backup) = installed_in(dir);
+                // A file made in the folder has the permissions the installation should have.
+                let fresh = dir.join("fresh.exe");
+                fs::write(&fresh, "").unwrap();
+                // The mark of an inherited entry is left out: a new file in an older folder has
+                // none, a replaced one always has it. An entry listed twice still shows.
+                let access = |path: &Path| {
+                    let mut lines = icacls(path, &[]);
+                    lines.iter_mut().for_each(|l| *l = l.replace("(I)", ""));
+                    lines.sort();
+                    lines
+                };
+                let plain = access(&fresh);
+                prepare(&exe, &fresh);
+                let expected = access(&fresh);
+                let case = format!("{case}, older folder: {older}");
+                if case.starts_with("own") {
+                    assert_ne!(expected, plain, "{case}");
+                }
+                if case.starts_with("damaged") {
+                    assert_ne!(access(&exe), expected, "{case}");
+                } else {
+                    assert_eq!(access(&exe), expected, "{case}");
+                }
 
-            replace(&exe, &staged.path, &backup).unwrap();
-            assert_eq!(fs::read(&exe).unwrap(), b"new");
-            assert_eq!(icacls(&exe, &[]), expected, "{case}, replaced");
-            drop(staged);
-            restore(&exe, &backup).unwrap();
-            assert_eq!(fs::read(&exe).unwrap(), b"old");
-            assert_eq!(icacls(&exe, &[]), expected, "{case}, restored");
+                replace(&exe, &staged.path, &backup).unwrap();
+                assert_eq!(fs::read(&exe).unwrap(), b"new");
+                assert_eq!(access(&exe), expected, "{case}, replaced");
+                drop(staged);
+                restore(&exe, &backup).unwrap();
+                assert_eq!(fs::read(&exe).unwrap(), b"old");
+                assert_eq!(access(&exe), expected, "{case}, restored");
+            }
         }
     }
 

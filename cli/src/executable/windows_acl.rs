@@ -11,24 +11,10 @@ const SE_FILE_OBJECT: u32 = 1;
 const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
 const PROTECTED_DACL: u32 = 0x8000_0000;
 const UNPROTECTED_DACL: u32 = 0x2000_0000;
+const SE_DACL_PRESENT: u16 = 0x0004;
+const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
 const SE_DACL_PROTECTED: u16 = 0x1000;
 const INHERITED_ACE: u8 = 0x10;
-
-#[repr(C)]
-struct Acl {
-    revision: u8,
-    reserved: u8,
-    size: u16,
-    entries: u16,
-    reserved_2: u16,
-}
-
-#[repr(C)]
-struct AceHeader {
-    kind: u8,
-    flags: u8,
-    size: u16,
-}
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
@@ -39,129 +25,135 @@ unsafe extern "system" {
         length: u32,
         needed: *mut u32,
     ) -> i32;
-    fn GetSecurityDescriptorDacl(
-        descriptor: *mut c_void,
-        present: *mut i32,
-        dacl: *mut *mut Acl,
-        defaulted: *mut i32,
-    ) -> i32;
     fn SetNamedSecurityInfoW(
         name: *const u16,
         kind: u32,
         information: u32,
         owner: *mut c_void,
         group: *mut c_void,
-        dacl: *mut Acl,
-        sacl: *mut Acl,
+        dacl: *const c_void,
+        sacl: *const c_void,
     ) -> u32;
-    fn GetSecurityDescriptorControl(
-        descriptor: *mut c_void,
-        control: *mut u16,
-        revision: *mut u32,
-    ) -> i32;
-    fn GetAce(acl: *mut Acl, index: u32, ace: *mut *mut AceHeader) -> i32;
-    fn DeleteAce(acl: *mut Acl, index: u32) -> i32;
 }
 
-/// What was set on a file itself: its own entries, and whether it takes those of its folder.
-pub(super) struct OwnAccess {
-    /// The security descriptor, aligned for its fields; `acl` points into it.
-    _descriptor: Vec<u64>,
-    acl: *mut Acl,
+/// An access list as it is stored with a file.
+#[derive(Debug, PartialEq)]
+struct Access {
+    revision: u8,
+    /// The entries as stored, without the mark of an inherited one.
+    entries: Vec<Entry>,
+    /// The list does not take the entries of the folder.
     protected: bool,
+    /// Inherited entries carry a mark. Older lists have none, so there an inherited entry looks
+    /// like one of the file itself.
+    marked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    bytes: Vec<u8>,
+    inherited: bool,
 }
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
-/// The outcome of a function that returns zero on failure.
-fn succeeded(result: i32) -> std::io::Result<()> {
-    if result == 0 {
-        Err(Error::last_os_error())
-    } else {
-        Ok(())
-    }
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    let bytes = bytes.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes(bytes.try_into().ok()?))
 }
 
-impl OwnAccess {
+impl Access {
     /// Reads the list as it is stored. GetNamedSecurityInfoW would present entries inherited
     /// from another folder as entries of the file itself.
-    pub(super) fn of(path: &Path) -> Result<Self> {
+    fn of(path: &Path) -> Result<Self> {
         let name = wide(path);
-        let mut descriptor: Vec<u64> = Vec::new();
+        // Whole numbers of 32 bits, because the descriptor must be aligned for its fields.
+        let mut buffer: Vec<u32> = Vec::new();
         loop {
-            let length = u32::try_from(descriptor.len() * 8)?;
+            let length = u32::try_from(buffer.len() * 4)?;
             let mut needed = 0;
             // The name is NUL-terminated and the buffer has `length` writable bytes.
-            let read = succeeded(unsafe {
+            let ok = unsafe {
                 GetFileSecurityW(
                     name.as_ptr(),
                     DACL_SECURITY_INFORMATION,
-                    descriptor.as_mut_ptr().cast(),
+                    buffer.as_mut_ptr().cast(),
                     length,
                     &mut needed,
                 )
-            });
-            match read {
-                Ok(()) => break,
-                Err(_) if needed > length => descriptor.resize(needed.div_ceil(8) as usize, 0),
-                Err(error) => return Err(error).context("reading the permissions"),
+            };
+            if ok != 0 {
+                break;
             }
+            let error = Error::last_os_error();
+            if needed <= length {
+                return Err(error).context("reading the permissions");
+            }
+            buffer.resize(needed.div_ceil(4) as usize, 0);
         }
-        let start: *mut c_void = descriptor.as_mut_ptr().cast();
-        let (mut control, mut revision) = (0, 0);
-        let (mut present, mut defaulted, mut acl) = (0, 0, null_mut());
-        // The buffer holds a valid descriptor and all outputs are writable.
-        succeeded(unsafe { GetSecurityDescriptorControl(start, &mut control, &mut revision) })
-            .and_then(|()| {
-                succeeded(unsafe {
-                    GetSecurityDescriptorDacl(start, &mut present, &mut acl, &mut defaulted)
-                })
-            })
-            .context("reading the permissions")?;
-        ensure!(
-            present != 0 && !acl.is_null(),
-            "the file has no access list"
-        );
-        let mut own = Self {
-            _descriptor: descriptor,
-            acl,
-            protected: control & SE_DACL_PROTECTED != 0,
-        };
-        if !own.protected {
-            own.drop_inherited()
-                .context("reading the entries of the access list")?;
-        }
-        Ok(own)
+        let bytes: Vec<u8> = buffer.iter().flat_map(|n| n.to_le_bytes()).collect();
+        Self::parse(&bytes).context("the file has no readable access list")
     }
 
-    /// Removes the inherited entries: they can come from another folder, such as the private
-    /// one a build is staged in. Windows adds those of the present folder in `apply`.
-    fn drop_inherited(&mut self) -> std::io::Result<()> {
-        // The list is live and only read here.
-        for index in (0..u32::from(unsafe { (*self.acl).entries })).rev() {
-            let mut ace: *mut AceHeader = null_mut();
-            // The index is below the number of entries, also after later ones were removed.
-            succeeded(unsafe { GetAce(self.acl, index, &mut ace) })?;
-            // GetAce succeeded, so the pointer names an entry of the list.
-            let inherited = unsafe { (*ace).flags } & INHERITED_ACE != 0;
-            if inherited {
-                succeeded(unsafe { DeleteAce(self.acl, index) })?;
-            }
+    /// Reads a self-relative security descriptor; None when it is cut or has no list.
+    fn parse(descriptor: &[u8]) -> Option<Self> {
+        let control = u16_at(descriptor, 2)?;
+        let offset = u32::from_le_bytes(descriptor.get(16..20)?.try_into().ok()?) as usize;
+        if control & SE_DACL_PRESENT == 0 || offset == 0 {
+            return None;
         }
-        Ok(())
+        let list = descriptor.get(offset..)?;
+        let list = list.get(..usize::from(u16_at(list, 2)?))?;
+        let mut entries = Vec::new();
+        let mut rest = list.get(8..)?;
+        for _ in 0..u16_at(list, 4)? {
+            let size = usize::from(u16_at(rest, 2)?);
+            // An entry has at least its header, and a length in whole numbers of 32 bits.
+            if size < 4 || size % 4 != 0 || size > rest.len() {
+                return None;
+            }
+            let (entry, next) = rest.split_at(size);
+            let mut bytes = entry.to_vec();
+            let inherited = bytes[1] & INHERITED_ACE != 0;
+            bytes[1] &= !INHERITED_ACE;
+            entries.push(Entry { bytes, inherited });
+            rest = next;
+        }
+        Some(Self {
+            revision: *list.first()?,
+            entries,
+            protected: control & SE_DACL_PROTECTED != 0,
+            marked: control & SE_DACL_AUTO_INHERITED != 0,
+        })
+    }
+
+    fn has(&self, entry: &Entry) -> bool {
+        self.entries.iter().any(|own| own.bytes == entry.bytes)
     }
 
     /// Gives `path` these entries, and those of its folder unless the list is protected.
-    pub(super) fn apply(&self, path: &Path) -> Result<()> {
+    fn apply(&self, path: &Path) -> Result<()> {
+        let size = 8 + self.entries.iter().map(|e| e.bytes.len()).sum::<usize>();
+        let mut list = vec![self.revision, 0];
+        list.extend(u16::try_from(size)?.to_le_bytes());
+        list.extend(u16::try_from(self.entries.len())?.to_le_bytes());
+        list.extend([0, 0]);
+        list.extend(self.entries.iter().flat_map(|e| &e.bytes));
+        let list: Vec<u32> = list
+            .as_chunks()
+            .0
+            .iter()
+            .map(|n| u32::from_le_bytes(*n))
+            .collect();
         let name = wide(path);
         let inheritance = if self.protected {
             PROTECTED_DACL
         } else {
             UNPROTECTED_DACL
         };
-        // The name is NUL-terminated and the list lives as long as `self`.
+        // The name is NUL-terminated; the list is complete, aligned and live for the call.
         let code = unsafe {
             SetNamedSecurityInfoW(
                 name.as_ptr(),
@@ -169,7 +161,7 @@ impl OwnAccess {
                 DACL_SECURITY_INFORMATION | inheritance,
                 null_mut(),
                 null_mut(),
-                self.acl,
+                list.as_ptr().cast(),
                 null_mut(),
             )
         };
@@ -179,5 +171,85 @@ impl OwnAccess {
             Error::from_raw_os_error(code as i32)
         );
         Ok(())
+    }
+}
+
+/// What was set on the installed file itself, read before it is replaced.
+pub(super) struct OwnAccess(Access);
+
+impl OwnAccess {
+    /// `staged` is the file that will replace `installed`.
+    pub(super) fn of(installed: &Path, staged: &Path) -> Result<Self> {
+        let mut own = Access::of(installed)?;
+        if own.protected {
+            return Ok(Self(own));
+        }
+        // Inherited entries can come from another folder: an earlier version left those of its
+        // private staging folder. Windows adds those of the present folder in `apply`.
+        own.entries.retain(|entry| !entry.inherited);
+        if !own.marked {
+            let private = Access::of(staged)?;
+            if own.entries.iter().all(|entry| private.has(entry)) {
+                own.entries.clear();
+            }
+        }
+        Ok(Self(own))
+    }
+
+    pub(super) fn apply(mut self, path: &Path) -> Result<()> {
+        self.0.apply(path)?;
+        if self.0.protected || self.0.marked {
+            return Ok(());
+        }
+        // Without marks the inherited entries were taken for own ones, and are now there twice.
+        // They go in a second step, so that the file is never more open than it should be.
+        let mut folder = Access::of(path)?;
+        folder.entries.retain(|entry| entry.inherited);
+        let before = self.0.entries.len();
+        self.0.entries.retain(|entry| !folder.has(entry));
+        if self.0.entries.len() < before {
+            self.0.apply(path)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_descriptor_is_refused() {
+        let file = crate::temp::folder("acl", "parse").join("file");
+        std::fs::write(&file, "").unwrap();
+        let access = Access::of(&file).unwrap();
+        assert!(!access.entries.is_empty());
+
+        // A descriptor with one entry of eight bytes in its list.
+        let mut whole = vec![1, 0, 0x04, 0x84];
+        whole.extend([0; 12]);
+        whole.extend(20u32.to_le_bytes());
+        whole.extend([2, 0, 16, 0, 1, 0, 0, 0]);
+        whole.extend([0, INHERITED_ACE, 8, 0, 1, 2, 3, 4]);
+        let read = Access::parse(&whole).unwrap();
+        assert!(read.marked && !read.protected);
+        assert!(read.entries[0].inherited);
+        assert_eq!(read.entries[0].bytes, [0, 0, 8, 0, 1, 2, 3, 4]);
+        for length in 0..whole.len() {
+            assert_eq!(Access::parse(&whole[..length]), None, "{length}");
+        }
+        for (at, value) in [
+            (2, 0),
+            (16, 0),
+            (16, 255),
+            (24, 2),
+            (30, 0),
+            (30, 6),
+            (30, 12),
+        ] {
+            let mut broken = whole.clone();
+            broken[at] = value;
+            assert_eq!(Access::parse(&broken), None, "byte {at} = {value}");
+        }
     }
 }
