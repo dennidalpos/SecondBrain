@@ -302,6 +302,24 @@ fn restore(exe: &Path, backup: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
+    let own_access = super::windows_acl::OwnAccess::of(exe);
+    swap(exe, staged, backup)?;
+    // The new file still has the access list of the private staging folder. The replacement
+    // is done, so a failure here only leaves the file to its owner and SYSTEM.
+    if let Err(error) = own_access.and_then(|own| own.apply(exe)) {
+        let exe = crate::portable::plain(exe);
+        crate::style::eprint(&format!(
+            "warning: {} was replaced, but only its owner and SYSTEM can use it: {error:#}. To take the permissions of its folder: icacls \"{}\" /reset\n",
+            exe.display(),
+            exe.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Puts `staged` in place of `exe`, with the access list of the staging folder.
+#[cfg(windows)]
+fn swap(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
@@ -764,6 +782,64 @@ mod tests {
         drop(staged);
         assert_eq!(fs::read(&exe).unwrap(), b"old");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    /// Runs `icacls` on `path` and gives the access list it prints, without the file name.
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) -> Vec<String> {
+        let output = Command::new("icacls").arg(path).args(args).output();
+        assert!(output.unwrap().status.success(), "{args:?}");
+        let output = Command::new("icacls").arg(path).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.replacen(&path.display().to_string(), "", 1)
+            .lines()
+            .map(|line| line.trim().to_string())
+            .take_while(|line| !line.is_empty())
+            .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_replacement_and_a_restore_keep_the_permissions_of_the_installation() {
+        type Prepare = fn(&Path, &Path);
+        let cases: [(&str, Prepare); 4] = [
+            ("inherited", |_, _| {}),
+            ("own entry", |exe, fresh| {
+                for path in [exe, fresh] {
+                    icacls(path, &["/grant", "*S-1-5-32-546:(R)"]);
+                }
+            }),
+            ("protected", |exe, fresh| {
+                for path in [exe, fresh] {
+                    icacls(path, &["/inheritance:d"]);
+                }
+            }),
+            // What an update by an earlier version left behind.
+            ("damaged", |exe, _| {
+                let staged = stage(exe, exe.with_extension("earlier"), b"old").unwrap();
+                let backup = exe.with_extension("earlier-backup");
+                swap(exe, &staged.path, &backup).unwrap();
+            }),
+        ];
+        for (case, prepare) in cases {
+            let (dir, exe, staged, backup) = installed_and_staged();
+            // A file made in the folder has the permissions the installation should have.
+            let fresh = dir.join("fresh.exe");
+            fs::write(&fresh, "").unwrap();
+            let plain = icacls(&fresh, &[]);
+            prepare(&exe, &fresh);
+            let expected = icacls(&fresh, &[]);
+            assert_eq!(expected != plain, case != "inherited" && case != "damaged");
+            assert_eq!(icacls(&exe, &[]) != expected, case == "damaged", "{case}");
+
+            replace(&exe, &staged.path, &backup).unwrap();
+            assert_eq!(fs::read(&exe).unwrap(), b"new");
+            assert_eq!(icacls(&exe, &[]), expected, "{case}, replaced");
+            drop(staged);
+            restore(&exe, &backup).unwrap();
+            assert_eq!(fs::read(&exe).unwrap(), b"old");
+            assert_eq!(icacls(&exe, &[]), expected, "{case}, restored");
+        }
     }
 
     #[cfg(windows)]

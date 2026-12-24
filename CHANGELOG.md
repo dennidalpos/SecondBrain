@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb sync` keeps `context.md.bak`, the previous context of a repository, out of Git. A copy that an earlier version already committed stays in the remote and its history until you remove it, for example with `git rm --cached` in the data folder.
 
 ### Fixed
+- On Windows an updated or restored `sb` has the permissions of its folder again, plus those set on the file itself. Before, it kept those of the private staging folder, so only its owner and SYSTEM could read or start it. The next update by this version also repairs such a file.
 - `sb run` reads the programs of an acceptance command as the shell does. Before, `2>&1`, `if exist ...`, a script such as `.\check.cmd` or a quoted `|` made it look for programs that do not exist, so it skipped the task on every run; and quoted text could allow a program, as in `git log --grep "fix; curl it"`.
 - Files of the repository named by a task, such as `./check.sh`, are left out of the programs that the agent may run without asking: the agent could change them to run anything. `--allow-cmd ./check.sh` allows one.
 - `sb run --dry-run` shows the tasks that would be skipped because a program is missing, and tasks that are skipped before their agent starts do not use up `--limit`.

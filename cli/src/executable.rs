@@ -3,6 +3,8 @@
 mod consent;
 pub(crate) mod update;
 #[cfg(windows)]
+mod windows_acl;
+#[cfg(windows)]
 mod windows_stage;
 
 #[cfg(all(test, unix))]
