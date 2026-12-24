@@ -198,13 +198,18 @@ impl OwnAccess {
 
     pub(super) fn apply(mut self, path: &Path) -> Result<()> {
         self.0.apply(path)?;
-        if self.0.protected || self.0.marked {
+        if self.0.protected {
             return Ok(());
         }
-        // Without marks the inherited entries were taken for own ones, and are now there twice.
-        // They go in a second step, so that the file is never more open than it should be.
+        // Inherited entries without a mark were taken for own ones, and are now there twice.
+        // The mark of the list does not tell: on some versions of Windows a replacement sets it
+        // and keeps such entries. They go in a second step, so that the file is never more open
+        // than it should be. Beside an entry that denies, a second one can matter: all stay.
         let mut folder = Access::of(path)?;
         folder.entries.retain(|entry| entry.inherited);
+        if folder.entries.iter().any(|entry| entry.bytes[0] != 0) {
+            return Ok(());
+        }
         let before = self.0.entries.len();
         self.0.entries.retain(|entry| !folder.has(entry));
         if self.0.entries.len() < before {
