@@ -1288,19 +1288,34 @@ Nobody can answer questions during this run.\n\n\
 - End your final message with exactly one of these lines:\n\
 {m} done\n\
 {m} blocked <the reason>\n\
-{m} needs-user <what the person must do or decide>\n",
+{m} needs-user <what the person must do or decide>\n\
+- Write nothing after done. If something is missing or uncertain, use needs-user and say what.\n",
         id = t.id,
         title = t.title,
         m = RESULT_MARKER,
     ))
 }
 
-/// The last `SB-RESULT:` line of the agent's output.
+/// The last `SB-RESULT:` line of the agent's standard output. Text after `done` can be a
+/// reservation ("done except the migration"), so the owner reads it.
 pub fn parse_outcome(output: &str) -> Option<Outcome> {
     let (word, reason) = verdicts(output, RESULT_MARKER).next_back()?;
+    let word = word.to_ascii_lowercase();
+    if let Some(rest) = word.strip_prefix("done")
+        && !rest.starts_with(char::is_alphanumeric)
+    {
+        let bare = |text: &str| text.chars().all(|c| matches!(c, '.' | '!' | '*' | '`'));
+        return Some(if bare(rest) && bare(reason) {
+            Outcome::Done
+        } else {
+            Outcome::NeedsUser(format!(
+                "the agent reported \"{}\"",
+                format!("{word} {reason}").trim_end()
+            ))
+        });
+    }
     let reason = reason.to_string();
-    match word.to_ascii_lowercase().as_str() {
-        "done" => Some(Outcome::Done),
+    match word.as_str() {
         "blocked" => Some(Outcome::Blocked(if reason.is_empty() {
             "no reason given".into()
         } else {
@@ -2229,6 +2244,28 @@ mod tests {
             parse_outcome("`SB-RESULT: needs-user choose a colour`"),
             Some(Outcome::NeedsUser("choose a colour".into()))
         );
+        for done in [
+            "SB-RESULT: done.",
+            "SB-RESULT: Done",
+            "**SB-RESULT: done!**",
+        ] {
+            assert_eq!(parse_outcome(done), Some(Outcome::Done), "{done}");
+        }
+        for reserved in [
+            "done except the migration",
+            "done, tests not run",
+            "done (partly)",
+            "done: see above",
+            "done-ish",
+        ] {
+            assert_eq!(
+                parse_outcome(&format!("SB-RESULT: {reserved}")),
+                Some(Outcome::NeedsUser(format!(
+                    "the agent reported \"{reserved}\""
+                ))),
+            );
+        }
+        assert_eq!(parse_outcome("SB-RESULT: doneness"), None);
         assert_eq!(parse_outcome("all good"), None);
         assert_eq!(parse_outcome("SB-RESULT: maybe"), None);
     }

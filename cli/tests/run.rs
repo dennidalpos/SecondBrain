@@ -1208,6 +1208,54 @@ fn one_ready_task(remote: &str) -> (PathBuf, PathBuf, secondbrain::store::Dossie
     (repo, home_dir, dossier)
 }
 
+#[test]
+fn a_result_on_error_output_does_not_count() {
+    let (repo, home_dir, dossier) = one_ready_task("stderr-result");
+    let dir = temp("stderr-result");
+    let agent = if cfg!(windows) {
+        let script = dir.join("agent.cmd");
+        fs::write(
+            &script,
+            "@echo off\r\nmore >nul\r\necho SB-RESULT: %*\r\necho SB-RESULT: done 1>&2\r\n",
+        )
+        .unwrap();
+        format!("\"{}\"", script.display())
+    } else {
+        let script = dir.join("agent.sh");
+        fs::write(
+            &script,
+            "cat >/dev/null\necho \"SB-RESULT: $*\"\necho 'SB-RESULT: done' >&2\n",
+        )
+        .unwrap();
+        format!("sh \"{}\"", script.display())
+    };
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    let agent = format!("{agent} blocked no key");
+    run::run(&home, &repo, opts(Some(agent)), &mut |_| {}).unwrap();
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Blocked, "{}", task.body);
+    assert!(task.body.contains("blocked: no key"), "{}", task.body);
+}
+
+#[test]
+fn done_with_a_reservation_waits_for_the_owner() {
+    let (repo, home_dir, dossier) = one_ready_task("reservation");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    let agent = format!(
+        "\"{}\" write done except the migration",
+        fake_agent(&temp("reservation")).display()
+    );
+    run::run(&home, &repo, opts(Some(agent)), &mut |_| {}).unwrap();
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Todo, "{}", task.body);
+    assert!(task.needs_user);
+    assert!(
+        task.body.contains("done except the migration"),
+        "{}",
+        task.body
+    );
+}
+
 /// Nothing was branched and task #1 was not claimed.
 fn assert_untouched(repo: &Path, dossier: &secondbrain::store::Dossier, case: &str) {
     assert_eq!(

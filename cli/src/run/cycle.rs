@@ -291,12 +291,7 @@ impl Cycle<'_> {
                 )
             };
             let exec = self.invoke(round, "implementation", agent, &input)?;
-            let (implementation, quota) = outcome(
-                &exec,
-                self.timeout,
-                |exec| parse_outcome(&exec.output),
-                "SB-RESULT",
-            );
+            let (implementation, quota) = outcome(&exec, self.timeout, parse_outcome, "SB-RESULT");
             if implementation != Outcome::Done {
                 return Ok((implementation, quota));
             }
@@ -360,12 +355,7 @@ impl Cycle<'_> {
                     );
                 };
                 let exec = self.invoke(round, "review", reviewer, &input)?;
-                let (review, quota) = outcome(
-                    &exec,
-                    self.timeout,
-                    |exec| parse_review(&exec.output[..exec.stdout_len]),
-                    "SB-REVIEW",
-                );
+                let (review, quota) = outcome(&exec, self.timeout, parse_review, "SB-REVIEW");
                 match review {
                     Outcome::Blocked(reason) => {
                         needs_correction = Some(format!(
@@ -484,10 +474,11 @@ fn parse_review(output: &str) -> Option<Outcome> {
     }
 }
 
+/// Only standard output can hold the verdict: error output also carries what tools print.
 fn outcome(
     exec: &super::Execution,
     timeout: Duration,
-    parse: fn(&super::Execution) -> Option<Outcome>,
+    parse: fn(&str) -> Option<Outcome>,
     marker: &str,
 ) -> (Outcome, bool) {
     let failure = if exec.timed_out {
@@ -497,7 +488,7 @@ fn outcome(
             "the agent exited with code {}",
             exec.exit.map_or("none".into(), |code| code.to_string())
         )
-    } else if let Some(outcome) = parse(exec) {
+    } else if let Some(outcome) = parse(&exec.output[..exec.stdout_len]) {
         return (outcome, false);
     } else {
         format!("the agent gave no {marker} line")
