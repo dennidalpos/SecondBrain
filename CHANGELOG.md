@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb sync` keeps `context.md.bak`, the previous context of a repository, out of Git. A copy that an earlier version already committed stays in the remote and its history until you remove it, for example with `git rm --cached` in the data folder.
 
 ### Fixed
+- Task commands and MCP task tools are refused when Git cannot say which checkout the current folder is in, for example because it cannot read its configuration, also outside a checkout. Before, a command run inside one checkout could then change the tasks of another repository.
 - `sb check`, also in the pre-push hook, stops with an error when it cannot read the sources of the repository in `kb.db`. Before, it reported no findings although the titles and summaries of the sources were not checked.
 - `sb doctor --fix` keeps a recorded checkout when Git is missing, does not trust the folder or cannot read its configuration, and reports the reason. Before, it forgot such a checkout as no longer a Git repository.
 - A `rules.md` that cannot be read, for example because it is not UTF-8, is an error. Before, it counted as empty: `sb rules sync`, `sb add` and `sb doctor --fix` wrote the managed blocks without the general rules.

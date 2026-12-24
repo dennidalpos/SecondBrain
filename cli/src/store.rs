@@ -524,10 +524,14 @@ impl Home {
     /// The dossier whose tasks a command may read or change. Inside an added checkout that is
     /// only the checkout's own dossier: naming another repository is refused, so an agent at
     /// work in one repository cannot file, claim or close tasks of another. Outside any added
-    /// checkout (a client that starts the MCP server elsewhere) `spec` chooses as usual.
+    /// checkout (a client that starts the MCP server elsewhere) `spec` chooses as usual. When
+    /// Git cannot say whether `cwd` is in a checkout, the command is refused.
     pub fn resolve_task_repo(&self, spec: Option<&str>, cwd: &Path) -> Result<Dossier> {
         let target = self.resolve_repo(spec, cwd)?;
-        let Some(root) = git::repo_root(cwd) else {
+        let Some(root) = git::work_tree(cwd).context(
+            "could not determine the checkout of the current folder, so tasks are not touched",
+        )?
+        else {
             return Ok(target);
         };
         let Some(own) = self.find_checkout(&git::identity(&root), &root)? else {

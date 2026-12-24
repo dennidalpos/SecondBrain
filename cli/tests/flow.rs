@@ -759,6 +759,56 @@ fn tasks_of_another_repository_are_refused_inside_a_checkout() {
 }
 
 #[test]
+fn tasks_are_refused_when_git_cannot_name_the_checkout() {
+    let home = temp("scope-broken-home");
+    let one = git_repo("https://github.com/owner/one.git");
+    let two = git_repo("https://github.com/owner/two.git");
+    sb(&home, &one, &["init"]);
+    sb(&home, &one, &["add", "--no-files"]);
+    sb(&home, &two, &["add", "--no-files"]);
+    let outside = temp("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let config = temp("broken-git");
+    fs::create_dir_all(&config).unwrap();
+    let broken = config.join("gitconfig");
+    fs::write(&broken, "[broken\n").unwrap();
+    let add = |cwd: &Path, git_config: Option<&Path>| {
+        let mut command = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"));
+        if let Some(file) = git_config {
+            command.env("GIT_CONFIG_GLOBAL", file);
+        }
+        let output = command
+            .current_dir(cwd)
+            .arg("--home")
+            .arg(&home)
+            .args(["task", "add", "Filed", "--repo", "github.com/owner/two"])
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+
+    // Inside the checkout of one and outside any repository alike.
+    for cwd in [&one, &outside] {
+        let (success, err) = add(cwd, Some(&broken));
+        assert!(!success, "{err}");
+        assert!(
+            err.contains("could not determine the checkout of the current folder")
+                && err.contains("bad config"),
+            "{err}"
+        );
+    }
+    assert!(!sb(&home, &two, &["task", "list"]).contains("Filed"));
+
+    // With a working Git, a folder outside any repository may name one.
+    let (success, err) = add(&outside, None);
+    assert!(success, "{err}");
+    assert!(sb(&home, &two, &["task", "list"]).contains("Filed"));
+}
+
+#[test]
 fn add_installs_the_pre_push_hook_and_doctor_restores_it() {
     let home = temp("hook-home");
     let repo = git_repo("https://github.com/owner/hooked.git");
