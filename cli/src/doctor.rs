@@ -940,7 +940,7 @@ fn mcp(
                 );
             }
         }
-        if let Some(place) = &found.scope
+        if let Some(place) = found.scope
             && !problems.is_empty()
         {
             cx.manual(&scope, other_scope(&problems, place));
@@ -973,10 +973,20 @@ fn mcp(
 }
 
 /// The finding for a broken entry in the `place` configuration of Claude Code.
-fn other_scope(problems: &[String], place: &str) -> String {
+fn other_scope(problems: &[String], place: mcp_install::Scope) -> String {
+    let problems = problems.join("; ");
+    let name = match place {
+        mcp_install::Scope::Project => "project",
+        mcp_install::Scope::Local => "local",
+        mcp_install::Scope::Other => {
+            return format!(
+                "{problems}; Claude Code has this entry outside the user configuration, the only one sb changes: `claude mcp get {}` shows where to correct it",
+                mcp_install::SERVER
+            );
+        }
+    };
     format!(
-        "{}; Claude Code has this entry in its {place} configuration, which sb does not change: correct it there, or run `claude mcp remove {} -s {place}` in that folder",
-        problems.join("; "),
+        "{problems}; Claude Code has this entry in its {name} configuration, which sb does not change: correct it there, or run `claude mcp remove {} -s {name}` in that folder",
         mcp_install::SERVER
     )
 }
@@ -1051,6 +1061,23 @@ pub fn unresolved(findings: &[Finding]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_entry_outside_the_user_configuration_names_its_place() {
+        use mcp_install::Scope;
+        let problems = ["the command gone does not exist".to_string()];
+        for (place, command) in [
+            (Scope::Project, "claude mcp remove secondbrain -s project`"),
+            (Scope::Local, "claude mcp remove secondbrain -s local`"),
+            (Scope::Other, "claude mcp get secondbrain`"),
+        ] {
+            let text = other_scope(&problems, place);
+            assert!(
+                text.starts_with("the command gone does not exist; ") && text.contains(command),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn missing_claude_allow_rules_are_reported_not_written() {

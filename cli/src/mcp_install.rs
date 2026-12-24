@@ -331,14 +331,24 @@ fn claude_broad_rules(text: &str) -> (Vec<String>, Vec<&'static str>) {
 
 /// Whether `pattern`, where `*` stands for any text, matches all of `text`.
 fn matches_wildcard(pattern: &str, text: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == text,
-        Some((start, rest)) => text.strip_prefix(start).is_some_and(|text| {
-            (0..=text.len())
-                .filter(|&at| text.is_char_boundary(at))
-                .any(|at| matches_wildcard(rest, &text[at..]))
-        }),
-    }
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    let (middle, end) = rest.rsplit_once('*').unwrap_or(("", rest));
+    let Some(mut text) = text
+        .strip_prefix(start)
+        .and_then(|text| text.strip_suffix(end))
+    else {
+        return false;
+    };
+    // The first place of each part leaves the most text for the next ones.
+    middle.split('*').all(|part| match text.split_once(part) {
+        Some((_, left)) => {
+            text = left;
+            true
+        }
+        None => false,
+    })
 }
 
 /// Pre-approves (`add`) or stops pre-approving the SecondBrain tools in Claude Code, so it
@@ -1235,15 +1245,24 @@ fn claude_cli_with_input(
     Ok((out.status.success(), text.trim().to_string()))
 }
 
+/// A configuration of Claude Code other than that of the user.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Scope {
+    Project,
+    Local,
+    /// One that sb does not know by name.
+    Other,
+}
+
 /// What a client has for `secondbrain`.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Registration {
     pub command: String,
     /// `SB_HOME` of the entry.
     pub home: Option<String>,
-    /// `project` or `local` when Claude Code has it outside the user configuration, the only
-    /// one sb changes.
-    pub scope: Option<String>,
+    /// Where Claude Code has it, when that is not the user configuration, the only one sb
+    /// changes.
+    pub scope: Option<Scope>,
     /// Codex keeps the entry and does not start it.
     pub disabled: bool,
 }
@@ -1325,7 +1344,12 @@ fn claude_registered(program: &Path, dirs: &Dirs) -> Option<Registration> {
             home = Some(h.trim().to_string());
         } else if let Some(s) = line.strip_prefix("Scope:") {
             let word = s.split_whitespace().next().unwrap_or_default();
-            scope = Some(word.to_lowercase()).filter(|word| !word.is_empty() && word != "user");
+            scope = match word.to_lowercase().as_str() {
+                "" | "user" => None,
+                "project" => Some(Scope::Project),
+                "local" => Some(Scope::Local),
+                _ => Some(Scope::Other),
+            };
         }
     }
     Some(Registration {
@@ -1965,6 +1989,29 @@ mod tests {
     }
 
     #[test]
+    fn a_wildcard_stands_for_any_text() {
+        for (pattern, text, expected) in [
+            ("claim_task", "claim_task", true),
+            ("claim", "claim_task", false),
+            ("*", "claim_task", true),
+            ("*", "", true),
+            ("claim_*", "claim_task", true),
+            ("*_task", "claim_task", true),
+            ("*_task", "claim_tasks", false),
+            ("c*m*s*k", "claim_task", true),
+            ("c*s*m*k", "claim_task", false),
+            ("claim_*_task", "claim_task", false),
+            ("*a*a*a*", "claim_task", false),
+            ("**claim**task**", "claim_task", true),
+        ] {
+            assert_eq!(matches_wildcard(pattern, text), expected, "{pattern}");
+        }
+        // Trying every split of the text would take years here.
+        let many = format!("{}!", "*".repeat(200));
+        assert!(!matches_wildcard(&many, "set_repo_rules"));
+    }
+
+    #[test]
     fn a_disabled_codex_entry_is_named() {
         let dirs = temp_dirs("disabled");
         let client = find("codex").unwrap();
@@ -2448,11 +2495,15 @@ mod tests {
         assert_eq!(calls(), ["mcp get secondbrain"]);
         for (scope, other) in [
             ("User config (available in all your projects)", None),
-            ("Project config (shared via .mcp.json)", Some("project")),
+            (
+                "Project config (shared via .mcp.json)",
+                Some(Scope::Project),
+            ),
             (
                 "Local config (private to you in this project)",
-                Some("local"),
+                Some(Scope::Local),
             ),
+            ("local;echo config", Some(Scope::Other)),
         ] {
             set(
                 "get.out",
@@ -2460,7 +2511,7 @@ mod tests {
                     "secondbrain:\n  Scope: {scope}\n  Command: D:/bin/sb.exe\n  Environment:\n    SB_HOME=D:/brain\n"
                 ),
             );
-            found.scope = other.map(String::from);
+            found.scope = other;
             assert_eq!(claude_registered(&program, &dirs).as_ref(), Some(&found));
         }
         set("get.out", "secondbrain:\n  Type: http\n");
