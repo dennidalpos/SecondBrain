@@ -64,7 +64,7 @@ On Windows a replacement or deletion that another program can block for a moment
 
 In `cli/src/kb.rs` and `cli/src/kb/` a change to the sources starts its transaction with `TransactionBehavior::Immediate` and reads through that transaction. `get` and the other functions that call `connect` open a second connection, and `connect` always writes: called inside the transaction they wait for its lock and fail with "database is locked". Every new free-text field of a source goes through `refuse_sensitive`, on add and on update.
 
-Data that only an earlier `sb` can convert is refused with `Outdated` in `cli/src/store.rs`, before anything is written to it, and the message names the version that converts it.
+Data that only an earlier `sb` can convert is refused with `Outdated` in `cli/src/store.rs`, before anything is written to it, and the message names the version that converts it. A command that publishes or copies dossier files without reading them has to load them first, as `sb sync` does with `home.dossiers()`; otherwise old data, such as checkout folders in `repo.json`, leaves this machine without the refusal.
 
 A file, database or program that cannot be read is an error, never the same as an empty or missing one: `unwrap_or_default()` or `.ok()` on such a read can make a check pass or a repair delete data. Use `store::read_optional`, where only a missing file is `None`, and `git::work_tree` instead of `git::repo_root` where "not a repository" leads to a change.
 

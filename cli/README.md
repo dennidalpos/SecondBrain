@@ -78,7 +78,9 @@ For an installation built from source, run `sb start --update-from .` once from 
 
 Replace the binary with the new release archive, or run `cargo install --locked --force --path ./cli` from the updated source folder. If Windows reports that `sb.exe` is in use, close the clients running `sb mcp` before replacing it and reopen them afterward.
 
-Version 1.0.0 continues the 5.0.0-alpha.1 prerelease. To identify the executable used by the terminal, run `Get-Command sb -All` in PowerShell or `command -v sb` in a POSIX shell. From the source folder, `cargo run --locked --manifest-path ./cli/Cargo.toml -- start` opens the dashboard directly from the checkout.
+Data written by SecondBrain 2.0.0 or older, such as task files, source databases and exported packs, is not converted by versions after 2.2.0: `sb` refuses it, leaves it unchanged and names the version to use. Run `sb doctor --fix` once with [SecondBrain 2.2.0](https://github.com/dennidalpos/SecondBrain/releases/tag/v2.2.0), then go back to the newer version. A pack exported by 1.0.0 is imported with 2.2.0 and exported again. A pre-push hook installed by 1.0.0 still works, but scans the whole history of a new branch; renew it with `sb check --uninstall-hook` and then `sb check --install-hook`.
+
+To identify the executable used by the terminal, run `Get-Command sb -All` in PowerShell or `command -v sb` in a POSIX shell. From the source folder, `cargo run --locked --manifest-path ./cli/Cargo.toml -- start` opens the dashboard directly from the checkout.
 
 ## Start screen
 
