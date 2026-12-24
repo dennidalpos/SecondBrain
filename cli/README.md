@@ -142,6 +142,7 @@ Ask the agent in the chat to run `sb orchestrate`. It prints the open tasks in f
 2. It shows the order, the model for each task, the tasks it will do itself and what is left out, and waits for your go-ahead.
 3. It delegates one writing task at a time to a new subagent, checks the diff and runs the checks again. A task of a few commands it may do itself, if the go-ahead named it, with the same claim, checks and closing. Read-only research and reviews may run in parallel.
 4. With your authorization it makes one local commit per verified task on the current branch. Tasks that turn out to need you are put on hold.
+5. It creates no tasks on its own. Work found along the way is noted in the task where it came up and listed in the final report, and only the findings you approve become tasks. Splitting a large task also needs your approval.
 
 The subagents run inside the same chat. They are not separate sessions, so the client's session list does not show them; the agent tells you when each one starts and what came of it.
 

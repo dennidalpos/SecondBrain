@@ -5,6 +5,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ## [Unreleased]
 
 ### Changed
+- `sb orchestrate` tells the coordinating agent to create tasks only with your approval. Work found during a round is noted in the task where it came up and proposed in the final report, and a large task is split only after you agree. Before, every finding became a new task, so a round could end with more open tasks than it started with.
 - `sb sync` keeps `context.md.bak`, the previous context of a repository, out of Git. A copy that an earlier version already committed stays in the remote and its history until you remove it, for example with `git rm --cached` in the data folder.
 
 ### Fixed

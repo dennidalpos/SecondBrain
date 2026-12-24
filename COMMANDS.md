@@ -209,7 +209,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 
 Use `sb prepare` to list tasks with incomplete interviews or open questions. An agent uses its structured question tool and saves the owner's answers with MCP `prepare_task`. Use `sb task prepare 7` to interview in a terminal. Confirm `ready` when every answer and authorization is settled, `hold` when anything is outstanding, or `cancel` to discard the interview. Use the `chat` guide to work through confirmed tasks.
 
-Use `sb orchestrate` in a chat to let its agent coordinate all open tasks: it prepares them with you first, then delegates them to subagents. [How it works](cli/README.md#coordinate-all-open-tasks-from-a-chat)
+Use `sb orchestrate` in a chat to let its agent coordinate all open tasks: it prepares them with you first, then delegates them to subagents. Work it finds along the way is proposed at the end and becomes a task only if you approve it. [How it works](cli/README.md#coordinate-all-open-tasks-from-a-chat)
 
 ## Rules and skills
 

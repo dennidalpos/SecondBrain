@@ -5174,6 +5174,9 @@ fn orchestrate_lists_every_open_task_once_and_prints_the_guide() {
     step("Tell the owner when a subagent starts");
     step("never give a subagent a more capable one");
     step("Only one subagent writes at any time");
+    step("Do not create tasks for newly found work during the round");
+    step("ask the owner which findings become tasks");
+    assert!(!guide.contains("Add newly found work as a task"), "{guide}");
     let reply = mcp::handle(
         &store,
         &repo,

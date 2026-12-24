@@ -150,8 +150,8 @@ Roles
    make one local commit per verified task on the current branch, naming that branch. Write the
    answers in the Authorizations of each task: allow_commit covers only `sb run` and its own branch.
    Check confirmed tasks for missing authorizations too. Save each task with prepare_task, as
-   ready or hold. Split a task that is too large for one assignment and link the parts with
-   blocked_by.
+   ready or hold. If a task is too large for one assignment, propose how to split it; create the
+   parts, linked with blocked_by, only after the owner agrees.
 
 3. Ask for the go-ahead. Show the order, the model for each task, the tasks you will do yourself,
    the authorizations and the tasks left out with the reason. Start only after the owner agrees.
@@ -194,13 +194,18 @@ Roles
 
 8. When something is missing, do not guess and do not widen the scope. Record what is missing,
    set needs_user, release the claim and go on with the next independent task, if step 7 allows
-   it. Add newly found work as a task with needs_user and leave it for the next preparation.
+   it. Do not create tasks for newly found work during the round: note each finding, with its
+   evidence, in the body of the task where it came up, at the latest when you close or release
+   it, so that it survives an interruption. update_task replaces the body: keep its text and add.
 
 9. Finish when no task can go on. Check the tracker, Git and the project's checks once more and
    make sure you hold no claim. Update the context: read it, merge, then set_context. Report in the
    owner's language: tasks done with their evidence, tasks left and why, checks, models used,
-   commits, limits. A finished round is not a finished project: call the project complete only
-   when no task is open.
+   commits, limits, and the findings of the round. For each finding give the evidence, the task it
+   came from and your recommendation; merge duplicates and leave out what an open task covers.
+   Then ask the owner which findings become tasks, and create only those with add_task and
+   needs_user. Without an answer create none: the notes keep them. A finished round is not a
+   finished project: call the project complete only when no task is open.
 ";
 
 const TASKS: &str = "\
