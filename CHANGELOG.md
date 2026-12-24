@@ -8,6 +8,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb sync` keeps `context.md.bak`, the previous context of a repository, out of Git. A copy that an earlier version already committed stays in the remote and its history until you remove it, for example with `git rm --cached` in the data folder.
 
 ### Fixed
+- `sb run` handles Ctrl+C, Ctrl+Break, a closed terminal and, on Linux and macOS, `SIGTERM`: it stops the agent, check or hook that is running with everything it started, sets the task back to `todo` with a note, keeps the edits in the checkout and ends with exit code 130 (129 or 143 for the other signals). Before, the agent could go on editing without a timeout while the task stayed claimed.
+- On Windows the agent also stops when `sb` itself is killed. On Linux and macOS, processes that an agent, check or hook leaves in the background are stopped when the step ends, as on Windows.
+- `sb run` goes on when the reader of its output goes away, as in `sb run | head`. Before, it ended halfway and left the claim and the edits behind.
 - `sb mcp install` keeps the other settings of an existing `secondbrain` entry in every client, Claude Code included, and refuses an entry for a remote server. Before, it replaced the whole entry in Claude Desktop, Claude Code, Cursor, Copilot, Windsurf, Devin and Gemini CLI: a limit on the tools became all tools, and timeouts and other variables were lost.
 - `sb doctor --fix` changes only the broken part of an MCP registration. Before, a repair of the command also dropped or replaced a working `SB_HOME` or `--home`, so the client could read other data.
 - `sb mcp install`, `sb mcp uninstall` and `sb doctor --fix` copy a client configuration they edit to a new `<file>.sb-backup.<token>` before each change, and name the copy. Before, only the first change was backed up.

@@ -1,3 +1,4 @@
+use super::interrupt;
 use anyhow::{Context as _, Result};
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -6,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) struct Capture {
+    /// None when the child was stopped at the deadline or because the run must stop.
     pub status: Option<ExitStatus>,
     /// The last [`OUTPUT_LIMIT`] bytes of standard output.
     pub stdout: Vec<u8>,
@@ -69,9 +71,13 @@ fn drain(mut pipe: impl Read, stream: usize, events: Sender<Event>) {
 /// in the background can hold the pipes open for much longer; it is stopped after this.
 const DRAIN_GRACE: Duration = Duration::from_secs(3);
 
+/// How long an interrupted child has to end by itself, so that Git can remove its lock files.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// Drain both pipes concurrently. Completion includes EOF, which can outlive the direct child:
 /// once the child has exited, output is drained for a short grace period, then whatever still
-/// holds the pipes is stopped and the child's own status is returned.
+/// holds the pipes is stopped and the child's own status is returned. Nothing the child started
+/// in its process tree outlives this call. When the run must stop, the child is stopped too.
 pub(super) fn capture(command: Command, input: Option<&str>, timeout: Duration) -> Result<Capture> {
     capture_limited(command, input, timeout, OUTPUT_LIMIT, Child::try_wait)
 }
@@ -84,6 +90,9 @@ fn capture_limited(
     limit: usize,
     mut wait: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
 ) -> Result<Capture> {
+    if interrupt::must_stop() {
+        return Err(interrupt::Interrupted.into());
+    }
     let started = Instant::now();
     let mut tree = Tree::new(&mut command)?;
     let mut child = command
@@ -121,6 +130,7 @@ fn capture_limited(
     let mut output = [Vec::new(), Vec::new()];
     let mut dropped = [0u64; 2];
     let mut exited_at: Option<Instant> = None;
+    let mut stopping: Option<Instant> = None;
     let status = loop {
         let status = match wait(&mut child) {
             Ok(status) => status,
@@ -156,7 +166,14 @@ fn capture_limited(
                 break Some(finished);
             }
         }
-        let time_left = timeout.saturating_sub(started.elapsed());
+        let mut time_left = timeout.saturating_sub(started.elapsed());
+        if stopping.is_none() && interrupt::must_stop() {
+            tree.ask_to_stop();
+            stopping = Some(Instant::now());
+        }
+        if let Some(at) = stopping {
+            time_left = time_left.min(STOP_GRACE.saturating_sub(at.elapsed()));
+        }
         if time_left.is_zero() {
             tree.terminate();
             if status.is_none() {
@@ -207,16 +224,44 @@ impl Tree {
         Ok(())
     }
 
-    fn terminate(&mut self) {
+    /// Sends `signal` to the child's process group; false when the group has no process.
+    fn signal(&self, signal: i32) -> bool {
         unsafe extern "C" {
             fn kill(pid: i32, signal: i32) -> i32;
         }
-        if let Some(group) = self.group.take() {
-            // A negative PID addresses the child's process group. SIGKILL is 9 on supported Unix.
-            unsafe {
-                kill(-group, 9);
+        // A negative PID addresses the group.
+        self.group
+            .is_some_and(|group| unsafe { kill(-group, signal) } == 0)
+    }
+
+    fn ask_to_stop(&self) {
+        self.signal(SIGTERM);
+    }
+
+    fn terminate(&mut self) {
+        self.signal(SIGKILL);
+        self.group = None;
+    }
+}
+
+// The same numbers on Linux and macOS.
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+
+#[cfg(unix)]
+impl Drop for Tree {
+    /// Stops what the child left running in the background. Programs that made a session of
+    /// their own, such as `gpg-agent` or Git's detached maintenance, are not in the group.
+    fn drop(&mut self) {
+        if self.signal(SIGTERM) {
+            let started = Instant::now();
+            while self.signal(0) && started.elapsed() < Duration::from_millis(500) {
+                thread::sleep(Duration::from_millis(5));
             }
         }
+        self.terminate();
     }
 }
 
@@ -232,6 +277,28 @@ mod job {
     pub(super) const CREATE_SUSPENDED: u32 = 0x0000_0004;
     const SNAP_THREADS: u32 = 0x0000_0004;
     const SUSPEND_RESUME: u32 = 0x0002;
+    const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    /// JOBOBJECT_EXTENDED_LIMIT_INFORMATION, with its nested structures written out.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimits {
+        process_user_time: i64,
+        job_user_time: i64,
+        flags: u32,
+        minimum_working_set: usize,
+        maximum_working_set: usize,
+        active_processes: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+        io_counters: [u64; 6],
+        process_memory: usize,
+        job_memory: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
 
     #[repr(C)]
     struct ThreadEntry {
@@ -249,11 +316,38 @@ mod job {
         pub(super) fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
         pub(super) fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         pub(super) fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            class: i32,
+            information: *const c_void,
+            size: u32,
+        ) -> i32;
         fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> *mut c_void;
         fn Thread32First(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
         fn Thread32Next(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
         fn OpenThread(access: u32, inherit: i32, thread: u32) -> *mut c_void;
         fn ResumeThread(thread: *mut c_void) -> u32;
+    }
+
+    /// Windows ends the processes of the job when its last handle closes, also when `sb` is
+    /// killed: only `sb` holds one.
+    pub(super) fn kill_on_close(job: &OwnedHandle) -> std::io::Result<()> {
+        let limits = ExtendedLimits {
+            flags: LIMIT_KILL_ON_JOB_CLOSE,
+            ..Default::default()
+        };
+        let set = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                EXTENDED_LIMIT_INFORMATION,
+                (&raw const limits).cast(),
+                size_of::<ExtendedLimits>() as u32,
+            )
+        };
+        if set == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     // std's Child exposes the process handle but not the primary thread handle.
@@ -299,9 +393,9 @@ impl Tree {
         if handle.is_null() {
             return Err(std::io::Error::last_os_error()).context("creating a Windows job");
         }
-        Ok(Self(unsafe {
-            std::os::windows::io::OwnedHandle::from_raw_handle(handle)
-        }))
+        let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) };
+        job::kill_on_close(&handle).context("limiting a Windows job")?;
+        Ok(Self(handle))
     }
 
     fn attach(&mut self, child: &Child) -> std::io::Result<()> {
@@ -314,6 +408,9 @@ impl Tree {
         }
         job::resume_primary_thread(child.id())
     }
+
+    /// The console sends Ctrl+C to the child as well, so there is nothing to send.
+    fn ask_to_stop(&self) {}
 
     fn terminate(&mut self) {
         use std::os::windows::io::AsRawHandle as _;
@@ -453,6 +550,32 @@ mod tests {
                 .status()
                 .unwrap()
                 .success()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn background_processes_do_not_outlive_a_finished_child() {
+        // The output is redirected, so nothing holds the pipes open. The second one ignores
+        // SIGTERM.
+        for script in [
+            "sleep 60 >/dev/null 2>&1 & echo $!",
+            "(trap '' TERM; exec sleep 60) >/dev/null 2>&1 & echo $!",
+        ] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let result = capture(command, None, Duration::from_secs(30)).unwrap();
+            assert!(result.status.is_some_and(|status| status.success()));
+            let pid: u32 = String::from_utf8(result.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let stopping = Instant::now();
+            while running(pid) && stopping.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!running(pid), "{script}");
         }
     }
 

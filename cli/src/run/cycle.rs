@@ -1,6 +1,6 @@
 use super::{
     Agent, Outcome, QUOTA_HINTS, REVIEW_MARKER, check_accept, execute, git_timed, git_timed_env,
-    parse_outcome, tail, verdicts,
+    interrupt, parse_outcome, tail, verdicts,
 };
 use crate::store::write_atomic;
 use crate::task::Task;
@@ -59,13 +59,14 @@ fn accept_in_snapshot(
     )?;
     let dir = PathBuf::from(&path);
     // `--no-checkout` also skips the post-checkout hook; `read-tree` fills index and files.
-    git_timed(
+    let result = git_timed(
         root,
         &["worktree", "add", "--detach", "--no-checkout", &path, head],
         hook_timeout,
-    )?;
-    let result = git_timed(&dir, &["read-tree", "-u", "--reset", tree], hook_timeout)
-        .and_then(|_| check_accept(&dir, command, timeout));
+    )
+    .and_then(|_| git_timed(&dir, &["read-tree", "-u", "--reset", tree], hook_timeout))
+    .and_then(|_| check_accept(&dir, command, timeout));
+    let _shield = interrupt::shield();
     let removed = git_timed(
         root,
         &["worktree", "remove", "--force", "--force", &path],
@@ -210,12 +211,15 @@ impl Cycle<'_> {
             self.ensure_checkout()?;
             still_allowed()?;
             let branch = format!("refs/heads/{}", self.branch);
-            // `update-ref` runs the reference-transaction hook.
+            // `update-ref` runs the reference-transaction hook. Stopping it could leave open
+            // whether the branch moved.
+            let shield = interrupt::shield();
             git_timed(
                 self.root,
                 &["update-ref", "-m", subject, &branch, &commit, self.head],
                 self.hook_timeout,
             )?;
+            drop(shield);
             let _ = git_timed(
                 self.root,
                 &["hook", "run", "--ignore-missing", "post-commit"],

@@ -21,6 +21,7 @@
 //! no network Git transports.
 
 mod cycle;
+mod interrupt;
 mod process;
 
 use crate::date;
@@ -691,6 +692,9 @@ fn check_accept(root: &Path, command: &str, timeout: Duration) -> Result<(bool, 
             ),
             text.into(),
         )),
+        None if interrupt::must_stop() => {
+            Ok((false, interrupt::Interrupted.to_string(), text.into()))
+        }
         None => Ok((false, "timed out".into(), text.into())),
     }
 }
@@ -741,6 +745,9 @@ fn git_timed_capture_env(
         .with_context(|| format!("running git {}", args.join(" ")))?;
     match capture.status {
         Some(status) => Ok((status, capture)),
+        None if interrupt::must_stop() => {
+            Err(interrupt::Interrupted).with_context(|| format!("git {}", args.join(" ")))
+        }
         None => bail!(
             "git {} did not finish within {} seconds and was stopped; if Git now reports that .git/index.lock exists, check that no Git process is running and delete that file",
             args.join(" "),
@@ -1433,8 +1440,71 @@ fn cut_note(dropped: u64) -> String {
     }
 }
 
+/// Lets [`run`] handle Ctrl+C and stop signals: it stops the agent, gives the task back and
+/// ends with the exit code of the signal. For the `sb` program only.
+pub fn handle_signals() {
+    interrupt::enable();
+}
+
 /// Runs the selected tasks; `progress` receives one line per step as it happens.
 pub fn run(
+    home: &Home,
+    cwd: &Path,
+    opts: RunOptions,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String> {
+    run_tasks(home, cwd, opts, progress).map_err(|error| {
+        if error.is::<interrupt::Interrupted>() {
+            let text = format!("Run stopped: {error:#}");
+            return interrupted_exit(text);
+        }
+        error
+    })
+}
+
+fn interrupted_exit(text: String) -> anyhow::Error {
+    crate::cli::Exit {
+        code: interrupt::exit_code(),
+        text,
+    }
+    .into()
+}
+
+/// Gives the task of an interrupted run back: it can start again, and its edits stay. Returns
+/// what the summary says and whether there are edits.
+fn give_back(
+    d: &Dossier,
+    root: &Path,
+    claim: &Task,
+    agent: &str,
+    log: &Path,
+    error: Option<&anyhow::Error>,
+    timeout: Duration,
+) -> Result<(String, bool)> {
+    let _shield = interrupt::shield();
+    let edits = worktree_changed(root, timeout).unwrap_or(true);
+    let mut detail = format!(
+        "{}; {}",
+        interrupt::Interrupted,
+        if edits {
+            "changes are left in the worktree"
+        } else {
+            "no file changed"
+        }
+    );
+    if let Some(error) = error.filter(|error| !error.is::<interrupt::Interrupted>()) {
+        detail.push_str(&format!(" ({error:#})"));
+    }
+    d.finish_owned_claim(claim, |task| {
+        task.status = Status::Todo;
+        task.body = note(&task.body, agent, &detail, log.is_file().then_some(log));
+        Ok(())
+    })
+    .with_context(|| format!("{detail}; giving the task back"))?;
+    Ok((detail, edits))
+}
+
+fn run_tasks(
     home: &Home,
     cwd: &Path,
     opts: RunOptions,
@@ -1563,6 +1633,7 @@ pub fn run(
         );
     }
     let _credentials = SandboxScope::enter(opts.sandbox);
+    let _signals = interrupt::watch()?;
     let reviewer = (rounds > 0).then(|| cycle::reviewer(agent.clone(), custom));
     let timeout = Duration::from_secs(opts.timeout_minutes.max(1).saturating_mul(60));
     let hook_timeout = timeout.min(HOOK_TIMEOUT);
@@ -1595,6 +1666,7 @@ pub fn run(
     let logs = d.dir.join("runs");
     let mut summary = Vec::new();
     let mut stopped_with_edits = false;
+    let mut interrupted = false;
 
     let max = limit.unwrap_or(usize::MAX);
     let mut attempted = Vec::new();
@@ -1613,6 +1685,11 @@ pub fn run(
         let Some(task) = next else {
             break;
         };
+        if interrupt::requested().is_some() {
+            summary.push(format!("Stopped: {}.", interrupt::Interrupted));
+            interrupted = true;
+            break;
+        }
         attempted.push(task.key.clone());
         // A task stored by an earlier version, or edited by hand, can still have such a command.
         if let Err(error) = checkable(&task) {
@@ -1686,6 +1763,17 @@ pub fn run(
             cycle.ensure_checkout()?;
             cycle.run(&t, &task_agent, reviewer.as_ref(), rounds, &input)
         });
+        // Also when the step ended by itself: a console sends Ctrl+C to the agent as well.
+        if interrupt::requested().is_some() {
+            let error = result.as_ref().err();
+            let (detail, edits) =
+                give_back(&d, &root_path, &t, &agent.name, &log, error, hook_timeout)?;
+            progress(&format!("  {detail}"));
+            summary.push(format!("#{} {detail}", t.id));
+            stopped_with_edits = edits;
+            interrupted = true;
+            break;
+        }
         let (outcome, quota) = match result {
             Ok(result) => result,
             Err(error) => {
@@ -1789,11 +1877,21 @@ pub fn run(
                 } else {
                     let before = git_timed(&root_path, &["rev-parse", "HEAD"], hook_timeout)?;
                     git_timed(&root_path, &["add", "-A"], hook_timeout)?;
-                    git_timed(
+                    let made = git_timed(
                         &root_path,
                         &["commit", "-q", "-m", &subject, "-m", &body],
                         hook_timeout,
-                    )?;
+                    );
+                    let _shield = interrupt::shield();
+                    if let Err(error) = made {
+                        // A commit interrupted in its last hook is made all the same.
+                        let head = ["rev-parse", "HEAD"];
+                        if interrupt::requested().is_none()
+                            || git_timed(&root_path, &head, hook_timeout)? == before
+                        {
+                            return Err(error);
+                        }
+                    }
                     if let Err(error) = still_allowed() {
                         // `git commit` moves the branch itself; take the commit back and keep
                         // its changes staged in the worktree.
@@ -1828,6 +1926,7 @@ pub fn run(
                 None
             };
             // The commit is made: a failing status check must not report it as lost.
+            let _shield = interrupt::shield();
             let more_edits =
                 commit.is_some() && worktree_changed(&root_path, hook_timeout).unwrap_or(true);
             Ok(Staged {
@@ -1841,6 +1940,23 @@ pub fn run(
         })();
         let staged = match staged {
             Ok(staged) => staged,
+            Err(error) if interrupt::requested().is_some() => {
+                let error = Some(&error);
+                let (detail, edits) = give_back(
+                    &d,
+                    &root_path,
+                    &claim,
+                    &agent.name,
+                    &log,
+                    error,
+                    hook_timeout,
+                )?;
+                progress(&format!("  {detail}"));
+                summary.push(format!("#{} {detail}", t.id));
+                stopped_with_edits = edits;
+                interrupted = true;
+                break;
+            }
             Err(error) => {
                 // A rejected hook, a failed signature or an old Git must not leave the task
                 // claimed by a run that is about to stop.
@@ -1932,7 +2048,10 @@ pub fn run(
         }
     }
 
-    let mut s = format!("\nRun finished on branch {branch} (nothing pushed):\n");
+    let mut s = format!(
+        "\nRun {} on branch {branch} (nothing pushed):\n",
+        if interrupted { "stopped" } else { "finished" }
+    );
     for l in &summary {
         s.push_str(&format!("- {l}\n"));
     }
@@ -1949,6 +2068,9 @@ pub fn run(
         });
     }
     s.push_str(&format!("Logs: {}\n", logs.display()));
+    if interrupted {
+        return Err(interrupted_exit(s));
+    }
     Ok(s)
 }
 

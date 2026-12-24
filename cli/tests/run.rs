@@ -1529,3 +1529,234 @@ fn isolated_acceptance_sees_only_the_candidate_tree_and_cleans_up() {
         assert!(repo.join("local.env").is_file());
     }
 }
+
+/// An agent that edits work.txt, starts a long process in the background, writes the id of
+/// that process to `pid` and then waits.
+fn waiting_agent(dir: &Path) -> (String, PathBuf) {
+    let pid = dir.join("pid");
+    let command = if cfg!(windows) {
+        let script = dir.join("wait.ps1");
+        fs::write(
+            &script,
+            format!(
+                "Add-Content work.txt 'half done'\n\
+                 $p = Start-Process ping -ArgumentList '-n','90','127.0.0.1' -WindowStyle Hidden -PassThru\n\
+                 Set-Content -LiteralPath '{0}.new' -Value $p.Id\n\
+                 Move-Item -LiteralPath '{0}.new' '{0}'\n\
+                 Start-Sleep 90\n",
+                pid.display()
+            ),
+        )
+        .unwrap();
+        format!(
+            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+            script.display()
+        )
+    } else {
+        let script = dir.join("wait.sh");
+        fs::write(
+            &script,
+            format!(
+                "echo 'half done' >> work.txt\nsleep 90 >/dev/null 2>&1 &\necho $! > '{0}.new'\nmv '{0}.new' '{0}'\nwait\n",
+                pid.display()
+            ),
+        )
+        .unwrap();
+        format!("sh \"{}\"", script.display())
+    };
+    (command, pid)
+}
+
+fn sb_run(home_dir: &Path, repo: &Path, agent: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sb"));
+    command
+        .arg("--home")
+        .arg(home_dir)
+        .args(["run", "--task", "1", "--timeout", "2", "--agent-cmd", agent])
+        .current_dir(repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(started.elapsed().as_secs() < 60, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
+fn running(pid: &str) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        Command::new("sh")
+            .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+            .status()
+            .unwrap()
+            .success()
+    }
+}
+
+/// Starts a run whose agent waits, stops it with `stop` and checks that the agent's process is
+/// gone. Returns the output, the checkout and the dossier.
+fn stopped_run(
+    name: &str,
+    prepare: impl FnOnce(&mut Command),
+    stop: impl FnOnce(&mut std::process::Child),
+) -> (std::process::Output, PathBuf, secondbrain::store::Dossier) {
+    let (repo, home_dir, dossier) = one_ready_task(name);
+    let (agent, pid) = waiting_agent(&temp(name));
+    let mut command = sb_run(&home_dir, &repo, &agent);
+    prepare(&mut command);
+    let mut child = command.spawn().unwrap();
+    wait_until("the agent starts", || {
+        pid.is_file() || child.try_wait().unwrap().is_some()
+    });
+    if !pid.is_file() {
+        panic!("sb ended early: {:?}", child.wait_with_output().unwrap());
+    }
+    let pid = fs::read_to_string(&pid).unwrap().trim().to_string();
+    assert!(running(&pid));
+    assert_eq!(dossier.task(1).unwrap().status, Status::Doing);
+    stop(&mut child);
+    // First, and for less time than the agent waits: reading the output could last until the
+    // agent ends by itself.
+    wait_until("the agent's process ends", || !running(&pid));
+    let out = child.wait_with_output().unwrap();
+    (out, repo, dossier)
+}
+
+fn assert_given_back(
+    (out, repo, dossier): (std::process::Output, PathBuf, secondbrain::store::Dossier),
+    code: i32,
+    by: &str,
+) {
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(code), "{by}: {out:?}");
+    assert!(
+        text.contains("Run stopped on branch sb/run-")
+            && text.contains(&format!("interrupted by {by}")),
+        "{text}"
+    );
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Todo);
+    assert!(task.claimed_by.is_none() && task.claimed_until.is_none() && !task.needs_user);
+    assert!(
+        task.body.contains("changes are left in the worktree") && task.body.contains("Log:"),
+        "{}",
+        task.body
+    );
+    let work = fs::read_to_string(repo.join("work.txt")).unwrap();
+    assert!(work.contains("half done"));
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD"]),
+        git(&repo, &["rev-parse", "main"])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_stops_the_agent_and_gives_the_task_back() {
+    for (signal, code, by) in [
+        ("INT", 130, "Ctrl+C"),
+        ("TERM", 143, "SIGTERM"),
+        ("HUP", 129, "SIGHUP"),
+    ] {
+        let run = stopped_run(
+            &format!("signal-{}", signal.to_lowercase()),
+            |_| {},
+            |child| {
+                // Only sb gets it: the agent has a process group of its own.
+                let sent = Command::new("sh")
+                    .args(["-c", &format!("kill -s {signal} {}", child.id())])
+                    .status();
+                assert!(sent.unwrap().success());
+            },
+        );
+        assert_given_back(run, code, by);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn ctrl_break_stops_the_agent_and_gives_the_task_back() {
+    use std::os::windows::process::CommandExt as _;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    }
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    let run = stopped_run(
+        "ctrl-break",
+        // A group of its own keeps the event away from the test program. Ctrl+C cannot be sent
+        // to a group; it takes the same way through sb.
+        |command| {
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        },
+        |child| {
+            let sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) };
+            assert_ne!(sent, 0, "{}", std::io::Error::last_os_error());
+        },
+    );
+    assert_given_back(run, 130, "Ctrl+Break");
+}
+
+#[cfg(windows)]
+#[test]
+fn killing_sb_stops_the_agent() {
+    let (_, repo, dossier) = stopped_run("killed", |_| {}, |child| child.kill().unwrap());
+    // Nothing could give the task back: the claim ends with its lease.
+    assert_eq!(dossier.task(1).unwrap().status, Status::Doing);
+    assert!(repo.join("work.txt").is_file());
+}
+
+#[test]
+fn a_closed_output_does_not_stop_the_run() {
+    let (repo, home_dir, dossier) = one_ready_task("closed-output");
+    let agent = format!("\"{}\" write done", fake_agent(&temp("closed")).display());
+    let mut child = sb_run(&home_dir, &repo, &agent).spawn().unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Done, "{}", task.body);
+    assert_eq!(task.claimed_by, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_commit_hook_gives_the_task_back() {
+    let (repo, home_dir, dossier) = one_ready_task("signal-hook");
+    let started = temp("signal-hook").join("started");
+    write_hook(
+        &repo,
+        "pre-commit",
+        &format!("#!/bin/sh\ntouch '{}'\nsleep 90\n", started.display()),
+    );
+    let agent = format!("\"{}\" write done", fake_agent(&temp("hooked")).display());
+    let child = sb_run(&home_dir, &repo, &agent).spawn().unwrap();
+    wait_until("the hook starts", || started.is_file());
+    let sent = Command::new("sh")
+        .args(["-c", &format!("kill -s INT {}", child.id())])
+        .status();
+    assert!(sent.unwrap().success());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130), "{out:?}");
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Todo, "{}", task.body);
+    assert_eq!(task.claimed_by, None);
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD"]),
+        git(&repo, &["rev-parse", "main"])
+    );
+    // Git had time to remove its lock.
+    assert!(!repo.join(".git/index.lock").exists());
+}

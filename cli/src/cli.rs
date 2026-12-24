@@ -1345,8 +1345,11 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 dry_run,
             };
             let terminal = std::io::stdout().is_terminal();
+            run::handle_signals();
             run::run(&home, cwd, opts, &mut |line| {
-                println!("{}", crate::style::shown(line, terminal))
+                use std::io::Write as _;
+                // A reader that stops early (`sb run | head`) must not end the run halfway.
+                let _ = writeln!(std::io::stdout(), "{}", crate::style::shown(line, terminal));
             })
         }
         Cmd::Doctor { fix } => {
