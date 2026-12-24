@@ -1195,6 +1195,92 @@ fn a_dry_run_lists_what_each_task_may_run() {
     );
 }
 
+#[test]
+fn only_a_missing_program_skips_a_task_and_skipped_tasks_do_not_use_the_limit() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/preflight.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home.create("example.invalid/owner/preflight").unwrap();
+    let (script, text, local) = if cfg!(windows) {
+        ("check.cmd", "@exit /b 0\r\n", ".\\check.cmd 2>&1")
+    } else {
+        (
+            "check.sh",
+            "exit 0\n",
+            "sh -c true 2>&1 && test -f ./check.sh",
+        )
+    };
+    fs::write(repo.join(script), text).unwrap();
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Add the check",
+        ],
+    );
+    let conditional = if cfg!(windows) {
+        "if exist work.txt (exit 0) else (exit 1)"
+    } else {
+        "if [ -f work.txt ]; then exit 0; else exit 1; fi"
+    };
+    let commands = [
+        "sb-no-such-program --check",
+        local,
+        "git log --grep \"fix; sb-no-such-program|x\" 2>&1",
+        conditional,
+        "git --version",
+    ];
+    for command in commands {
+        let t = dossier
+            .add_task_with(command, |t| {
+                t.accept = Some(command.into());
+                Ok(())
+            })
+            .unwrap();
+        support::confirm(&home, &dossier, t.id);
+    }
+    let agent = format!(
+        "\"{}\" write done",
+        fake_agent(&temp("preflight")).display()
+    );
+    let limited = |dry_run| RunOptions {
+        limit: Some(3),
+        all: false,
+        dry_run,
+        ..opts(Some(agent.clone()))
+    };
+    let plan = run::run(&home, &repo, limited(true), &mut |_| {}).unwrap();
+    assert!(
+        plan.starts_with("3 task(s) would run now")
+            && plan.contains("#1 would be skipped: preflight: sb-no-such-program not on the PATH"),
+        "{plan}"
+    );
+    assert!(!plan.contains("#5"), "{plan}");
+    let out = run::run(&home, &repo, limited(false), &mut |_| {}).unwrap();
+    assert!(
+        out.contains("#1 skipped: preflight: sb-no-such-program not on the PATH"),
+        "{out}"
+    );
+    let status = |id| dossier.task(id).unwrap().status;
+    assert_eq!(
+        [1, 2, 3, 4, 5].map(status),
+        [
+            Status::Todo,
+            Status::Done,
+            Status::Done,
+            Status::Done,
+            Status::Todo
+        ],
+        "{out}"
+    );
+}
+
 /// A repository with one ready task, for the option refusals.
 fn one_ready_task(remote: &str) -> (PathBuf, PathBuf, secondbrain::store::Dossier) {
     let (repo, home_dir) = repo_with_home(&format!("https://example.invalid/owner/{remote}.git"));

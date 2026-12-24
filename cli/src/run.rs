@@ -23,6 +23,7 @@
 mod cycle;
 mod interrupt;
 mod process;
+mod shell;
 
 use crate::date;
 use crate::ops;
@@ -931,10 +932,24 @@ fn is_unrestricted(lower: &str) -> bool {
 /// The read-only Git commands a task's `git` maps to; anything else needs `--allow-cmd git`.
 const GIT_READ_ONLY: &[&str] = &["git status", "git diff", "git log", "git show"];
 
-/// The program a command word names: no folder, no `.exe`, and only plain characters so it is
-/// safe inside a permission pattern.
+/// Whether a name from [`program_name`] is a file of the repository, such as `./check.sh`.
+fn is_repository_file(name: &str) -> bool {
+    name.contains('/')
+}
+
+/// The program a command word names, with only plain characters so it is safe inside a
+/// permission pattern: the bare name without `.exe` for an installed program, also one written
+/// with its full path, and the path with `/` for a file of the repository.
 fn program_name(word: &str) -> Option<String> {
-    let base = word.rsplit(['/', '\\']).next()?;
+    let path = word.replace('\\', "/");
+    let drive = path.as_bytes().get(1) == Some(&b':');
+    if path.contains('/') && !path.starts_with('/') && !drive {
+        let plain = path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+        return (plain && !path.ends_with('/')).then_some(path);
+    }
+    let base = path.rsplit('/').next()?;
     let base = match base.len().checked_sub(4) {
         Some(at) if base.is_char_boundary(at) && base[at..].eq_ignore_ascii_case(".exe") => {
             &base[..at]
@@ -956,17 +971,26 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// The programs a command line runs, such as `cargo fmt && RUST_LOG=1 cargo test`.
-fn programs_in(command: &str) -> Vec<String> {
-    command
-        .split(['&', '|', ';', '\n'])
-        .filter_map(|part| {
-            split_command(part)
-                .into_iter()
-                .find(|word| !is_assignment(word))
-        })
-        .filter_map(|word| program_name(&word))
+/// The programs an acceptance command runs, such as `cargo fmt && cargo test`. With the
+/// checkout `root`, see [`located`].
+fn programs_in(command: &str, root: Option<&Path>) -> Vec<String> {
+    shell::read(command, shell::Dialect::SYSTEM)
+        .programs
+        .into_iter()
+        .filter_map(|found| Some(located(program_name(&found.word)?, found.dir, root)))
         .collect()
+}
+
+/// `name` as a file of the repository when cmd would start one of the checkout `root` for it:
+/// `./check.cmd` for `check.cmd`.
+fn located(name: String, dir: Option<PathBuf>, root: Option<&Path>) -> String {
+    let found = shell::Found { word: name, dir };
+    match root {
+        Some(root) if shell::is_local_script(&found, root, shell::Dialect::SYSTEM) => {
+            format!("./{}", found.word)
+        }
+        _ => found.word,
+    }
 }
 
 /// The program names in a **Commands** answer such as `cargo, npm and git`: words split on
@@ -986,9 +1010,18 @@ pub(crate) fn command_programs(answer: &str) -> Vec<String> {
     }
     let mut out = Vec::new();
     for word in answer.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
-        let word = word.trim_matches(|c: char| {
-            c.is_ascii_punctuation() && !matches!(c, '-' | '_' | '/' | '\\' | '=')
-        });
+        let punctuation =
+            |c: char| c.is_ascii_punctuation() && !matches!(c, '-' | '_' | '/' | '\\' | '=');
+        let word = word
+            .trim_start_matches(|c: char| punctuation(c) && c != '.')
+            .trim_end_matches(punctuation);
+        // `./check.sh` and `../x` keep their dots.
+        let path = word.trim_start_matches('.').starts_with(['/', '\\']);
+        let word = if path {
+            word
+        } else {
+            word.trim_start_matches(punctuation)
+        };
         if !word.chars().any(|c| c.is_ascii_alphanumeric())
             || word.eq_ignore_ascii_case("n/a")
             || word.eq_ignore_ascii_case("and")
@@ -1025,13 +1058,15 @@ fn handoff_commands(body: &str) -> Vec<String> {
 pub struct Allowed {
     /// Programs (or `git <subcommand>` prefixes) the agent may run.
     pub programs: Vec<String>,
-    /// Shells, interpreters and wrappers named by the task but left out; `--allow-cmd` adds them.
+    /// Shells, interpreters, wrappers and files of the repository named by the task but left
+    /// out; `--allow-cmd` adds them.
     pub left_out: Vec<String>,
 }
 
 /// Sorts names taken from a task (`explicit` false) or from `--allow-cmd` (`explicit` true)
-/// into the allowed list: from a task, `git` becomes its read-only commands and shells,
-/// interpreters and wrappers are left out.
+/// into the allowed list: from a task, `git` becomes its read-only commands, and shells,
+/// interpreters, wrappers and files of the repository, which the agent can change to run
+/// anything, are left out.
 fn admit(allowed: &mut Allowed, name: String, explicit: bool) {
     let push = |list: &mut Vec<String>, entry: String| {
         if !list.contains(&entry) {
@@ -1047,7 +1082,7 @@ fn admit(allowed: &mut Allowed, name: String, explicit: bool) {
                 .retain(|p| !GIT_READ_ONLY.contains(&p.as_str()));
         }
         push(&mut allowed.programs, name);
-    } else if is_unrestricted(&lower) {
+    } else if is_unrestricted(&lower) || is_repository_file(&name) {
         if !allowed
             .programs
             .iter()
@@ -1072,16 +1107,17 @@ fn admit(allowed: &mut Allowed, name: String, explicit: bool) {
 
 /// What an agent may run for one task: the acceptance command, the handoff **Commands** and
 /// `--allow-cmd`, each entry once (see [`admit`] for what a task cannot grant).
-pub fn allowed_for(t: &Task, extra: &[String]) -> Allowed {
+pub fn allowed_for(t: &Task, extra: &[String], root: &Path) -> Allowed {
     let mut allowed = Allowed::default();
+    let here = |name| located(name, Some(PathBuf::new()), Some(root));
     for name in extra.iter().filter_map(|e| program_name(e.trim())) {
-        admit(&mut allowed, name, true);
+        admit(&mut allowed, here(name), true);
     }
     let named = t
         .accept
         .iter()
-        .flat_map(|a| programs_in(a))
-        .chain(handoff_commands(&t.body));
+        .flat_map(|a| programs_in(a, Some(root)))
+        .chain(handoff_commands(&t.body).into_iter().map(here));
     for name in named {
         admit(&mut allowed, name, false);
     }
@@ -1089,8 +1125,8 @@ pub fn allowed_for(t: &Task, extra: &[String]) -> Allowed {
 }
 
 /// The programs of [`allowed_for`].
-pub fn allowed_programs(t: &Task, extra: &[String]) -> Vec<String> {
-    allowed_for(t, extra).programs
+pub fn allowed_programs(t: &Task, extra: &[String], root: &Path) -> Vec<String> {
+    allowed_for(t, extra, root).programs
 }
 
 /// One line describing what a task may run, for `--dry-run` and `sb task prepare`.
@@ -1102,7 +1138,7 @@ pub(crate) fn describe_allowed(allowed: &Allowed) -> String {
     };
     if !allowed.left_out.is_empty() {
         s.push_str(&format!(
-            " (left out: {}; shells, interpreters and wrappers need --allow-cmd)",
+            " (left out: {}; shells, interpreters, wrappers and files of the repository need --allow-cmd)",
             allowed.left_out.join(", ")
         ));
     }
@@ -1115,12 +1151,75 @@ pub(crate) fn describe_commands(accept: Option<&str>, answer: &str) -> String {
     let mut allowed = Allowed::default();
     for name in accept
         .into_iter()
-        .flat_map(programs_in)
+        .flat_map(|accept| programs_in(accept, None))
         .chain(command_programs(answer))
     {
         admit(&mut allowed, name, false);
     }
-    describe_allowed(&allowed)
+    let mut s = describe_allowed(&allowed);
+    if accept.is_some_and(|accept| shell::read(accept, shell::Dialect::SYSTEM).partial) {
+        s.push_str(&format!("; {PARTLY_READ}"));
+    }
+    s
+}
+
+const PARTLY_READ: &str =
+    "sb could not read all of the acceptance command, so programs in the rest are not listed";
+
+/// What stands in the way of a task before its agent starts.
+#[derive(Default)]
+struct Preflight {
+    /// Why the task is skipped.
+    skip: Option<String>,
+    /// What the owner should know although the task can start.
+    notes: Vec<String>,
+}
+
+/// Checks the acceptance command and the programs a task needs. Only a program that is surely
+/// missing stops the task: a file of the repository can still be made by the agent.
+fn preflight(t: &Task, extra: &[String], root: &Path) -> Preflight {
+    // A task stored by an earlier version, or edited by hand, can still have such a command.
+    if let Err(error) = checkable(t) {
+        return Preflight {
+            skip: Some(error.to_string()),
+            ..Default::default()
+        };
+    }
+    let mut result = Preflight::default();
+    let mut without = t.clone();
+    without.accept = None;
+    let mut missing = missing_programs(&allowed_programs(&without, extra, root));
+    if let Some(command) = &t.accept {
+        let reading = shell::read(command, shell::Dialect::SYSTEM);
+        for found in &reading.programs {
+            let word = &found.word;
+            // Shells and wrappers can be built into the shell that runs the command.
+            if is_unrestricted(&word.to_ascii_lowercase()) {
+                continue;
+            }
+            match shell::place(found, root, shell::Dialect::SYSTEM) {
+                shell::Place::Found => {}
+                shell::Place::Missing if missing.contains(word) => {}
+                shell::Place::Missing => missing.push(word.clone()),
+                shell::Place::NotYet => result
+                    .notes
+                    .push(format!("{word} is not in the checkout yet")),
+                shell::Place::Unchecked => result.notes.push(format!(
+                    "{word} is on a network path, which sb does not check"
+                )),
+            }
+        }
+        if reading.partial {
+            result.notes.push(PARTLY_READ.into());
+        }
+    }
+    if !missing.is_empty() {
+        result.skip = Some(format!(
+            "preflight: {} not on the PATH, so the task cannot be built or verified here",
+            missing.join(", ")
+        ));
+    }
+    result
 }
 
 /// Programs that are not on the PATH: a task needing them cannot be verified, so it is not started.
@@ -1128,6 +1227,9 @@ fn missing_programs(programs: &[String]) -> Vec<String> {
     let mut missing: Vec<String> = Vec::new();
     for program in programs {
         let name = program.split_whitespace().next().unwrap_or(program);
+        if is_repository_file(name) {
+            continue;
+        }
         if which(name).is_none() && !missing.iter().any(|m| m == name) {
             missing.push(name.to_string());
         }
@@ -1558,7 +1660,7 @@ fn run_tasks(
     if rounds > 10 {
         bail!("--rounds must be between 0 and 10");
     }
-    let mut tasks = runnable(&d, opts.task, None)?;
+    let tasks = runnable(&d, opts.task, None)?;
     let configured_limit = if opts.all { None } else { opts.limit };
     if tasks.is_empty() {
         return Ok(
@@ -1591,9 +1693,20 @@ fn run_tasks(
             with_sandbox(stand_in, &opts.sandbox_allow_domain, custom)?;
             refuse_sandbox_exclusions(&name, &root_path)?;
         }
-        if let Some(limit) = configured_limit {
-            tasks.truncate(limit);
+        // Skipped tasks do not count toward the limit, as in a run.
+        let mut checked = Vec::new();
+        let mut startable = Vec::new();
+        for t in tasks {
+            if configured_limit.is_some_and(|limit| startable.len() >= limit) {
+                break;
+            }
+            let found = preflight(&t, &opts.allow_cmd, &root_path);
+            if found.skip.is_none() {
+                startable.push(t.clone());
+            }
+            checked.push((t, found));
         }
+        let tasks = startable;
         let mut s = format!(
             "{} task(s) would run now, in this order (tasks they unblock follow):\n",
             tasks.len()
@@ -1604,14 +1717,17 @@ fn run_tasks(
         } else {
             "Programs Claude Code or Gemini CLI may run for each task (Codex uses its sandbox instead):\n"
         });
-        for t in &tasks {
+        for (t, found) in &checked {
             s.push_str(&format!(
                 "  #{}: {}\n",
                 t.id,
-                describe_allowed(&allowed_for(t, &opts.allow_cmd))
+                describe_allowed(&allowed_for(t, &opts.allow_cmd, &root_path))
             ));
-            if let Err(error) = checkable(t) {
-                s.push_str(&format!("  #{} would be skipped: {error}\n", t.id));
+            for note in &found.notes {
+                s.push_str(&format!("  #{} note: {note}\n", t.id));
+            }
+            if let Some(why) = &found.skip {
+                s.push_str(&format!("  #{} would be skipped: {why}\n", t.id));
             }
         }
         if rounds > 0 {
@@ -1696,8 +1812,10 @@ fn run_tasks(
 
     let max = limit.unwrap_or(usize::MAX);
     let mut attempted = Vec::new();
+    // Tasks that are skipped before their agent starts do not use up the limit.
+    let mut started = 0;
     loop {
-        if attempted.len() >= max {
+        if started >= max {
             break;
         }
         // The queue is recomputed after every task: finishing one can unblock the next.
@@ -1717,19 +1835,8 @@ fn run_tasks(
             break;
         }
         attempted.push(task.key.clone());
-        // A task stored by an earlier version, or edited by hand, can still have such a command.
-        if let Err(error) = checkable(&task) {
-            progress(&format!("#{} {} skipped: {error}", task.id, task.title));
-            summary.push(format!("#{} skipped: {error}", task.id));
-            continue;
-        }
-        let programs = allowed_programs(&task, &opts.allow_cmd);
-        let absent = missing_programs(&programs);
-        if !absent.is_empty() {
-            let why = format!(
-                "preflight: {} not on the PATH, so the task cannot be built or verified here",
-                absent.join(", ")
-            );
+        let programs = allowed_programs(&task, &opts.allow_cmd, &root_path);
+        if let Some(why) = preflight(&task, &opts.allow_cmd, &root_path).skip {
             progress(&format!("#{} {} skipped: {why}", task.id, task.title));
             summary.push(format!("#{} skipped: {why}", task.id));
             continue;
@@ -1766,6 +1873,7 @@ fn run_tasks(
                 continue;
             }
         };
+        started += 1;
 
         let log = logs.join(format!(
             "{}-{}-{}.log",
@@ -2539,7 +2647,8 @@ mod tests {
     #[test]
     fn programs_come_from_the_acceptance_command_the_handoff_and_the_flag() {
         let mut t = Task::new(1, "x", "2026-01-01");
-        t.accept = Some("cd cli && cargo test --locked | tee out; C:\\bin\\npm.exe run x".into());
+        t.accept =
+            Some("cd cli && cargo test --locked | tee out && \"C:/bin/npm.exe\" run x".into());
         t.body = "**Commands**
 ignored
 <!-- sb:handoff:begin -->
@@ -2550,7 +2659,11 @@ git, cargo; bad;name
 x
 <!-- sb:handoff:end -->"
             .into();
-        let all = allowed_programs(&t, &["Rust-Analyzer".into(), "$(evil)".into()]);
+        let all = allowed_programs(
+            &t,
+            &["Rust-Analyzer".into(), "$(evil)".into()],
+            Path::new("no-checkout"),
+        );
         assert_eq!(
             all,
             [
@@ -2566,7 +2679,14 @@ x
                 "name"
             ]
         );
-        assert!(allowed_programs(&Task::new(2, "y", "2026-01-01"), &[]).is_empty());
+        assert!(
+            allowed_programs(
+                &Task::new(2, "y", "2026-01-01"),
+                &[],
+                Path::new("no-checkout")
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -2608,7 +2728,7 @@ x
         // A wrapper named by a task stays out of the allowed programs.
         let mut t = Task::new(3, "z", "2026-01-01");
         t.accept = Some("time cargo test".into());
-        let allowed = allowed_for(&t, &[]);
+        let allowed = allowed_for(&t, &[], Path::new("no-checkout"));
         assert!(allowed.programs.is_empty(), "{allowed:?}");
         assert_eq!(allowed.left_out, vec!["time".to_string()]);
         for name in [
@@ -2627,10 +2747,10 @@ x
     fn a_task_cannot_grant_shells_interpreters_wrappers_or_full_git() {
         let mut t = Task::new(1, "x", "2026-01-01");
         t.accept = Some(
-            "git diff --exit-code && sh -c 'x' && Python.exe x.py && env A=1 cargo test && RUST_LOG=1 cargo fmt"
+            "git diff --exit-code && sh -c 'x' && Python.exe x.py && env A=1 cargo test && cargo fmt"
                 .into(),
         );
-        let allowed = allowed_for(&t, &[]);
+        let allowed = allowed_for(&t, &[], Path::new("no-checkout"));
         assert_eq!(
             allowed.programs,
             ["git status", "git diff", "git log", "git show", "cargo"]
@@ -2643,10 +2763,62 @@ x
         );
 
         // The owner's own flag allows them, and `git` in full.
-        let allowed = allowed_for(&t, &["sh".into(), "git".into(), "python".into()]);
+        let allowed = allowed_for(
+            &t,
+            &["sh".into(), "git".into(), "python".into()],
+            Path::new("no-checkout"),
+        );
         assert_eq!(allowed.programs, ["sh", "git", "python", "cargo"]);
         assert_eq!(allowed.left_out, ["env"]);
         assert_eq!(describe_allowed(&Allowed::default()), "no shell programs");
+    }
+
+    #[test]
+    fn files_of_the_repository_and_quoted_text_are_not_granted() {
+        let mut t = Task::new(1, "x", "2026-01-01");
+        t.accept = Some("./check.sh 2>&1 && git log --grep \"fix; curl it|wget\"".into());
+        t.body =
+            "<!-- sb:handoff:begin -->\n**Commands**\ntools/run, cargo\n<!-- sb:handoff:end -->"
+                .into();
+        let allowed = allowed_for(&t, &[], Path::new("no-checkout"));
+        assert_eq!(
+            allowed.programs,
+            ["git status", "git diff", "git log", "git show", "cargo"]
+        );
+        assert_eq!(allowed.left_out, ["./check.sh", "tools/run"]);
+        let allowed = allowed_for(
+            &t,
+            &["./check.sh".into(), "tools\\run".into()],
+            Path::new("no-checkout"),
+        );
+        assert_eq!(allowed.programs[..2], ["./check.sh", "tools/run"]);
+        assert!(allowed.left_out.is_empty());
+        assert!(missing_programs(&["./check.sh".into()]).is_empty());
+        for bad in ["./a b", "./$(x)", "x/", "./a)"] {
+            assert_eq!(program_name(bad), None, "{bad}");
+        }
+        assert!(
+            describe_commands(Some("cargo test && make \"x"), "none").contains("could not read")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_script_of_the_checkout_named_without_a_folder_is_not_granted() {
+        let root = crate::temp::folder("run", "bare-script");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for file in ["check.cmd", "sub/inner.bat"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let mut t = Task::new(1, "x", "2026-01-01");
+        t.accept = Some("check.cmd && git status && cd sub && inner".into());
+        t.body = "<!-- sb:handoff:begin -->\n**Commands**\ncheck\n<!-- sb:handoff:end -->".into();
+        let allowed = allowed_for(&t, &[], &root);
+        assert_eq!(allowed.programs, GIT_READ_ONLY);
+        assert_eq!(allowed.left_out, ["./check.cmd", "./inner", "./check"]);
+        assert!(preflight(&t, &[], &root).skip.is_none());
+        let allowed = allowed_for(&t, &["check.cmd".into()], &root);
+        assert_eq!(allowed.programs[0], "./check.cmd");
     }
 
     #[test]
@@ -2656,7 +2828,7 @@ x
             "eval x && exec y && source z.sh && . ./z.sh && command ls && builtin cd && cscript a.vbs && OSAScript b && cargo test"
                 .into(),
         );
-        let allowed = allowed_for(&t, &[]);
+        let allowed = allowed_for(&t, &[], Path::new("no-checkout"));
         assert_eq!(allowed.programs, ["cargo"]);
         assert_eq!(
             allowed.left_out,
@@ -2671,7 +2843,7 @@ x
                 "OSAScript"
             ]
         );
-        let allowed = allowed_for(&t, &["eval".into()]);
+        let allowed = allowed_for(&t, &["eval".into()], Path::new("no-checkout"));
         assert!(allowed.programs.contains(&"eval".to_string()));
         assert!(!allowed.left_out.contains(&"eval".to_string()));
     }
@@ -2689,7 +2861,10 @@ x
             command_programs("RUST_LOG=debug cargo;npm\n(pytest)"),
             ["cargo", "npm", "pytest"]
         );
-        assert_eq!(programs_in("RUST_LOG=1 cargo test"), ["cargo"]);
+        assert_eq!(
+            command_programs("./check.sh, .\\x\\y.cmd and (../z), C:\\bin\\npm.exe."),
+            ["./check.sh", "./x/y.cmd", "../z", "npm"]
+        );
         assert!(is_assignment("A_1=x") && !is_assignment("=x") && !is_assignment("1A=x"));
 
         let mut t = Task::new(1, "x", "2026-01-01");
@@ -2702,10 +2877,13 @@ cargo and npm,
 python
 <!-- sb:handoff:end -->"
             .into();
-        assert_eq!(allowed_programs(&t, &[]), ["cargo", "npm", "make"]);
+        assert_eq!(
+            allowed_programs(&t, &[], Path::new("no-checkout")),
+            ["cargo", "npm", "make"]
+        );
         assert_eq!(
             describe_commands(Some("bash -c x"), "git, cargo"),
-            "git status, git diff, git log, git show, cargo (left out: bash; shells, interpreters and wrappers need --allow-cmd)"
+            "git status, git diff, git log, git show, cargo (left out: bash; shells, interpreters, wrappers and files of the repository need --allow-cmd)"
         );
     }
 

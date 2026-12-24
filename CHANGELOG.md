@@ -8,6 +8,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb sync` keeps `context.md.bak`, the previous context of a repository, out of Git. A copy that an earlier version already committed stays in the remote and its history until you remove it, for example with `git rm --cached` in the data folder.
 
 ### Fixed
+- `sb run` reads the programs of an acceptance command as the shell does. Before, `2>&1`, `if exist ...`, a script such as `.\check.cmd` or a quoted `|` made it look for programs that do not exist, so it skipped the task on every run; and quoted text could allow a program, as in `git log --grep "fix; curl it"`.
+- Files of the repository named by a task, such as `./check.sh`, are left out of the programs that the agent may run without asking: the agent could change them to run anything. `--allow-cmd ./check.sh` allows one.
+- `sb run --dry-run` shows the tasks that would be skipped because a program is missing, and tasks that are skipped before their agent starts do not use up `--limit`.
 - Commit messages of `sb run` no longer hold the agent's reason, the output of the acceptance command or the full path of a custom agent program. They name the outcome in a fixed word and the program by its file name; the rest stays in the task and the log. Commits made by earlier versions keep their messages, and `sb check` still scans them before a push.
 - `sb run` reads the result of an implementation round from standard output only, as it does for a review. Before, a line on error output replaced it, so a task that the agent reported as blocked could count as done and be committed. A custom agent command must write its `SB-RESULT` line to standard output.
 - A result such as `SB-RESULT: done except the migration` marks the task as needing you, with that text as the reason. Before, it counted as done.

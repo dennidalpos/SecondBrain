@@ -1,0 +1,708 @@
+//! Finds the programs an acceptance command runs, the way the system shell reads it: `sh` on
+//! Unix, `cmd.exe` on Windows. This is not a full shell parser. Where it meets something it
+//! does not follow, it stops and says so, and never guesses a program.
+
+use std::iter::Peekable;
+use std::path::{Path, PathBuf};
+use std::str::Chars;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Dialect {
+    Sh,
+    Cmd,
+}
+
+impl Dialect {
+    /// The shell that runs acceptance commands on this system.
+    pub(super) const SYSTEM: Self = if cfg!(windows) { Self::Cmd } else { Self::Sh };
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Reading {
+    pub programs: Vec<Found>,
+    /// Part of the command was not read: it can run programs that are not listed.
+    pub partial: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Found {
+    /// The program as written, without quotes.
+    pub word: String,
+    /// The folder it is started in, relative to the checkout; None when it is not known.
+    pub dir: Option<PathBuf>,
+}
+
+/// Commands built into `sh`. The ones that run another command are not here, because a task
+/// must not grant them: see `UNRESTRICTED` in the parent module.
+const SH_BUILTINS: &[&str] = &[
+    ":", "[", "alias", "bg", "break", "cd", "continue", "echo", "exit", "export", "false", "fg",
+    "getopts", "hash", "jobs", "kill", "local", "popd", "printf", "pushd", "pwd", "read",
+    "readonly", "return", "set", "shift", "shopt", "test", "times", "trap", "true", "type",
+    "ulimit", "umask", "unalias", "unset", "wait",
+];
+
+/// Commands built into `cmd.exe`.
+const CMD_BUILTINS: &[&str] = &[
+    "assoc", "break", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo",
+    "endlocal", "erase", "exit", "ftype", "goto", "md", "mkdir", "mklink", "move", "path", "pause",
+    "popd", "prompt", "pushd", "rd", "ren", "rename", "rmdir", "set", "setlocal", "shift", "title",
+    "type", "ver", "verify", "vol",
+];
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Word {
+        text: String,
+        /// Some of it was quoted or escaped, so it is no keyword.
+        quoted: bool,
+        /// It holds a variable, whose value is not known here.
+        variable: bool,
+    },
+    /// `&&`, `||`, `|`, `;` and `&`: a command follows.
+    Next,
+    Open,
+    Close,
+    /// The next word is the file or stream of a redirection.
+    Redirect,
+    /// Not read any further.
+    Unknown,
+}
+
+struct Lexer<'a> {
+    chars: Peekable<Chars<'a>>,
+    dialect: Dialect,
+}
+
+impl Lexer<'_> {
+    fn eat(&mut self, wanted: char) -> bool {
+        self.chars.next_if_eq(&wanted).is_some()
+    }
+
+    fn operator(&mut self, first: char) -> Token {
+        match first {
+            '&' if self.dialect == Dialect::Sh && self.chars.peek() == Some(&'>') => {
+                self.chars.next();
+                self.redirection('>')
+            }
+            '&' => {
+                self.eat('&');
+                Token::Next
+            }
+            '|' => {
+                let _ = self.eat('|') || (self.dialect == Dialect::Sh && self.eat('&'));
+                Token::Next
+            }
+            '(' => Token::Open,
+            ')' => Token::Close,
+            '<' | '>' => self.redirection(first),
+            _ => Token::Next,
+        }
+    }
+
+    fn redirection(&mut self, first: char) -> Token {
+        if self.dialect == Dialect::Sh {
+            // `<(…)` and `>(…)` run a command; a here-document needs more lines.
+            if self.chars.peek() == Some(&'(') {
+                return Token::Unknown;
+            }
+            if first == '<' && self.eat('<') {
+                return if self.eat('<') {
+                    Token::Redirect
+                } else {
+                    Token::Unknown
+                };
+            }
+        }
+        let _ = self.eat('>') || self.eat('&') || self.eat('|');
+        Token::Redirect
+    }
+
+    /// The next token; None at the end.
+    fn next(&mut self) -> Option<Token> {
+        while self.chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+        let first = *self.chars.peek()?;
+        let operators: &[char] = match self.dialect {
+            Dialect::Sh => &['&', '|', ';', '\n', '(', ')', '<', '>'],
+            Dialect::Cmd => &['&', '|', '\n', '(', ')', '<', '>'],
+        };
+        if operators.contains(&first) {
+            self.chars.next();
+            return Some(self.operator(first));
+        }
+        if self.dialect == Dialect::Sh && first == '#' {
+            return None;
+        }
+        let (mut text, mut quoted, mut variable) = (String::new(), false, false);
+        while let Some(&c) = self.chars.peek() {
+            if matches!(c, ' ' | '\t') || operators.contains(&c) {
+                break;
+            }
+            self.chars.next();
+            let read = match (self.dialect, c) {
+                (Dialect::Sh, '\\') => {
+                    quoted = true;
+                    text.extend(self.chars.next());
+                    true
+                }
+                (Dialect::Sh, '\'') => {
+                    quoted = true;
+                    self.until('\'', &mut text)
+                }
+                (Dialect::Sh, '"') => {
+                    quoted = true;
+                    self.sh_double_quotes(&mut text, &mut variable)
+                }
+                (Dialect::Sh, '$' | '`') => {
+                    variable = true;
+                    // Kept, so that `A$B=c` does not look like an assignment.
+                    text.push(c);
+                    // `$'…'` has escapes of its own.
+                    c == '$' && !matches!(self.chars.peek(), Some('\'' | '"')) && self.sh_variable()
+                }
+                (Dialect::Cmd, '"') => {
+                    quoted = true;
+                    let read = self.until('"', &mut text);
+                    variable |= text.contains('%');
+                    read
+                }
+                (Dialect::Cmd, '^') => {
+                    quoted = true;
+                    text.extend(self.chars.next());
+                    true
+                }
+                (Dialect::Cmd, '%') => {
+                    variable = true;
+                    text.push(c);
+                    true
+                }
+                _ => {
+                    text.push(c);
+                    true
+                }
+            };
+            if !read {
+                return Some(Token::Unknown);
+            }
+        }
+        // `2>` and `0<` name the stream of the redirection that follows.
+        let stream = !quoted && !variable && text.chars().all(|c| c.is_ascii_digit());
+        if stream && let Some(c) = self.chars.next_if(|c| matches!(c, '<' | '>')) {
+            return Some(self.redirection(c));
+        }
+        Some(Token::Word {
+            text,
+            quoted,
+            variable,
+        })
+    }
+
+    /// Reads up to the closing `quote`; false when it is missing.
+    fn until(&mut self, quote: char, text: &mut String) -> bool {
+        for c in self.chars.by_ref() {
+            if c == quote {
+                return true;
+            }
+            text.push(c);
+        }
+        false
+    }
+
+    fn sh_double_quotes(&mut self, text: &mut String, variable: &mut bool) -> bool {
+        while let Some(c) = self.chars.next() {
+            match c {
+                '"' => return true,
+                '\\' => match self.chars.next() {
+                    Some(c @ ('"' | '\\' | '$' | '`')) => text.push(c),
+                    Some(c) => text.extend(['\\', c]),
+                    None => return false,
+                },
+                '`' => return false,
+                '$' => {
+                    *variable = true;
+                    text.push('$');
+                    if !self.sh_variable() {
+                        return false;
+                    }
+                }
+                c => text.push(c),
+            }
+        }
+        false
+    }
+
+    /// After a `$`: false for `$(…)`, which runs a command, and for a `${…}` that can hold one.
+    fn sh_variable(&mut self) -> bool {
+        match self.chars.peek() {
+            Some('(') => false,
+            Some('{') => {
+                self.chars
+                    .by_ref()
+                    .find(|c| matches!(c, '}' | '$' | '`' | '"' | '\''))
+                    == Some('}')
+            }
+            _ => true,
+        }
+    }
+}
+
+/// Reads `command` as `dialect` does.
+pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
+    let mut lexer = Lexer {
+        chars: command.chars().peekable(),
+        dialect,
+    };
+    let mut reading = Reading::default();
+    let mut dir = Some(PathBuf::new());
+    // Whether the next word names a command, is the target of a redirection, belongs to a
+    // `cd`, or lies in `[[ … ]]`, where `&&` and `<` do not mean what they mean elsewhere.
+    let (mut start, mut target, mut changing, mut condition) = (true, false, false, false);
+    let mut depth = 0u32;
+    // What the word right before the token was.
+    let mut previous = Previous::Other;
+    while let Some(token) = lexer.next() {
+        if condition {
+            match token {
+                Token::Unknown => {
+                    reading.partial = true;
+                    break;
+                }
+                Token::Word { text, .. } if text == "]]" => condition = false,
+                _ => {}
+            }
+            continue;
+        }
+        let before = std::mem::replace(&mut previous, Previous::Other);
+        match token {
+            Token::Unknown => {
+                reading.partial = true;
+                break;
+            }
+            // `A=(x y)` is a list.
+            Token::Open if before == Previous::Assignment => {
+                reading.partial = true;
+                break;
+            }
+            Token::Redirect => target = true,
+            Token::Next => (start, target, changing) = (true, false, false),
+            Token::Open if start => depth += 1,
+            Token::Open if dialect == Dialect::Sh => {
+                // `name()` defines a function; the word before it is no program.
+                if before == Previous::Program {
+                    reading.programs.pop();
+                }
+                reading.partial = true;
+                break;
+            }
+            // Outside a group, cmd takes parentheses as text.
+            Token::Open => {}
+            Token::Close => {
+                // A `cd` in a subshell ends with it.
+                if dir != Some(PathBuf::new()) {
+                    dir = None;
+                }
+                depth = depth.saturating_sub(1);
+                (start, target, changing) = (false, false, false);
+            }
+            Token::Word { .. } if target => target = false,
+            Token::Word { text, variable, .. } if changing => {
+                if dialect == Dialect::Cmd && text.eq_ignore_ascii_case("/d") {
+                    continue;
+                }
+                changing = false;
+                dir = dir
+                    .filter(|_| !variable && !text.starts_with(['-', '~']) && !text.is_empty())
+                    .map(|dir| dir.join(text));
+            }
+            Token::Word { .. } if !start => {}
+            Token::Word {
+                text,
+                variable: true,
+                ..
+            } => {
+                if dialect == Dialect::Sh && super::is_assignment(&text) {
+                    previous = Previous::Assignment;
+                    continue;
+                }
+                start = false;
+                reading.partial = true;
+            }
+            Token::Word { text, quoted, .. } => {
+                let mut word = text;
+                if dialect == Dialect::Cmd && !quoted {
+                    word = word.trim_start_matches('@').to_string();
+                    if word.is_empty() {
+                        continue;
+                    }
+                }
+                match kind(&word, quoted, dialect) {
+                    Kind::Prefix => {}
+                    Kind::Assignment => previous = Previous::Assignment,
+                    Kind::Unknown => {
+                        reading.partial = true;
+                        break;
+                    }
+                    Kind::Comment => break,
+                    Kind::Condition => condition = true,
+                    Kind::ChangeFolder => (start, changing) = (false, true),
+                    Kind::Builtin => {
+                        start = false;
+                        if matches!(word.as_str(), "pushd" | "popd") {
+                            dir = None;
+                        }
+                    }
+                    Kind::Program => {
+                        start = false;
+                        previous = Previous::Program;
+                        reading.programs.push(Found {
+                            word,
+                            dir: dir.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if condition || depth > 0 {
+        reading.partial = true;
+    }
+    reading
+}
+
+#[derive(PartialEq)]
+enum Previous {
+    Program,
+    Assignment,
+    Other,
+}
+
+enum Kind {
+    /// A command follows.
+    Prefix,
+    /// `NAME=value` before a command.
+    Assignment,
+    Program,
+    Builtin,
+    ChangeFolder,
+    /// `[[`.
+    Condition,
+    Comment,
+    Unknown,
+}
+
+fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
+    match dialect {
+        Dialect::Sh => {
+            if !quoted {
+                match word {
+                    "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!" | "{" => {
+                        return Kind::Prefix;
+                    }
+                    "fi" | "done" | "}" | "for" | "select" => return Kind::Builtin,
+                    "case" | "function" | "coproc" => return Kind::Unknown,
+                    "[[" => return Kind::Condition,
+                    _ => {}
+                }
+            }
+            match word {
+                "cd" => Kind::ChangeFolder,
+                _ if super::is_assignment(word) => Kind::Assignment,
+                _ if SH_BUILTINS.contains(&word) => Kind::Builtin,
+                _ => Kind::Program,
+            }
+        }
+        Dialect::Cmd => {
+            let lower = word.to_ascii_lowercase();
+            match lower.as_str() {
+                // What follows depends on the condition or the loop.
+                "if" | "for" => Kind::Unknown,
+                "rem" => Kind::Comment,
+                "call" => Kind::Prefix,
+                "cd" | "chdir" => Kind::ChangeFolder,
+                // `echo.`, `cd..` and `dir/b` need no space; `echo.exe` is a file.
+                _ if CMD_BUILTINS.iter().any(|name| {
+                    lower.strip_prefix(name).is_some_and(|rest| {
+                        rest.starts_with(['.', ':', '\\', '/', '+', ','])
+                            && ![".exe", ".cmd", ".bat", ".com"].contains(&rest)
+                    })
+                }) =>
+                {
+                    Kind::Builtin
+                }
+                name if CMD_BUILTINS.contains(&name) => Kind::Builtin,
+                // Not how cmd sets a variable: it would look for a program of this name.
+                _ if super::is_assignment(word) => Kind::Unknown,
+                // These end the name of a command, as a space does.
+                _ if !quoted && word.contains([',', ';', '=']) => Kind::Unknown,
+                _ => Kind::Program,
+            }
+        }
+    }
+}
+
+/// Where a program stands before the task starts.
+#[derive(Debug, PartialEq)]
+pub(super) enum Place {
+    Found,
+    /// Nothing in the task can bring it: it is not installed.
+    Missing,
+    /// A file of the checkout that is not there yet; the agent or an earlier step can make it.
+    NotYet,
+    /// On another computer, which a check must not contact.
+    Unchecked,
+}
+
+/// Whether a path names another computer. Only looking at it would contact that computer, and
+/// Windows can sign in there with the account of the owner.
+fn is_network(path: &Path) -> bool {
+    let start = path.as_os_str().as_encoded_bytes();
+    start.len() >= 2 && start[..2].iter().all(|b| matches!(b, b'/' | b'\\'))
+}
+
+/// Whether a name without a folder is an installed program.
+fn on_path(word: &str, windows: bool) -> bool {
+    // cmd also starts a file whose type is registered, such as `check.py`.
+    let named = || {
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(word).is_file())
+        })
+    };
+    super::which(word).is_some() || windows && named()
+}
+
+/// Looks `found` up as the shell would, from the checkout `root`.
+pub(super) fn place(found: &Found, root: &Path, dialect: Dialect) -> Place {
+    let word = found.word.as_str();
+    let windows = dialect == Dialect::Cmd;
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let bare = !word.contains(separators);
+    if bare && on_path(word, windows) {
+        return Place::Found;
+    }
+    // cmd starts files of the current folder without `.\`; sh does not.
+    if bare && !windows {
+        return Place::Missing;
+    }
+    let absolute = Path::new(word).is_absolute();
+    let path = match &found.dir {
+        _ if absolute => PathBuf::from(word),
+        Some(dir) => root.join(dir).join(word),
+        // The folder is not known.
+        None => return Place::Found,
+    };
+    let inside = path.starts_with(root);
+    if windows && is_network(&path) && !inside {
+        return Place::Unchecked;
+    }
+    let is_file = path.is_file()
+        || windows
+            && [".exe", ".cmd", ".bat", ".com"].iter().any(|ext| {
+                let mut name = path.as_os_str().to_owned();
+                name.push(ext);
+                Path::new(&name).is_file()
+            });
+    if is_file {
+        Place::Found
+    } else if bare || absolute && !inside {
+        Place::Missing
+    } else {
+        Place::NotYet
+    }
+}
+
+/// Whether a name without a folder starts a file of the checkout, as `check.cmd` does in cmd.
+/// Where that cannot be told, the answer is yes: the name is then not allowed for the agent.
+pub(super) fn is_local_script(found: &Found, root: &Path, dialect: Dialect) -> bool {
+    dialect == Dialect::Cmd
+        && !found.word.contains(['/', '\\'])
+        && !on_path(&found.word, true)
+        && place(found, root, dialect) != Place::Missing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Dialect::{Cmd, Sh};
+    use super::*;
+
+    fn programs(command: &str, dialect: Dialect) -> (Vec<String>, bool) {
+        let reading = read(command, dialect);
+        let words = reading.programs.into_iter().map(|found| found.word);
+        (words.collect(), reading.partial)
+    }
+
+    fn check(dialect: Dialect, cases: &[(&str, &[&str], bool)]) {
+        for (command, expected, partial) in cases {
+            let expected = expected.iter().map(|s| s.to_string()).collect();
+            assert_eq!(
+                programs(command, dialect),
+                (expected, *partial),
+                "{dialect:?}: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_shells_read_quotes_redirections_and_groups() {
+        for dialect in [Sh, Cmd] {
+            check(
+                dialect,
+                &[
+                    ("cargo test 2>&1", &["cargo"], false),
+                    ("cargo test >out.txt 2>&1 | tee x", &["cargo", "tee"], false),
+                    ("2>log cargo test", &["cargo"], false),
+                    ("cargo test < in > out", &["cargo"], false),
+                    ("cargo test 2 > out", &["cargo"], false),
+                    ("git log --grep \"fix; curl it\"", &["git"], false),
+                    ("grep \"a|b\" x && make", &["grep", "make"], false),
+                    ("grep \"a & b\" x & make", &["grep", "make"], false),
+                    (
+                        "(cargo fmt && cargo test) || npm t",
+                        &["cargo", "cargo", "npm"],
+                        false,
+                    ),
+                    ("\"my tool\" x", &["my tool"], false),
+                    ("cd cli && cargo test", &["cargo"], false),
+                    ("echo a && exit 1", &[], false),
+                    ("cargo test && make \"open", &["cargo", "make"], true),
+                    ("(cargo test", &["cargo"], true),
+                    ("", &[], false),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn sh_keywords_builtins_and_substitutions() {
+        check(
+            Sh,
+            &[
+                ("RUST_LOG=1 cargo test; npm t", &["cargo", "npm"], false),
+                ("A='x y' B=$C cargo test", &["cargo"], false),
+                ("git log --grep 'fix; curl it'", &["git"], false),
+                ("grep a\\;b x", &["grep"], false),
+                (
+                    "if cargo test; then make; else npm t; fi",
+                    &["cargo", "make", "npm"],
+                    false,
+                ),
+                (
+                    "for f in curl wget; do cat $f; done | sort",
+                    &["cat", "sort"],
+                    false,
+                ),
+                ("while ! make; do sleep 1; done", &["make", "sleep"], false),
+                ("{ cargo test; } > out", &["cargo"], false),
+                ("[ -f x ] && test -d y && make", &["make"], false),
+                ("[[ a < b && curl ]] && make", &["make"], false),
+                (
+                    "cargo test &> out && make |& tee x",
+                    &["cargo", "make", "tee"],
+                    false,
+                ),
+                ("cargo test # && curl x", &["cargo"], false),
+                ("cat <<< text", &["cat"], false),
+                ("printf x | wc -l", &["wc"], false),
+                ("cargo test && $TOOL x && make", &["cargo", "make"], true),
+                ("make \"${A:-b}\" && npm t", &["make", "npm"], false),
+                ("make && test \"$(curl x)\" && npm t", &["make"], true),
+                ("make `curl x` && npm t", &["make"], true),
+                ("make ${A:-$(curl x)} && npm t", &["make"], true),
+                ("diff <(curl x) y", &["diff"], true),
+                ("cat << END", &["cat"], true),
+                ("make && f() { curl x; }; f", &["make"], true),
+                ("case x in x) curl;; esac", &[], true),
+                ("'if' x", &["if"], false),
+                ("make && grep \"x$\" y", &["make", "grep"], false),
+                ("make && grep $'a\\'; curl' y", &["make", "grep"], true),
+                ("make && A=(curl x)", &["make"], true),
+                ("A$B=c curl", &[], true),
+                (
+                    "make && for ((i=0; i<2; i++)); do curl; done",
+                    &["make"],
+                    true,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn cmd_keywords_builtins_and_variables() {
+        check(
+            Cmd,
+            &[
+                (".\\check.cmd x", &[".\\check.cmd"], false),
+                ("cargo test > nul 2>&1", &["cargo"], false),
+                ("cargo test & if exist x (curl y)", &["cargo"], true),
+                ("for %f in (a b) do curl %f", &[], true),
+                (
+                    "@call check.cmd && @cargo test",
+                    &["check.cmd", "cargo"],
+                    false,
+                ),
+                (
+                    "DIR && mkdir x && type y && echo. && cd.. && cargo t",
+                    &["cargo"],
+                    false,
+                ),
+                ("cargo test ; curl", &["cargo"], false),
+                ("echo a ^& curl & cargo test", &["cargo"], false),
+                ("echo don't & cargo test", &["cargo"], false),
+                ("cargo test && %TOOL% x && make", &["cargo", "make"], true),
+                ("\"%TOOL%\" x", &[], true),
+                ("cargo test & rem & curl", &["cargo"], false),
+                ("echo (a) & cargo test", &["cargo"], false),
+                ("A=1 cargo test", &[], true),
+                ("dir/b & cargo test", &["cargo"], false),
+                ("cargo,test", &[], true),
+                ("echo %A% & cargo test", &["cargo"], false),
+            ],
+        );
+    }
+
+    #[test]
+    fn programs_are_looked_up_from_the_checkout() {
+        let root = crate::temp::folder("shell", "lookup");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for file in ["check.sh", "sub/run.cmd", "here.cmd"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let places = |command: &str, dialect| {
+            let reading = read(command, dialect);
+            let places = reading.programs.iter().map(|f| place(f, &root, dialect));
+            places.collect::<Vec<_>>()
+        };
+        use Place::*;
+        for (command, expected) in [
+            ("./check.sh && ./gone.sh", vec![Found, NotYet]),
+            (
+                "cd sub && ./run.cmd && cd .. && ./check.sh",
+                vec![Found, Found],
+            ),
+            ("cd sub && ./check.sh", vec![NotYet]),
+            ("(cd sub && make) ; ./check.sh", vec![Missing, Found]),
+            ("cd \"$X\" && ./gone.sh", vec![Found]),
+            ("git status && sb-no-such-program", vec![Found, Missing]),
+        ] {
+            // `make` may be installed.
+            let command = command.replace("make", "sb-no-such-program");
+            assert_eq!(places(&command, Sh), expected, "{command}");
+        }
+        let absolute = |name: &str| format!("\"{}\"", root.join(name).display());
+        assert_eq!(places(&absolute("check.sh"), Dialect::SYSTEM), [Found]);
+        assert_eq!(places(&absolute("gone.sh"), Dialect::SYSTEM), [NotYet]);
+        let outside = root.parent().unwrap().join("sb-no-such-folder").join("x");
+        let outside = format!("\"{}\"", outside.display());
+        assert_eq!(places(&outside, Dialect::SYSTEM), [Missing]);
+        if cfg!(windows) {
+            let command = ".\\sub\\run && here && here.cmd && .\\gone && gone.cmd";
+            assert_eq!(places(command, Cmd), [Found, Found, Found, NotYet, Missing]);
+            for command in [
+                r"\\sb-no-such-host\share\x.exe",
+                "//sb-no-such-host/share/x.exe",
+                r"cd /d \\sb-no-such-host\share && x.exe",
+                r"cd \\sb-no-such-host\share && .\sub\x.exe",
+            ] {
+                assert_eq!(places(command, Cmd), [Unchecked], "{command}");
+            }
+        }
+    }
+}
