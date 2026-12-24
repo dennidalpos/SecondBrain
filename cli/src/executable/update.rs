@@ -11,8 +11,11 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// How long the dashboard of a build just installed may take before it is rolled back.
+const DASHBOARD_LIMIT: Duration = Duration::from_secs(120);
 
 fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     let mut name = exe.as_os_str().to_os_string();
@@ -23,15 +26,57 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
 /// Whether `name` is a backup that [`prepare`] names for the executable called `exe_name`:
 /// `<exe_name>.backup-<32 hex digits><EXE_SUFFIX>`.
 fn is_backup_name(exe_name: &str, name: &str) -> bool {
+    has_token(exe_name, name, ".backup-", env::consts::EXE_SUFFIX)
+}
+
+/// Whether `name` is `<exe_name><kind><32 hex digits><end>`.
+fn has_token(exe_name: &str, name: &str, kind: &str, end: &str) -> bool {
     name.strip_prefix(exe_name)
-        .and_then(|rest| rest.strip_prefix(".backup-"))
-        .and_then(|rest| rest.strip_suffix(env::consts::EXE_SUFFIX))
+        .and_then(|rest| rest.strip_prefix(kind))
+        .and_then(|rest| rest.strip_suffix(end))
         .is_some_and(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Removes what an update that was cut short left beside `exe`: the staged copy, on Windows in
+/// a folder of its own. Call it with the installation lock held, because a staged copy without
+/// it belongs to nobody. Only the exact names go, and a folder only once it is empty.
+fn remove_leftovers(exe: &Path) {
+    let (Some(dir), Some(exe_name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let end = if cfg!(windows) {
+        ".dir"
+    } else {
+        env::consts::EXE_SUFFIX
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().is_some_and(|name| {
+            [".stage-", ".restore-"]
+                .iter()
+                .any(|kind| has_token(exe_name, name, kind, end))
+        });
+        // The kind of the entry itself, so a link is neither.
+        let Some(kind) = entry.file_type().ok().filter(|_| ours) else {
+            continue;
+        };
+        let path = entry.path();
+        if cfg!(windows) && kind.is_dir() {
+            for file in ["payload.exe", "rejected.exe"] {
+                let _ = fs::remove_file(path.join(file));
+            }
+            let _ = fs::remove_dir(&path);
+        } else if !cfg!(windows) && kind.is_file() {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 /// Deletes older backups of `exe` after a successful update. Keeps `kept` (the backup just
 /// made) and the most recent other backup by modification time, which is when that build was
-/// installed. Only regular files named like a backup are touched; a file that cannot be removed
+/// installed. A copy of `kept`, which a rollback leaves on Windows, does not count as the other
+/// one. Only regular files named like a backup are touched; a file that cannot be removed
 /// (for example a previous build still running) is left for the next update. Returns how many
 /// were removed.
 fn prune_backups(exe: &Path, kept: &Path) -> usize {
@@ -62,10 +107,16 @@ fn prune_backups(exe: &Path, kept: &Path) -> usize {
         })
         .collect();
     older.sort_by(|a, b| b.cmp(a));
+    let kept = executable_bytes(kept);
+    let mut other = false;
     older
         .iter()
-        .skip(1)
-        .filter(|(_, path)| fs::remove_file(path).is_ok())
+        .filter(|(_, path)| {
+            let copy = kept.is_some() && executable_bytes(path) == kept;
+            let keep = !copy && !other;
+            other |= keep;
+            !keep && fs::remove_file(path).is_ok()
+        })
         .count()
 }
 
@@ -82,14 +133,99 @@ fn installation(running: &Path) -> Option<PathBuf> {
     (first == running.canonicalize().ok()?).then_some(first)
 }
 
+/// The source a checkout holds now.
+struct Source {
+    id: String,
+    /// The file changed last, and when, in nanoseconds since 1970.
+    latest: Option<(u128, PathBuf)>,
+}
+
+impl Source {
+    fn of(root: &Path) -> std::io::Result<Self> {
+        let cli = root.join("cli");
+        let mut latest = None;
+        for file in crate::source_id::source_files(&cli)? {
+            let changed = cli.join(&file).metadata()?.modified()?;
+            // A time before 1970 is older than any build.
+            let changed = changed.duration_since(UNIX_EPOCH).unwrap_or_default();
+            latest = latest.max(Some((changed.as_nanos(), file)));
+        }
+        Ok(Self {
+            id: crate::source_id::source_id(&cli)?,
+            latest,
+        })
+    }
+
+    /// The file that changed after `build` took its stamp. The compiler reads the files after
+    /// that, so the build can hold other code than its identity says, even when the file was
+    /// put back since. A stamp of whole seconds comes from `SOURCE_DATE_EPOCH` and does not
+    /// tell when the build was made.
+    fn changed_after(&self, build: &Build) -> Option<&Path> {
+        let (changed, file) = self.latest.as_ref()?;
+        (!build.stamp.is_multiple_of(1_000_000_000) && *changed > build.stamp)
+            .then_some(file.as_path())
+    }
+
+    /// Whether `build` was made from this source.
+    fn made(&self, build: &Build) -> bool {
+        build.source == self.id && self.changed_after(build).is_none()
+    }
+}
+
+/// The builds that the trusted updater of an installation leaves alone.
+pub(super) struct Held {
+    rejected: Vec<String>,
+    root: Option<PathBuf>,
+    /// The source of the trusted checkout, when a build of it may be installed now.
+    source: std::cell::OnceCell<Option<Source>>,
+}
+
+impl Held {
+    /// For the installation `exe`. One without a readable consent holds nothing back.
+    pub(super) fn of(exe: Option<&Path>) -> Self {
+        let consent = exe.and_then(|exe| {
+            let root = consent::get(exe).ok()??;
+            Some((root, consent::rejected(exe).ok()?))
+        });
+        let (root, rejected) = consent.unzip();
+        Self {
+            rejected: rejected.unwrap_or_default(),
+            root,
+            source: Default::default(),
+        }
+    }
+
+    /// Whether `build` was rolled back because it did not start.
+    pub(super) fn failed(&self, build: &Build) -> bool {
+        self.rejected.contains(&build.id())
+    }
+
+    /// Whether `build`, at the canonical `path`, is one of the trusted checkout that waits for a
+    /// commit or a new build.
+    pub(super) fn waits(&self, path: &Path, build: &Build) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        path.starts_with(root.join("cli/target"))
+            && !self
+                .source
+                .get_or_init(|| match uncommitted(root) {
+                    None => Source::of(root).ok(),
+                    Some(_) => None,
+                })
+                .as_ref()
+                .is_some_and(|source| source.made(build))
+    }
+}
+
 /// Builds in the checkout's target folders that may replace `installed`: the latest version
 /// first, then a release build before a debug one, then the newest. With `source`, only builds
-/// of that source identity.
+/// made from it.
 fn candidates(
     root: &Path,
     installed: &Build,
     rejected: &[String],
-    source: Option<&str>,
+    source: Option<&Source>,
 ) -> Vec<(Build, Vec<u8>)> {
     // A Git remote URL or a build marker alone does not grant trust.
     // Keep symlinks and junctions outside the designated build paths out of the update.
@@ -108,7 +244,7 @@ fn candidates(
             // A build that already failed to start was rolled back; do not try it again.
             (build.replaces(installed)
                 && !rejected.contains(&build.id())
-                && source.is_none_or(|source| build.source == source))
+                && source.is_none_or(|source| source.made(&build)))
             .then_some((build, bytes))
         })
         .collect();
@@ -121,7 +257,8 @@ fn candidates(
 }
 
 /// Why the trusted checkout may not supply a build now: the files a build is made from (`cli/`
-/// and the bundled skills) have uncommitted changes, or Git cannot confirm that they have none.
+/// and the bundled skills) have uncommitted changes, or Git cannot confirm that they have none,
+/// as in a folder that an outer repository ignores.
 /// A build from such a tree carries code nobody has committed or reviewed yet.
 fn uncommitted(root: &Path) -> Option<String> {
     let output = crate::git::command()
@@ -139,8 +276,19 @@ fn uncommitted(root: &Path) -> Option<String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
+    let tracked = || {
+        crate::git::command()
+            .arg("-C")
+            .arg(root)
+            .args(["ls-files", "--error-unmatch", "--", "cli/Cargo.toml"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
     match output {
-        Ok(output) if output.status.success() => {
+        Ok(output) if output.status.success() && tracked() => {
             let changes = output
                 .stdout
                 .split(|&b| b == b'\n')
@@ -250,12 +398,15 @@ fn check_version(staged: &Path, build: &Build) -> Result<()> {
     Ok(())
 }
 
+/// Stages the best build that can run. A build that fails its version check before that is
+/// named in `skipped`.
 fn prepare(
     exe: &Path,
     root: &Path,
     installed: &Build,
     rejected: &[String],
-    source: &str,
+    source: &Source,
+    skipped: &mut String,
 ) -> Result<Option<(Staged, Build, PathBuf)>> {
     let mut failure = None;
     for (build, bytes) in candidates(root, installed, rejected, Some(source)) {
@@ -268,6 +419,15 @@ fn prepare(
         )
         .context("staging the newer executable")?;
         if let Err(error) = check_version(&staged.path, &build) {
+            skipped.push_str(&format!(
+                "Skipped SecondBrain {} in {}: {error:#}.\n",
+                build.label(),
+                if build.is_release() {
+                    "cli/target/release"
+                } else {
+                    "cli/target/debug"
+                }
+            ));
             failure.get_or_insert(error);
             continue;
         }
@@ -419,6 +579,7 @@ fn start_installed(
         .open(sibling(exe, ".sb-update-lock"))
         .context("opening the installation lock")?;
     lock.lock().context("locking the installation")?;
+    remove_leftovers(exe);
     if forget {
         consent::forget(exe)?;
         return Ok(Started::Shown(format!(
@@ -460,21 +621,37 @@ fn start_installed(
     // uncommitted changes, and a build of other source (made before the changes were discarded,
     // or before the last checkout) is never installed.
     let newer = candidates(&root, &installed, &rejected, None);
-    let mut source = String::new();
+    let mut source = None;
     let reason = if newer.is_empty() {
         None
     } else if let Some(reason) = uncommitted(&root) {
         Some(reason)
     } else {
-        match crate::source_id::source_id(&root.join("cli")) {
-            Ok(id) if newer.iter().any(|(build, _)| build.source == id) => {
-                source = id;
+        match Source::of(&root) {
+            Ok(current) if newer.iter().any(|(build, _)| current.made(build)) => {
+                source = Some(current);
                 None
             }
-            Ok(id) => Some(format!(
-                "no newer build in {} was made from its committed source (source {id})",
-                root.display()
-            )),
+            Ok(current) => Some(
+                match newer
+                    .iter()
+                    .filter(|(build, _)| build.source == current.id)
+                    .find_map(|(build, _)| current.changed_after(build))
+                {
+                    Some(file) => format!(
+                        "{} changed after the newer build started, which can hold other code than was committed",
+                        crate::portable::plain(&root)
+                            .join("cli")
+                            .join(file)
+                            .display()
+                    ),
+                    None => format!(
+                        "no newer build in {} was made from its committed source (source {})",
+                        root.display(),
+                        current.id
+                    ),
+                },
+            ),
             Err(error) => Some(format!(
                 "the source files of {} cannot be read ({error})",
                 root.display()
@@ -507,9 +684,14 @@ fn start_installed(
     let mut skipped = String::new();
     let mut failure: Option<anyhow::Error> = None;
     loop {
-        let prepared = match prepare(exe, &root, &installed, &rejected, &source) {
-            Ok(prepared) => prepared,
-            Err(error) => return Err(failure.unwrap_or(error)),
+        let prepared = match &source {
+            None => None,
+            Some(source) => {
+                match prepare(exe, &root, &installed, &rejected, source, &mut skipped) {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Err(failure.unwrap_or(error)),
+                }
+            }
         };
         let Some((staged, build, backup)) = prepared else {
             if let Some(failure) = failure {
@@ -535,15 +717,18 @@ fn start_installed(
             build.label(),
             crate::portable::plain(&backup).display()
         );
-        match launch(
-            exe,
-            cwd,
-            home,
-            details,
-            &lock,
-            message,
-            Some((&build, &backup)),
-        )? {
+        // Until the dashboard is there, this is the only place that names the backup.
+        crate::style::eprint(&format!(
+            "Starting SecondBrain {}. The previous build is in {}\n",
+            build.label(),
+            crate::portable::plain(&backup).display()
+        ));
+        let rollback = Rollback {
+            build: &build,
+            backup: &backup,
+            limit: DASHBOARD_LIMIT,
+        };
+        match launch(exe, cwd, home, details, &lock, message, Some(rollback))? {
             Ok(mut out) => {
                 // Prune under the lock, and only while this build is still the installed one:
                 // a start that replaced it meanwhile may still need its own backup to roll back.
@@ -562,22 +747,71 @@ fn start_installed(
                 // The previous build is back in place. Remember this one so neither this nor
                 // a later start launches it again, and try the next eligible build.
                 consent::reject(exe, &build.id())?;
-                rejected.push(build.id());
                 skipped.push_str(&format!(
                     "Skipped SecondBrain {}: {error:#}. The previous build was restored, and this build will not be tried again.\n",
                     build.label()
                 ));
-                failure = Some(error.context(format!(
+                let error = error.context(format!(
                     "{} was rolled back and will not be tried again",
                     build.label()
-                )));
+                ));
+                // The lock was free while the dashboard ran: the trust can have been taken back
+                // or given to another checkout.
+                if consent::get(exe)?.as_ref() != Some(&root) {
+                    return Err(error);
+                }
+                rejected = consent::rejected(exe)?;
+                failure = Some(error);
             }
         }
     }
 }
 
+/// An update that [`launch`] undoes when the dashboard of the new build fails.
+struct Rollback<'a> {
+    build: &'a Build,
+    /// Where the previous build is.
+    backup: &'a Path,
+    /// How long the dashboard may take.
+    limit: Duration,
+}
+
+/// Waits until `child` ends and its output is read, for at most `limit`; then it is stopped.
+fn output_within(mut child: Child, limit: Duration) -> Result<(ExitStatus, Vec<u8>)> {
+    use std::io::Read;
+    let deadline = Instant::now() + limit;
+    let mut stdout = child.stdout.take().context("reading the new build")?;
+    let (sender, output) = std::sync::mpsc::channel();
+    // Not joined: a program that the child left behind can keep the pipe open.
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+    });
+    let late = || {
+        format!(
+            "the updated build did not show its dashboard within {} seconds",
+            limit.as_secs()
+        )
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(late());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    let bytes = output.recv_timeout(left).with_context(late)??;
+    Ok((status, bytes))
+}
+
 /// Starts the dashboard from `exe`. The outer error is fatal; the inner one is a dashboard that
-/// failed to start, after `rollback` (the update and the previous build's backup) is undone.
+/// failed to start or took too long, after `rollback` is undone. Without one there is no time
+/// limit, because nothing would be put back.
 fn launch(
     exe: &Path,
     cwd: &Path,
@@ -585,7 +819,7 @@ fn launch(
     details: bool,
     lock: &fs::File,
     mut message: String,
-    rollback: Option<(&Build, &Path)>,
+    rollback: Option<Rollback>,
 ) -> Result<Result<String>> {
     let mut args = Vec::<OsString>::new();
     if let Some(home) = home {
@@ -605,7 +839,7 @@ fn launch(
     let child = match child {
         Ok(child) => child,
         Err(error) => {
-            if let Some((_, backup)) = rollback {
+            if let Some(Rollback { backup, .. }) = rollback {
                 restore(exe, backup).with_context(|| {
                     format!(
                         "launch failed ({error}); restore from {}",
@@ -617,22 +851,27 @@ fn launch(
         }
     };
     lock.unlock()?;
-    let outcome = child
-        .wait_with_output()
+    let output = match &rollback {
+        Some(rollback) => output_within(child, rollback.limit),
+        None => child
+            .wait_with_output()
+            .map(|output| (output.status, output.stdout))
+            .map_err(Into::into),
+    };
+    let outcome = output
         .context("waiting for the updated executable")
-        .and_then(|output| {
-            let out = String::from_utf8_lossy(&output.stdout);
+        .and_then(|(status, stdout)| {
+            let out = String::from_utf8_lossy(&stdout);
             ensure!(
-                output.status.success(),
-                "updated build exited with {}: {}",
-                output.status,
+                status.success(),
+                "updated build exited with {status}: {}",
                 out.trim()
             );
             message.push_str(&out);
             Ok(message)
         });
     match (outcome, rollback) {
-        (Err(error), Some((build, backup))) => {
+        (Err(error), Some(Rollback { build, backup, .. })) => {
             lock.lock()
                 .context("locking the installation for rollback")?;
             if file_build(exe).as_ref() != Some(build) {
@@ -656,7 +895,7 @@ fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
 
     #[test]
     fn backup_names_need_the_exact_shape() {
@@ -702,6 +941,10 @@ mod tests {
         let release = build(&marker(3, "release"));
         let debug = build(&marker(5, "debug"));
         let found = |installed: &Build, rejected: &[String]| -> Vec<Build> {
+            let source = Source {
+                id: source.clone(),
+                latest: None,
+            };
             candidates(&root, installed, rejected, Some(&source))
                 .into_iter()
                 .map(|(build, _)| build)
@@ -729,7 +972,8 @@ mod tests {
                 "sb{suffix}.backup-{}{suffix}",
                 format!("{n:x}").repeat(32)
             ));
-            let file = fs::File::create(&path).unwrap();
+            let mut file = fs::File::create(&path).unwrap();
+            write!(file, "build {n}").unwrap();
             let when = SystemTime::now() - Duration::from_secs(age_days * 86_400);
             file.set_modified(when).unwrap();
             path
@@ -748,6 +992,103 @@ mod tests {
         assert!(!middle.exists() && !oldest.exists());
         assert!(unrelated.exists() && exe.exists());
         assert_eq!(prune_backups(&exe, &new), 0, "nothing left to remove");
+
+        // A rollback leaves a copy of the installed build, newer than the only older build.
+        fs::write(&previous, "older").unwrap();
+        fs::write(&new, "installed").unwrap();
+        let copy = backup(5, 1);
+        fs::write(&copy, "installed").unwrap();
+        assert_eq!(prune_backups(&exe, &new), 1);
+        assert!(new.exists() && previous.exists() && !copy.exists());
+    }
+
+    #[test]
+    fn only_the_files_of_an_interrupted_update_are_removed() {
+        let dir = crate::temp::folder("update", "leftovers");
+        let suffix = env::consts::EXE_SUFFIX;
+        let exe = dir.join(format!("sb{suffix}"));
+        fs::write(&exe, "current").unwrap();
+        let staged: Vec<_> = ["stage", "restore"]
+            .into_iter()
+            .map(|kind| {
+                let path = sibling(&exe, &format!(".{kind}-{}{suffix}", unique_token()));
+                stage(&exe, path, b"new").unwrap()
+            })
+            .collect();
+        let token = "0123456789abcdef".repeat(2);
+        let mut kept = vec![
+            format!("sb{suffix}"),
+            format!("sb{suffix}.backup-{token}{suffix}"),
+            format!("sb{suffix}.stage-{}{suffix}", &token[1..]),
+            format!("sb{suffix}.stage-{token}.txt"),
+            format!("other{suffix}.stage-{token}{suffix}"),
+        ];
+        for name in &kept[1..] {
+            fs::write(dir.join(name), "keep").unwrap();
+        }
+        // A folder with a file of someone else stays, with that file.
+        let end = if cfg!(windows) { ".dir" } else { suffix };
+        let folder = format!("sb{suffix}.stage-{token}{end}");
+        fs::create_dir(dir.join(&folder)).unwrap();
+        fs::write(dir.join(&folder).join("notes.txt"), "keep").unwrap();
+        kept.push(folder.clone());
+
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), kept.len() + 2);
+        remove_leftovers(&exe);
+        #[cfg(windows)]
+        {
+            // The folders are still open here, as in a process that is updating.
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), kept.len() + 2);
+            let closed = sibling(&exe, &format!(".stage-{}.dir", unique_token()));
+            fs::create_dir(&closed).unwrap();
+            fs::write(closed.join("payload.exe"), "new").unwrap();
+            fs::write(closed.join("rejected.exe"), "new").unwrap();
+            remove_leftovers(&exe);
+            assert!(!closed.exists());
+        }
+        #[cfg(not(windows))]
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), kept.len());
+        drop(staged);
+        assert!(kept.iter().all(|name| dir.join(name).exists()));
+        assert!(dir.join(folder).join("notes.txt").exists());
+    }
+
+    #[test]
+    fn a_source_file_changed_after_the_stamp_is_named() {
+        let root = crate::temp::folder("update", "changed");
+        fs::create_dir_all(root.join("cli")).unwrap();
+        fs::write(root.join("cli/Cargo.toml"), "").unwrap();
+        commit_source(&root);
+        let at = |file: &str, seconds: u64| {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(root.join(file))
+                .unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        };
+        for file in crate::source_id::source_files(&root.join("cli")).unwrap() {
+            at(&Path::new("cli").join(file).display().to_string(), 1000);
+        }
+        at("cli/src/main.rs", 2000);
+        let source = Source::of(&root).unwrap();
+        let build = |stamp: u128| {
+            let marker = format!(
+                "SB_BUILD_V1|1.0.0|{stamp}|{}|END_SB_BUILD|debug|",
+                source.id
+            );
+            Build::in_bytes(marker.as_bytes()).unwrap()
+        };
+        let main = Path::new("src").join("main.rs");
+        for (stamp, changed) in [
+            (1_999_999_999_999, Some(main.as_path())),
+            (2_000_000_000_001, None),
+            // From SOURCE_DATE_EPOCH.
+            (1_500_000_000_000, None),
+        ] {
+            assert_eq!(source.changed_after(&build(stamp)), changed, "{stamp}");
+            assert_eq!(source.made(&build(stamp)), changed.is_none(), "{stamp}");
+        }
     }
 
     /// A new folder with an installed `sb` (content `old`) and a staged build (content `new`).
@@ -929,6 +1270,13 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        // Git reports no change in files that it does not know, as in a folder an outer
+        // repository ignores.
+        fs::write(root.join("cli/Cargo.toml"), "").unwrap();
+        fs::write(root.join(".gitignore"), "cli/\n").unwrap();
+        let unknown = uncommitted(&root).unwrap();
+        assert!(unknown.contains("Git cannot confirm"), "{unknown}");
+        commit_source(&root);
         fs::write(root.join("notes.txt"), "").unwrap();
         fs::write(root.join("cli/target/sb"), "").unwrap();
         assert_eq!(uncommitted(&root), None);
@@ -1097,8 +1445,9 @@ mod tests {
         assert!(consent::get(exe).unwrap().is_none());
     }
 
+    /// The stamp is one of `SOURCE_DATE_EPOCH`, so the age of the source files does not matter.
     fn marker(version: &str, stamp: u8, source: &str) -> String {
-        format!("SB_BUILD_V1|{version}|{stamp}|{source}|END_SB_BUILD|debug|")
+        format!("SB_BUILD_V1|{version}|{stamp}000000000|{source}|END_SB_BUILD|debug|")
     }
 
     #[test]
@@ -1134,11 +1483,32 @@ mod tests {
 
         // The right source, but not a program: it never replaces the installed build.
         write_executable(&candidate, &marker("99.0.0", 1, &id));
+        // What an interrupted update left is removed on the way.
+        let end = if cfg!(windows) { ".dir" } else { "" };
+        let left = sibling(exe, &format!(".stage-{}{end}", unique_token()));
+        if cfg!(windows) {
+            fs::create_dir(&left).unwrap();
+        } else {
+            fs::write(&left, "").unwrap();
+        }
         failure(run(None));
         assert_eq!(fs::read_to_string(exe).unwrap(), MARKER);
         assert!(consent::rejected(exe).unwrap().is_empty());
         let left = fs::read_dir(dir.join("bin")).unwrap().count();
         assert_eq!(left, 2, "only the installation and its lock stay");
+
+        // The start screen treats the same builds as the updater does.
+        let build = |source: &str| Build::in_bytes(marker("99.0.0", 1, source).as_bytes()).unwrap();
+        let held = Held::of(Some(exe));
+        let other = dir.join("elsewhere");
+        assert!(!held.waits(&candidate, &build(&id)));
+        assert!(held.waits(&candidate, &build(&"b".repeat(16))));
+        assert!(!held.waits(&other, &build(&"b".repeat(16))));
+        assert!(!Held::of(None).waits(&candidate, &build(&"b".repeat(16))));
+        consent::reject(exe, &build(&id).id()).unwrap();
+        assert!(!held.failed(&build(&id)) && Held::of(Some(exe)).failed(&build(&id)));
+        fs::write(checkout.join("cli/src/main.rs"), "changed").unwrap();
+        assert!(Held::of(Some(exe)).waits(&candidate, &build(&id)));
     }
 
     #[test]
@@ -1157,24 +1527,39 @@ mod tests {
             let args: Vec<_> = std::env::args().skip(1).collect();
             if args == ["--version"] {
                 println!("sb 99.0.0");
+            } else if std::path::Path::new("hang").exists() {
+                std::thread::sleep(std::time::Duration::from_secs(60));
             } else if std::path::Path::new("fail").exists() {
+                if std::path::Path::new("revoke").exists() {
+                    std::fs::write("ready", "").unwrap();
+                } else if std::path::Path::new("ready").exists() {
+                    std::fs::write("second", "").unwrap();
+                }
+                if std::path::Path::new("revoke").exists() {
+                    while std::path::Path::new("revoke").exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
                 println!("broken dashboard");
                 std::process::exit(9);
             } else {
                 let color = std::env::var("SB_COLOR").unwrap_or_default();
                 println!("dashboard {} color={color}", args.join(" "));
             }
-        }"#
-        .replace("MARKER", &marker("99.0.0", 1, &id));
+        }"#;
         let source = dir.join("candidate.rs");
-        fs::write(&source, code).unwrap();
-        let output = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .arg(crate::portable::plain(&source))
-            .arg("-o")
-            .arg(crate::portable::plain(&candidate))
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
+        let compile = |stamp, exe: &Path| {
+            let code = code.replace("MARKER", &marker("99.0.0", stamp, &id));
+            fs::write(&source, code).unwrap();
+            let output = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg(crate::portable::plain(&source))
+                .arg("-o")
+                .arg(crate::portable::plain(exe))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        compile(1, &candidate);
         let home = dir.join("home");
         let run = |requested: Option<&Path>| {
             start_installed(exe, exe, &dir, Some(&home), true, requested, false)
@@ -1203,6 +1588,53 @@ mod tests {
         // The process that installed it is still the previous build: it shows the new one's.
         let screen = shown(run(None));
         assert!(screen.starts_with("dashboard --home"), "{screen}");
+
+        // A dashboard that does not end is stopped, and the previous build comes back.
+        fs::write(dir.join("hang"), "").unwrap();
+        let backup = sibling(exe, ".kept");
+        write_executable(&backup, MARKER);
+        let lock = fs::File::create(dir.join("lock")).unwrap();
+        lock.lock().unwrap();
+        let build = file_build(exe).unwrap();
+        let rollback = Rollback {
+            build: &build,
+            backup: &backup,
+            limit: Duration::from_millis(300),
+        };
+        let started = Instant::now();
+        let error = launch(exe, &dir, None, false, &lock, String::new(), Some(rollback))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("did not show its dashboard within"),
+            "{error:#}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(fs::read_to_string(exe).unwrap(), MARKER);
+        fs::remove_file(dir.join("hang")).unwrap();
+
+        // The trust is taken back while the new build starts: no other build is tried.
+        fs::write(dir.join("fail"), "").unwrap();
+        fs::write(dir.join("revoke"), "").unwrap();
+        let release = checkout.join("cli/target/release");
+        fs::create_dir(&release).unwrap();
+        compile(2, &release.join(candidate.file_name().unwrap()));
+        consent::set(exe, &checkout).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !dir.join("ready").exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                consent::forget(exe).unwrap();
+                fs::remove_file(dir.join("revoke")).unwrap();
+            });
+            let error = failure(run(None));
+            assert!(error.contains("was rolled back"), "{error}");
+        });
+        assert!(dir.join("ready").exists() && !dir.join("second").exists());
+        assert_eq!(fs::read_to_string(exe).unwrap(), MARKER);
+        assert!(consent::get(exe).unwrap().is_none());
     }
 
     #[test]
@@ -1215,7 +1647,12 @@ mod tests {
         let backup = sibling(exe, ".backup");
         let own = Build::in_bytes(MARKER.as_bytes()).unwrap();
         let other = Build::in_bytes(marker("99.0.0", 1, &"c".repeat(16)).as_bytes()).unwrap();
-        let run = |rollback| {
+        let run = |rollback: Option<(&Build, &Path)>| {
+            let rollback = rollback.map(|(build, backup)| Rollback {
+                build,
+                backup,
+                limit: DASHBOARD_LIMIT,
+            });
             // A failure can leave the lock held, so each launch gets a handle of its own.
             let lock = fs::File::create(dir.join("lock")).unwrap();
             lock.lock().unwrap();

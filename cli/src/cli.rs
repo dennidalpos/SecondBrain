@@ -712,16 +712,24 @@ fn check(
 fn launch_for(home: &Home, custom_home: bool) -> Result<mcp_install::Launch> {
     let exe = std::env::current_exe()?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
-    let mut command = exe.display().to_string();
-    if let Some(stripped) = command.strip_prefix(r"\\?\") {
-        command = stripped.to_string();
-    }
+    let command = crate::portable::plain(&exe).display().to_string();
     let sb_home = if custom_home {
         Some(std::path::absolute(&home.root)?.display().to_string())
     } else {
         None
     };
     Ok(mcp_install::Launch { command, sb_home })
+}
+
+/// `done`, what was done with the Claude Code registration, and then the change of its
+/// permission rules. When that fails, the error still says what was done.
+fn with_allow_rules(done: String, dirs: &mcp_install::Dirs, add: bool) -> Result<String> {
+    match mcp_install::claude_allow(dirs, add) {
+        Ok(rules) => Ok(done + &rules),
+        Err(error) => Err(error.context(format!(
+            "{done}The permission rules in the Claude Code settings were not changed"
+        ))),
+    }
 }
 
 /// Accepted values for options kept as text, so clap lists them in errors and suggests the
@@ -1019,6 +1027,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 TaskCmd::Prepare { id } => crate::prepare::run(
                     &d,
                     id,
+                    crate::checkpoint::location(cwd, repo.as_deref()),
                     &mut std::io::stdin().lock(),
                     &mut crate::style::Shown {
                         terminal: std::io::stderr().is_terminal(),
@@ -1469,9 +1478,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             match cmd {
                 McpCmd::Install { client, no_allow } => {
                     let client = mcp_install::choose(client.as_deref())?;
-                    let mut text = mcp_install::install(&client, &dirs, &launch)?;
+                    let text = mcp_install::install(&client, &dirs, &launch)?;
                     if client.id == "claude-code" && !no_allow {
-                        text.push_str(&mcp_install::claude_allow(&dirs, true)?);
+                        return with_allow_rules(text, &dirs, true);
                     }
                     Ok(text)
                 }
@@ -1480,9 +1489,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 }
                 McpCmd::Uninstall { client } => {
                     let client = mcp_install::choose(client.as_deref())?;
-                    let mut text = mcp_install::uninstall(&client, &dirs)?;
+                    let text = mcp_install::uninstall(&client, &dirs)?;
                     if client.id == "claude-code" {
-                        text.push_str(&mcp_install::claude_allow(&dirs, false)?);
+                        return with_allow_rules(text, &dirs, false);
                     }
                     Ok(text)
                 }
@@ -1515,6 +1524,32 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn a_failed_change_of_the_rules_still_tells_what_was_done() {
+        let home = crate::temp::folder("cli", "rules");
+        let dirs = mcp_install::Dirs {
+            config: home.join("config"),
+            local: None,
+            overrides: Default::default(),
+            home,
+        };
+        let path = mcp_install::claude_settings_path(&dirs);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ // mine\n}").unwrap();
+        for add in [true, false] {
+            let error = with_allow_rules("Added it.\n".into(), &dirs, add).unwrap_err();
+            let text = format!("{error:#}");
+            assert!(
+                text.starts_with("Added it.\nThe permission rules")
+                    && text.contains("settings.json"),
+                "{text}"
+            );
+        }
+        std::fs::write(&path, "{}").unwrap();
+        let text = with_allow_rules("Added it.\n".into(), &dirs, true).unwrap();
+        assert!(text.starts_with("Added it.\nPre-approved"), "{text}");
+    }
 
     /// The command paths, without `sb`, that have a `--json` option.
     fn json_commands(command: &clap::Command, path: &[String], found: &mut Vec<Vec<String>>) {

@@ -107,7 +107,8 @@ pub(crate) struct StartupHealth {
     pub current_tasks: Range<usize>,
     pub mcp_issues: usize,
     pub has_block: bool,
-    pub agents: Vec<&'static mcp_install::Client>,
+    /// The names of the registered clients, with a remark for an entry that does not start.
+    pub agents: Vec<String>,
 }
 
 /// Check managed files in recorded checkouts and the task files of the current repository.
@@ -898,14 +899,19 @@ fn mcp(
     opts: &Options,
     executable: Option<&executable::Status>,
     cx: &mut Ctx,
-) -> Vec<&'static mcp_install::Client> {
+) -> Vec<String> {
     let mut agents = Vec::new();
     for client in mcp_install::CLIENTS {
-        let Some((command, sb_home)) = mcp_install::registered(client, opts.dirs, opts.external)
-        else {
+        let Some(found) = mcp_install::registration(client, opts.dirs, opts.external) else {
             continue;
         };
-        agents.push(client);
+        let (command, sb_home) = (found.command, found.home);
+        let name = client.name.split(" (").next().unwrap_or(client.name);
+        agents.push(if found.disabled {
+            format!("{name} (disabled)")
+        } else {
+            name.to_string()
+        });
         let scope = format!("mcp {}", client.id);
         let mut problems = Vec::new();
         let bare = !command.contains(['/', '\\']);
@@ -913,7 +919,10 @@ fn mcp(
         if bad_command {
             problems.push(format!("the command {command} does not exist"));
         }
-        if executable.is_some_and(|status| status.older_registration(Path::new(&command))) {
+        let older = executable.is_some_and(|status| status.older_registration(Path::new(&command)));
+        if older && found.scope.is_some() {
+            problems.push(format!("{command} is an older SecondBrain build"));
+        } else if older {
             cx.manual(&scope, format!("{command} points to an older SecondBrain build; run `sb mcp install --client {}` using the newer executable and restart the client", client.id));
         }
         let mut bad_home = false;
@@ -931,7 +940,13 @@ fn mcp(
                 );
             }
         }
-        let repairs = !problems.is_empty();
+        if let Some(place) = &found.scope
+            && !problems.is_empty()
+        {
+            cx.manual(&scope, other_scope(&problems, place));
+        }
+        // A new entry of the user would leave the broken one, which comes first, as it is.
+        let repairs = !problems.is_empty() && found.scope.is_none();
         if repairs {
             let text = format!(
                 "{}; run `sb mcp install --client {}` and restart the client",
@@ -955,6 +970,15 @@ fn mcp(
         }
     }
     agents
+}
+
+/// The finding for a broken entry in the `place` configuration of Claude Code.
+fn other_scope(problems: &[String], place: &str) -> String {
+    format!(
+        "{}; Claude Code has this entry in its {place} configuration, which sb does not change: correct it there, or run `claude mcp remove {} -s {place}` in that folder",
+        problems.join("; "),
+        mcp_install::SERVER
+    )
 }
 
 /// Reports missing Claude Code allow rules; never writes them, since they are permission

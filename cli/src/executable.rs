@@ -168,6 +168,8 @@ pub(crate) struct Status {
     build: Build,
     first_on_path: Option<(PathBuf, Option<Build>)>,
     newer: Option<(PathBuf, Build)>,
+    /// A newer build that this installation rolled back because it did not start.
+    failed: Option<(PathBuf, Build)>,
 }
 
 impl Status {
@@ -189,6 +191,8 @@ impl Status {
         let mut seen = HashSet::new();
         let mut winner = build.clone();
         let mut newer = None;
+        let mut failed = None;
+        let mut held = None;
         let mut first_on_path = None;
         for (path, from_path) in on_path
             .map(|p| (p, true))
@@ -217,6 +221,16 @@ impl Status {
                 && candidate.newer_than(&build)
                 && candidate.compare(&winner).is_gt()
             {
+                // A build the trusted updater does not install is no reason to wait for it.
+                let held =
+                    held.get_or_insert_with(|| update::Held::of(resolved_running.as_deref()));
+                if held.failed(&candidate) {
+                    failed = Some((path, candidate));
+                    continue;
+                }
+                if held.waits(&resolved, &candidate) {
+                    continue;
+                }
                 winner = candidate.clone();
                 newer = Some((path, candidate));
             }
@@ -226,6 +240,7 @@ impl Status {
             build,
             first_on_path,
             newer,
+            failed,
         }
     }
 
@@ -276,6 +291,9 @@ impl Status {
             {
                 text.push_str("  To run this build by name, update the earlier sb on PATH or invoke this executable by its full path.\n");
             }
+        }
+        if let Some((path, build)) = &self.failed {
+            text.push_str(&format!("- Not used    {} [{}]\n  This newer build did not start and was rolled back. Build again, or run `sb start --update-from <checkout>` to try it once more.\n", path.display(), build.label()));
         }
         if let Some((path, build)) = &self.newer {
             text.push_str(&format!("- Newer build  {} [{}]\n  Run the newer executable by full path with the `start` argument. Managed file repairs are paused.\n", path.display(), build.label()));

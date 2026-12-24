@@ -37,6 +37,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb rules sync` updates the other repositories when it cannot write one of the files, then ends with an error that names it. Before, it stopped at the first one.
 - `sb rules show --repo` refuses an unknown repository. Before, it showed only the general rules.
 - `sb import` keeps lines such as `@Override` inside a fenced code block. Before, it dropped them as pointers to a file.
+- `sb run` follows `cd..`, `cd /d`, `pushd`, a drive such as `D:` and a folder name with spaces in a Windows acceptance command. Before, it looked for the programs after them in the wrong folder: it could skip the task on every run, or let the agent run a script of the repository without asking.
+- Interpreters named with a version or as a Windows launcher, such as `node20`, `php8.3` or `npx.cmd`, and `git.cmd` are left out of the programs that the agent may run without asking. `--allow-cmd` allows one.
+- `declare`, `let` and `typeset` in an acceptance command are read as commands of the shell. Before, a task that used one was skipped because of a missing program.
+- When a post-checkout hook fails after `sb run` made its branch, the error names that branch and how to go back. Before, the checkout stayed on the new branch without a word about it.
+- `sb task prepare` compares the programs it shows with the checkout, as `sb run` does. Before, on Windows it could list a script of the repository that `sb run` leaves out.
+- A checkpoint that was killed while it saved a stash no longer leaves the unfinished patch in the dossier: the next capture of that repository removes it.
+- `sb mcp install`, `sb mcp align`, `sb mcp uninstall` and `sb doctor --fix` keep the line endings and the byte order mark of a Codex configuration, and do not write a file that is already right. Before, one change turned every CRLF into LF, also inside strings.
+- `sb mcp install` and `sb mcp uninstall` name your own Claude Code rules, such as `mcp__secondbrain__*`, that also approve the tools for which Claude Code should ask. Before, the output said that it still asks for them.
+- `sb mcp install`, `sb mcp align` and `sb start` say when the Codex entry has `enabled = false`. Before, it looked like a working registration.
+- `sb doctor` reports a broken Claude Code entry in the project or local configuration for you to correct. Before, `--fix` added a user entry beside it, which Claude Code does not use there.
+- `sb doctor` and `sb start` find a registration in a Gemini CLI settings file with comments.
+- When the permission rules of Claude Code cannot be changed, `sb mcp install` and `sb mcp uninstall` still say what they did with the registration, and a settings file that another program changed meanwhile is left alone.
+- `sb start` no longer pauses the repairs of managed files because of a build that the trusted updater does not install: one that was rolled back, or one of the trusted checkout that waits for a commit or a new build.
+- The trusted updater refuses a build when a source file changed after the build started, and a checkout that Git does not track, such as a folder that an outer repository ignores. Before, code that nobody committed could be installed in these cases.
+- The trusted updater rolls a new build back when its dashboard takes more than two minutes, and names the backup before it starts the build. After a rollback it reads the trust setting again before it tries another build. Before, a build that hung blocked `sb start` with no hint of the backup.
+- The trusted updater removes the staged files that an interrupted update left beside `sb`, names a release build that it skipped for a debug build, and no longer deletes the only backup of an older build after a rollback on Windows.
+- On Linux and macOS, `sb start` works in a home folder that others can write when no update source is trusted. Before, the update check stopped it with an error.
 - Task lists that show only some tasks, such as MCP `list_tasks` with a status, `sb prepare` and `sb orchestrate`, name every open blocker of a task. Before, a blocker that was not in the same list was left out.
 
 ## [2.2.0] - 2026-12-23

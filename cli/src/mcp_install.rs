@@ -300,29 +300,82 @@ pub fn claude_allow_missing(dirs: &Dirs) -> Result<(PathBuf, usize, usize)> {
     Ok((path, missing, rules.len()))
 }
 
+/// The rules of the user in `permissions.allow` that cover some of [`CLAUDE_ASK_TOOLS`], and
+/// those tools. A bare `mcp__secondbrain` covers the whole server, and `*` stands for any text
+/// after `mcp__secondbrain__` (https://code.claude.com/docs/en/permissions, read 2026-12-24).
+fn claude_broad_rules(text: &str) -> (Vec<String>, Vec<&'static str>) {
+    let root: Value = serde_json::from_str(split_bom(text).0).unwrap_or_default();
+    let server = format!("mcp__{SERVER}");
+    let covers = |rule: &str, tool: &str| {
+        rule == server
+            || rule
+                .strip_prefix(&server)
+                .and_then(|rest| rest.strip_prefix("__"))
+                .is_some_and(|pattern| matches_wildcard(pattern, tool))
+    };
+    let rules: Vec<String> = root["permissions"]["allow"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|rule| CLAUDE_ASK_TOOLS.iter().any(|tool| covers(rule, tool)))
+        .map(String::from)
+        .collect();
+    let tools = CLAUDE_ASK_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| rules.iter().any(|rule| covers(rule, tool)))
+        .collect();
+    (rules, tools)
+}
+
+/// Whether `pattern`, where `*` stands for any text, matches all of `text`.
+fn matches_wildcard(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((start, rest)) => text.strip_prefix(start).is_some_and(|text| {
+            (0..=text.len())
+                .filter(|&at| text.is_char_boundary(at))
+                .any(|at| matches_wildcard(rest, &text[at..]))
+        }),
+    }
+}
+
 /// Pre-approves (`add`) or stops pre-approving the SecondBrain tools in Claude Code, so it
-/// no longer asks before each call; [`CLAUDE_ASK_TOOLS`] still ask. The settings file is
-/// backed up before the first change.
+/// no longer asks before each call; [`CLAUDE_ASK_TOOLS`] still ask, unless a rule of the user
+/// covers them, which the text then names. The settings file is backed up before the first
+/// change.
 pub fn claude_allow(dirs: &Dirs, add: bool) -> Result<String> {
     claude_allow_in(&claude_settings_path(dirs), add)
 }
 
 fn claude_allow_in(path: &Path, add: bool) -> Result<String> {
     ensure_regular_or_missing(path)?;
-    let old = read_optional(path)?.unwrap_or_default();
-    let new = claude_allow_edit(&old, &claude_allow_rules(), add)
+    let old = read_optional(path)?;
+    let text = old.as_deref().unwrap_or_default();
+    let new = claude_allow_edit(text, &claude_allow_rules(), add)
         .with_context(|| format!("{}", path.display()))?;
-    let asks = CLAUDE_ASK_TOOLS.join(", ");
-    Ok(match (new, add) {
+    let (rules, covered) = claude_broad_rules(text);
+    let asks: Vec<&str> = CLAUDE_ASK_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| !covered.contains(tool))
+        .collect();
+    let asks = if asks.is_empty() {
+        "none".to_string()
+    } else {
+        asks.join(", ")
+    };
+    let mut out = match (new, add) {
         (Some(new), true) => {
-            write_with_backup(path, &new)?;
+            write_with_backup(path, old.as_deref(), &new)?;
             format!(
                 "Pre-approved the {SERVER} tools in Claude Code, except {asks}: {}\n",
                 path.display()
             )
         }
         (Some(new), false) => {
-            write_with_backup(path, &new)?;
+            write_with_backup(path, old.as_deref(), &new)?;
             format!(
                 "Removed the {SERVER} rules from permissions.allow: {}\n",
                 path.display()
@@ -333,7 +386,15 @@ fn claude_allow_in(path: &Path, add: bool) -> Result<String> {
             path.display()
         ),
         (None, false) => String::new(),
-    })
+    };
+    if !rules.is_empty() {
+        out.push_str(&format!(
+            "Your own rule(s) in permissions.allow stay: {}. They also approve {}, which confirm work, claim it or write into a checkout; remove them there if Claude Code should ask first.\n",
+            rules.join(", "),
+            covered.join(", ")
+        ));
+    }
+    Ok(out)
 }
 
 pub fn find(id: &str) -> Result<Client> {
@@ -802,7 +863,7 @@ fn configure_codex(server: &mut dyn TableLike, launch: &Launch, change: Change) 
 
 /// Without a `launch` the server is removed.
 fn codex_edit(text: &str, launch: Option<(&Launch, Change)>) -> Result<Option<String>> {
-    let mut document = parse_codex(text)?;
+    let mut document = codex_document(text)?;
     let original = document.to_string();
     if let Some((launch, change)) = launch {
         let servers = toml_table(document.as_table_mut(), CODEX_SERVERS)?;
@@ -818,8 +879,69 @@ fn codex_edit(text: &str, launch: Option<(&Launch, Change)>) -> Result<Option<St
     if edited == original {
         return Ok(None);
     }
-    parse_codex(&edited).context("validating edited Codex MCP TOML")?;
-    Ok(Some(edited))
+    codex_text(text, &edited).map(Some)
+}
+
+/// The document of a Codex configuration, whose text form has `\n` line endings and no byte
+/// order mark: toml_edit does not keep them. [`codex_text`] puts them back.
+fn codex_document(text: &str) -> Result<DocumentMut> {
+    // First as it is, so that an error names the place in the file.
+    parse_codex(text)?;
+    parse_codex(&split_bom(text).0.replace("\r\n", "\n"))
+}
+
+/// The `edited` text of [`codex_document`] with the byte order mark and the line endings of
+/// `old`. Lines before and after the change stay as they are; the changed part gets the ending
+/// that most lines have.
+fn codex_text(old: &str, edited: &str) -> Result<String> {
+    let (content, bom) = split_bom(old);
+    // toml_edit ends the last line, which would make it a changed one.
+    let edited = match edited.strip_suffix('\n') {
+        Some(rest) if !content.ends_with('\n') => rest,
+        _ => edited,
+    };
+    let old_lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = edited.split_inclusive('\n').collect();
+    let same = |(old, new): &(&&str, &&str)| old.replace("\r\n", "\n") == ***new;
+    let start = old_lines.iter().zip(&new_lines).take_while(same).count();
+    let end = old_lines[start..]
+        .iter()
+        .rev()
+        .zip(new_lines[start..].iter().rev())
+        .take_while(same)
+        .count();
+    let crlf = old_lines.iter().filter(|l| l.ends_with("\r\n")).count() * 2 > old_lines.len();
+    let mut text = format!("{bom}{}", old_lines[..start].concat());
+    let changed = new_lines[start..new_lines.len() - end].concat();
+    text.push_str(&if crlf {
+        changed.replace('\n', "\r\n")
+    } else {
+        changed
+    });
+    text.push_str(&old_lines[old_lines.len() - end..].concat());
+    parse_codex(&text).context("validating edited Codex MCP TOML")?;
+    Ok(text)
+}
+
+/// Whether the Codex entry has `enabled = false`: Codex keeps it and does not start it.
+fn codex_disabled(text: &str) -> bool {
+    text.parse::<DocumentMut>().is_ok_and(|document| {
+        document
+            .get(CODEX_SERVERS)
+            .and_then(|servers| servers.get(SERVER))
+            .and_then(|server| server.get("enabled"))
+            .and_then(Item::as_bool)
+            == Some(false)
+    })
+}
+
+/// The line that tells that a registered entry does not start; empty for every other one.
+fn disabled_line(client: &Client, text: &str) -> &'static str {
+    if client.format == Format::CodexToml && codex_disabled(text) {
+        "The entry has enabled = false, so Codex does not start it: set it to true there to use SecondBrain.\n"
+    } else {
+        ""
+    }
 }
 
 fn parse_codex(text: &str) -> Result<DocumentMut> {
@@ -880,8 +1002,12 @@ fn replace_with_backup(path: &Path, old: Option<&str>, new: &str) -> Result<Opti
     Ok(backup)
 }
 
-/// Copies the file to `<file>.sb-backup` before the first change only.
-fn write_with_backup(path: &Path, new: &str) -> Result<()> {
+/// Writes `new` over the `old` text and copies the file to `<file>.sb-backup` before the first
+/// change only. A file that changed since it was read is left alone.
+fn write_with_backup(path: &Path, old: Option<&str>, new: &str) -> Result<()> {
+    if read_optional(path)?.as_deref() != old {
+        bail!("{} changed meanwhile; retry", path.display());
+    }
     if path.exists() {
         let mut backup = path.as_os_str().to_owned();
         backup.push(".sb-backup");
@@ -900,7 +1026,7 @@ fn sb_mcp_args(args: &[&str]) -> bool {
 
 fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
     if format == Format::CodexToml {
-        let mut document = parse_codex(text)?;
+        let mut document = codex_document(text)?;
         let server = document
             .get_mut(CODEX_SERVERS)
             .and_then(|servers| servers.get_mut(SERVER))
@@ -920,10 +1046,11 @@ fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
                 && args.as_deref().is_some_and(sb_mcp_args),
             "existing registration is not a local sb mcp command"
         );
-        if server.get("command").and_then(Item::as_str) != Some(command) {
-            toml_set(server, "command", command.into());
+        if server.get("command").and_then(Item::as_str) == Some(command) {
+            return Ok(text.to_owned());
         }
-        return Ok(document.to_string());
+        toml_set(server, "command", command.into());
+        return codex_text(text, &document.to_string());
     }
 
     let content = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -992,7 +1119,12 @@ fn align_path(client: &Client, path: &Path, command: &str, check: bool) -> Resul
     let new =
         align_text(&old, client.format, command).with_context(|| format!("{}", path.display()))?;
     if new == old {
-        return Ok(format!("{} is aligned: {}\n", client.name, path.display()));
+        return Ok(format!(
+            "{} is aligned: {}\n{}",
+            client.name,
+            path.display(),
+            disabled_line(client, &old)
+        ));
     }
     if check {
         return Ok(format!(
@@ -1003,10 +1135,11 @@ fn align_path(client: &Client, path: &Path, command: &str, check: bool) -> Resul
     }
     let backup = replace_with_backup(&path, Some(&old), &new)?;
     Ok(format!(
-        "Aligned {}: {}\n{}{RESTART}\n",
+        "Aligned {}: {}\n{}{RESTART}\n{}",
         client.name,
         path.display(),
-        backup_line(backup.as_deref())
+        backup_line(backup.as_deref()),
+        disabled_line(client, &new)
     ))
 }
 
@@ -1102,6 +1235,19 @@ fn claude_cli_with_input(
     Ok((out.status.success(), text.trim().to_string()))
 }
 
+/// What a client has for `secondbrain`.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Registration {
+    pub command: String,
+    /// `SB_HOME` of the entry.
+    pub home: Option<String>,
+    /// `project` or `local` when Claude Code has it outside the user configuration, the only
+    /// one sb changes.
+    pub scope: Option<String>,
+    /// Codex keeps the entry and does not start it.
+    pub disabled: bool,
+}
+
 /// What a client currently runs for `secondbrain`: the command and `SB_HOME`, when registered.
 /// `external` also asks `claude mcp get` for Claude Code, which keeps its own configuration.
 pub fn registered(
@@ -1109,6 +1255,11 @@ pub fn registered(
     dirs: &Dirs,
     external: bool,
 ) -> Option<(String, Option<String>)> {
+    registration(client, dirs, external).map(|found| (found.command, found.home))
+}
+
+/// [`registered`] with everything sb knows about the entry.
+pub(crate) fn registration(client: &Client, dirs: &Dirs, external: bool) -> Option<Registration> {
     match client.format {
         Format::Json { key, .. } => json_registration(&config_path(client, dirs)?, key),
         Format::VsCodeJsonc => {
@@ -1122,7 +1273,11 @@ pub fn registered(
             let home = server
                 .object_value("env")
                 .and_then(|env| jsonc_string(&env, "SB_HOME"));
-            Some((jsonc_string(&server, "command")?, home))
+            Some(Registration {
+                command: jsonc_string(&server, "command")?,
+                home,
+                ..Default::default()
+            })
         }
         Format::CodexToml => {
             let text = fs::read_to_string(config_path(client, dirs)?).ok()?;
@@ -1134,7 +1289,12 @@ pub fn registered(
                 .and_then(|env| env.get("SB_HOME"))
                 .and_then(Item::as_str)
                 .map(String::from);
-            Some((command, home))
+            Some(Registration {
+                command,
+                home,
+                disabled: codex_disabled(&text),
+                ..Default::default()
+            })
         }
         Format::ClaudeCli => {
             if let Some(entry) = json_registration(&claude_user_config(dirs), "mcpServers") {
@@ -1148,22 +1308,32 @@ pub fn registered(
     }
 }
 
-/// What `claude mcp get` reports for `secondbrain`: the command and `SB_HOME`.
-fn claude_registered(program: &Path, dirs: &Dirs) -> Option<(String, Option<String>)> {
+/// What `claude mcp get` reports for `secondbrain`: the command, `SB_HOME` and a line such as
+/// `Scope: Project config (shared via .mcp.json)` (Claude Code 2.1.356, read 2026-12-24).
+fn claude_registered(program: &Path, dirs: &Dirs) -> Option<Registration> {
     let (ok, text) = claude_cli(program, dirs, &["mcp", "get", SERVER]).ok()?;
     if !ok {
         return None;
     }
     let mut command = None;
     let mut home = None;
+    let mut scope = None;
     for line in text.lines().map(str::trim) {
         if let Some(c) = line.strip_prefix("Command:") {
             command = Some(c.trim().to_string());
         } else if let Some(h) = line.strip_prefix("SB_HOME=") {
             home = Some(h.trim().to_string());
+        } else if let Some(s) = line.strip_prefix("Scope:") {
+            let word = s.split_whitespace().next().unwrap_or_default();
+            scope = Some(word.to_lowercase()).filter(|word| !word.is_empty() && word != "user");
         }
     }
-    Some((command?, home))
+    Some(Registration {
+        command: command?,
+        home,
+        scope,
+        ..Default::default()
+    })
 }
 
 /// The user-scope `secondbrain` entry in Claude Code's own configuration, as stored.
@@ -1249,16 +1419,21 @@ fn claude_add_failure(
     )
 }
 
-fn json_registration(path: &Path, key: &str) -> Option<(String, Option<String>)> {
+fn json_registration(path: &Path, key: &str) -> Option<Registration> {
     let text = fs::read_to_string(path).ok()?;
-    let root: Value = serde_json::from_str(split_bom(&text).0).ok()?;
+    // Gemini CLI accepts comments in its settings.
+    let root: Value = jsonc_parser::parse_to_serde_value(split_bom(&text).0, &JSONC).ok()?;
     let entry = root.get(key)?.get(SERVER)?;
     let command = entry.get("command")?.as_str()?.to_string();
     let home = entry
         .get("env")
         .and_then(|env| env.get("SB_HOME"))
         .and_then(Value::as_str);
-    Some((command, home.map(String::from)))
+    Some(Registration {
+        command,
+        home: home.map(String::from),
+        ..Default::default()
+    })
 }
 
 const RESTART: &str = "Restart the client so it loads the change.";
@@ -1423,15 +1598,21 @@ fn apply(
     }
     .with_context(|| format!("{}", path.display()))?;
     let Some(new) = new else {
-        let text = format!("{} already has {SERVER}: {}\n", client.name, path.display());
+        let text = format!(
+            "{} already has {SERVER}: {}\n{}",
+            client.name,
+            path.display(),
+            disabled_line(client, text)
+        );
         return Ok((text, None));
     };
     let backup = replace_with_backup(&path, old.as_deref(), &new)?;
     let text = format!(
-        "Added {SERVER} to {}: {}. {RESTART}\n{}",
+        "Added {SERVER} to {}: {}. {RESTART}\n{}{}",
         client.name,
         path.display(),
-        backup_line(backup.as_deref())
+        backup_line(backup.as_deref()),
+        disabled_line(client, &new)
     );
     Ok((text, backup))
 }
@@ -1665,7 +1846,10 @@ mod tests {
         let path = crate::temp::folder("mcp", "bom").join("bom.json");
         fs::write(&path, &new).unwrap();
         let found = json_registration(&path, "mcpServers");
-        assert_eq!(found, Some((r"C:\Tools\sb.exe".to_string(), None)));
+        assert_eq!(
+            found.map(|f| (f.command, f.home)),
+            Some((r"C:\Tools\sb.exe".to_string(), None))
+        );
 
         let removed = json_uninstall(&new, "mcpServers").unwrap().unwrap();
         assert!(removed.starts_with('\u{feff}'));
@@ -1725,6 +1909,102 @@ mod tests {
         assert!(doc[CODEX_SERVERS].get(SERVER).is_none());
         assert_eq!(doc[CODEX_SERVERS]["other"]["command"].as_str(), Some("x"));
         assert!(codex_edit(&removed, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn codex_keeps_line_endings_and_a_byte_order_mark() {
+        let lf = concat!(
+            "model = 'x'\nnotes = \"\"\"one\ntwo\"\"\"\n\n",
+            "[mcp_servers.secondbrain]\ncommand = 'old' # mine\nargs = ['mcp']\n\n",
+            "[other]\ntext = \"\"\"three\nfour\"\"\"\nlast = 1",
+        );
+        let crlf = lf.replace('\n', "\r\n");
+        // A file with both endings keeps each.
+        let mixed = crlf.replacen("\r\n", "\n", 2);
+        for text in [lf.to_string(), format!("\u{feff}{crlf}"), crlf, mixed] {
+            let new = r"C:\Tools\sb.exe";
+            let expected = text.replace("'old'", &format!("'{new}'"));
+            let aligned = align_text(&text, Format::CodexToml, new).unwrap();
+            assert_eq!(aligned, expected);
+            assert_eq!(
+                align_text(&text, Format::CodexToml, "old").unwrap(),
+                text,
+                "an aligned file is not changed"
+            );
+            let without = launch(None);
+            let installed = codex_edit(&text, Some((&without, Change::Install))).unwrap();
+            assert_eq!(installed.as_deref(), Some(expected.as_str()));
+            assert!(
+                codex_edit(&expected, Some((&without, Change::Install)))
+                    .unwrap()
+                    .is_none()
+            );
+
+            // A new line takes the ending of the others; the rest stays.
+            let with = launch(Some("D:/brain"));
+            let installed = codex_edit(&expected, Some((&with, Change::Install)))
+                .unwrap()
+                .unwrap();
+            let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+            let env = format!("env = {{ SB_HOME = \"D:/brain\" }}{ending}");
+            assert_eq!(installed.replacen(&env, "", 1), expected);
+
+            let removed = codex_edit(&text, None).unwrap().unwrap();
+            assert_eq!(
+                removed.starts_with('\u{feff}'),
+                text.starts_with('\u{feff}')
+            );
+            let ends = |text: &str| text.matches("\r\n").count();
+            let gone = if text.contains("\r\n") { 4 } else { 0 };
+            assert_eq!(ends(&removed), ends(&text) - gone, "{removed:?}");
+        }
+        // The place of an error is the one in the file.
+        let error = codex_document("a = 1\r\nb = 2\r\nc = [").unwrap_err();
+        let plain = parse_codex("a = 1\r\nb = 2\r\nc = [").unwrap_err();
+        assert_eq!(error.to_string(), plain.to_string());
+    }
+
+    #[test]
+    fn a_disabled_codex_entry_is_named() {
+        let dirs = temp_dirs("disabled");
+        let client = find("codex").unwrap();
+        let path = config_path(&client, &dirs).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let entry = "[mcp_servers.secondbrain]\ncommand = 'old'\nargs = ['mcp']\n";
+        for (disabled, text) in [
+            (false, entry.into()),
+            (true, format!("{entry}enabled = false\n")),
+        ] {
+            fs::write(&path, text).unwrap();
+            let found = registration(&client, &dirs, false).unwrap();
+            assert_eq!(found.disabled, disabled);
+            let new = launch(None);
+            for out in [
+                align(&client, &dirs, "old", false).unwrap(),
+                align(&client, &dirs, "new", false).unwrap(),
+                install(&client, &dirs, &new).unwrap(),
+                install(&client, &dirs, &new).unwrap(),
+            ] {
+                assert_eq!(out.contains("enabled = false"), disabled, "{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_registration_beside_a_comment_is_found() {
+        let dirs = temp_dirs("commented");
+        let client = find("gemini").unwrap();
+        let path = config_path(&client, &dirs).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "{ // mine\n \"mcpServers\": {\"secondbrain\": {\"command\": \"gone\", \"args\": [\"mcp\"],}}}",
+        )
+        .unwrap();
+        assert_eq!(
+            registered(&client, &dirs, false),
+            Some(("gone".into(), None))
+        );
     }
 
     #[test]
@@ -2159,11 +2439,30 @@ mod tests {
             "get.out",
             "secondbrain:\n  Type: stdio\n  Command: D:/bin/sb.exe\n  Args: mcp\n  Environment:\n    SB_HOME=D:/brain\n",
         );
-        assert_eq!(
-            claude_registered(&program, &dirs),
-            Some(("D:/bin/sb.exe".into(), Some("D:/brain".into())))
-        );
+        let mut found = Registration {
+            command: "D:/bin/sb.exe".into(),
+            home: Some("D:/brain".into()),
+            ..Default::default()
+        };
+        assert_eq!(claude_registered(&program, &dirs).as_ref(), Some(&found));
         assert_eq!(calls(), ["mcp get secondbrain"]);
+        for (scope, other) in [
+            ("User config (available in all your projects)", None),
+            ("Project config (shared via .mcp.json)", Some("project")),
+            (
+                "Local config (private to you in this project)",
+                Some("local"),
+            ),
+        ] {
+            set(
+                "get.out",
+                &format!(
+                    "secondbrain:\n  Scope: {scope}\n  Command: D:/bin/sb.exe\n  Environment:\n    SB_HOME=D:/brain\n"
+                ),
+            );
+            found.scope = other.map(String::from);
+            assert_eq!(claude_registered(&program, &dirs).as_ref(), Some(&found));
+        }
         set("get.out", "secondbrain:\n  Type: http\n");
         assert_eq!(claude_registered(&program, &dirs), None);
         set("get.fail", "");
@@ -2482,6 +2781,41 @@ mod tests {
             fs::read_to_string(dirs.home.join("settings.json.sb-backup")).unwrap(),
             original
         );
+
+        // A rule of the user that covers the tools that should ask is named, and stays.
+        let named = |rule: &str, add| {
+            let text = json!({"permissions": {"allow": [rule]}}).to_string();
+            fs::write(&path, &text).unwrap();
+            let out = claude_allow_in(&path, add).unwrap();
+            assert!(fs::read_to_string(&path).unwrap().contains(rule));
+            out
+        };
+        for rule in ["mcp__secondbrain", "mcp__secondbrain__*"] {
+            let out = named(rule, true);
+            assert!(
+                out.contains("except none:") && out.contains(&format!("stay: {rule}.")),
+                "{out}"
+            );
+            assert!(named(rule, false).contains(&format!("stay: {rule}.")));
+        }
+        let out = named("mcp__secondbrain__prep*k", true);
+        assert!(
+            out.contains("except prepare_queue, claim_task")
+                && out.contains("also approve prepare_task,"),
+            "{out}"
+        );
+        for rule in ["mcp__secondbrain__get_*", "mcp__other", "mcp__secondbrain2"] {
+            assert!(!named(rule, true).contains("stay:"), "{rule}");
+        }
+
+        // A change made after the file was read is not lost.
+        fs::write(&path, "changed").unwrap();
+        let backup = dirs.home.join("settings.json.sb-backup");
+        fs::remove_file(&backup).unwrap();
+        let error = write_with_backup(&path, Some("read before"), "new").unwrap_err();
+        assert!(error.to_string().contains("changed meanwhile"), "{error}");
+        assert!(!backup.exists(), "the copy belongs to a change");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "changed");
 
         // A file sb cannot edit safely stays as it is.
         let commented = "{ // mine\n}";

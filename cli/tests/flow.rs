@@ -2366,7 +2366,8 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         fs::remove_file(&installed).unwrap();
         fs::copy(original, &installed).unwrap();
     };
-    let path = search_path([bin.clone()]);
+    // The checkout's own build is found on PATH too, after the installation.
+    let path = search_path([bin.clone(), target.clone()]);
     let start = |args: &[&str]| {
         let mut command = isolated(&installed, &profile);
         command
@@ -2439,6 +2440,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
     .unwrap();
     let untrusted = start(&[]);
     assert!(!untrusted.contains("Updated SecondBrain") && !untrusted.contains("dashboard from"));
+    assert!(untrusted.contains("newer executable found"), "{untrusted}");
     assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
     fs::remove_file(&candidate).unwrap();
     assert!(start(&["--update-from", "."]).contains("Trusted local builds"));
@@ -2479,6 +2481,13 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         !screen.contains("Updated SecondBrain") && !screen.contains("dashboard from"),
         "{screen}"
     );
+    // It is no newer build to wait for either.
+    assert!(!screen.contains("newer executable found"), "{screen}");
+    let screen = start(&["--details"]);
+    assert!(
+        screen.contains("did not start and was rolled back") && !screen.contains("paused"),
+        "{screen}"
+    );
     assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
     // Trusting the checkout again gives rejected builds another chance.
     let screen = start(&["--update-from", "."]);
@@ -2499,7 +2508,10 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
             screen.contains("Update skipped:") && screen.contains("1 uncommitted change(s)"),
             "{screen}"
         );
-        assert!(!screen.contains("Updated SecondBrain"), "{screen}");
+        assert!(
+            !screen.contains("Updated SecondBrain") && !screen.contains("newer executable found"),
+            "{screen}"
+        );
         assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
     }
     fs::remove_file(&draft).unwrap();
@@ -2521,6 +2533,7 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         screen.contains("Update skipped: no newer build") && screen.contains(&id),
         "{screen}"
     );
+    assert!(!screen.contains("newer executable found"), "{screen}");
     assert!(fs::read(&installed).unwrap() == fs::read(original).unwrap());
     fs::remove_file(&candidate).unwrap();
     fs::write(&candidate, kept).unwrap();
@@ -2600,6 +2613,12 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         &release_exe,
         &fixture("100000000000000000000", &id, "fail-release"),
     );
+    let older = bin.join(format!(
+        "{name}.backup-{}{}",
+        "0123456789abcdef".repeat(2),
+        std::env::consts::EXE_SUFFIX
+    ));
+    fs::write(&older, "an older build").unwrap();
     let fail_release = root.join("fail-release");
     fs::write(&fail_release, "").unwrap();
     let screen = start(&[]);
@@ -2621,9 +2640,10 @@ fn start_promotes_only_a_runnable_build_from_the_trusted_checkout() {
         "{next}"
     );
     assert!(fs::read(&installed).unwrap() == fs::read(&candidate).unwrap());
-    // Three updates succeeded above; the last one keeps its own backup and the most recent
-    // earlier one and removes the rest. On Windows the rolled-back backup is still the image of
-    // the running sb during that start, so it cannot be removed then and stays for next time.
+    // The last update keeps its own backup and the one of the older build, and removes the copy
+    // of its own that an update above left. On Windows the rolled-back backup is still the image
+    // of the running sb during that start, so it cannot be removed then and stays for next time.
+    assert!(older.exists(), "{screen}");
     assert!(screen.contains("Removed 1 older backup(s)"), "{screen}");
     let backups: Vec<String> = fs::read_dir(&bin)
         .unwrap()

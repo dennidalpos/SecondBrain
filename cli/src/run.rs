@@ -918,15 +918,22 @@ const UNRESTRICTED: &[&str] = &[
     "osascript",
 ];
 
-/// True for a program in [`UNRESTRICTED`] or a versioned Python such as `python3.12` or
-/// `pypy3.10`.
+/// `name` without the extension of a Windows program or launcher: `npx` for `npx.cmd`.
+fn without_extension(name: &str) -> &str {
+    [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .unwrap_or(name)
+}
+
+/// True for a program in [`UNRESTRICTED`], also under the name of its Windows launcher
+/// (`npx.cmd`) or with a version (`python3.12`, `node20`, `php8.3`).
 fn is_unrestricted(lower: &str) -> bool {
-    UNRESTRICTED.contains(&lower)
-        || ["python", "pypy"].iter().any(|base| {
-            lower.strip_prefix(base).is_some_and(|rest| {
-                !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
-            })
-        })
+    let name = without_extension(lower);
+    let versionless = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    [lower, name, versionless]
+        .iter()
+        .any(|name| UNRESTRICTED.contains(name))
 }
 
 /// The read-only Git commands a task's `git` maps to; anything else needs `--allow-cmd git`.
@@ -1082,7 +1089,11 @@ fn admit(allowed: &mut Allowed, name: String, explicit: bool) {
                 .retain(|p| !GIT_READ_ONLY.contains(&p.as_str()));
         }
         push(&mut allowed.programs, name);
-    } else if is_unrestricted(&lower) || is_repository_file(&name) {
+    } else if is_unrestricted(&lower)
+        || is_repository_file(&name)
+        // A launcher of Git has no read-only form in the permission rules.
+        || lower != "git" && without_extension(&lower) == "git"
+    {
         if !allowed
             .programs
             .iter()
@@ -1105,20 +1116,29 @@ fn admit(allowed: &mut Allowed, name: String, explicit: bool) {
     }
 }
 
+/// The programs named by an acceptance command and a **Commands** answer. With the checkout
+/// `root`, see [`located`].
+fn named_programs(accept: Option<&str>, commands: Vec<String>, root: Option<&Path>) -> Vec<String> {
+    accept
+        .into_iter()
+        .flat_map(|accept| programs_in(accept, root))
+        .chain(
+            commands
+                .into_iter()
+                .map(|name| located(name, Some(PathBuf::new()), root)),
+        )
+        .collect()
+}
+
 /// What an agent may run for one task: the acceptance command, the handoff **Commands** and
 /// `--allow-cmd`, each entry once (see [`admit`] for what a task cannot grant).
 pub fn allowed_for(t: &Task, extra: &[String], root: &Path) -> Allowed {
     let mut allowed = Allowed::default();
-    let here = |name| located(name, Some(PathBuf::new()), Some(root));
     for name in extra.iter().filter_map(|e| program_name(e.trim())) {
-        admit(&mut allowed, here(name), true);
+        let name = located(name, Some(PathBuf::new()), Some(root));
+        admit(&mut allowed, name, true);
     }
-    let named = t
-        .accept
-        .iter()
-        .flat_map(|a| programs_in(a, Some(root)))
-        .chain(handoff_commands(&t.body).into_iter().map(here));
-    for name in named {
+    for name in named_programs(t.accept.as_deref(), handoff_commands(&t.body), Some(root)) {
         admit(&mut allowed, name, false);
     }
     allowed
@@ -1146,17 +1166,20 @@ pub(crate) fn describe_allowed(allowed: &Allowed) -> String {
 }
 
 /// What `sb task prepare` will let the agent run for an acceptance command and a
-/// **Commands** answer, before any `--allow-cmd`.
-pub(crate) fn describe_commands(accept: Option<&str>, answer: &str) -> String {
+/// **Commands** answer, before any `--allow-cmd`. With the checkout `root` this is the list of
+/// a dry run there.
+pub(crate) fn describe_commands(accept: Option<&str>, answer: &str, root: Option<&Path>) -> String {
     let mut allowed = Allowed::default();
-    for name in accept
-        .into_iter()
-        .flat_map(|accept| programs_in(accept, None))
-        .chain(command_programs(answer))
-    {
+    for name in named_programs(accept, command_programs(answer), root) {
         admit(&mut allowed, name, false);
     }
     let mut s = describe_allowed(&allowed);
+    // Only cmd starts a script of the current folder by its bare name.
+    if cfg!(windows) && root.is_none() && !missing_programs(&allowed.programs).is_empty() {
+        s.push_str(
+            "; not compared with a checkout, so a script of the repository can be listed although sb run leaves it out",
+        );
+    }
     if accept.is_some_and(|accept| shell::read(accept, shell::Dialect::SYSTEM).partial) {
         s.push_str(&format!("; {PARTLY_READ}"));
     }
@@ -1801,7 +1824,8 @@ fn run_tasks(
     } else {
         let name = format!("{BRANCH_PREFIX}{}", date::stamp());
         // `switch` runs the post-checkout hook.
-        git_timed(&root_path, &["switch", "-q", "-c", &name], hook_timeout)?;
+        git_timed(&root_path, &["switch", "-q", "-c", &name], hook_timeout)
+            .map_err(|error| branch_left(&root_path, &name, &current, error, hook_timeout))?;
         progress(&format!("Created branch {name} from {current}"));
         (name, Some(current.clone()))
     };
@@ -2213,6 +2237,25 @@ fn run_tasks(
         return Err(interrupted_exit(s));
     }
     Ok(s)
+}
+
+/// The error of a failed `git switch -c`. A failing or stopped post-checkout hook does not undo
+/// the switch: the message then names the new branch and the way back.
+fn branch_left(
+    root: &Path,
+    branch: &str,
+    previous: &str,
+    error: anyhow::Error,
+    timeout: Duration,
+) -> anyhow::Error {
+    let _shield = interrupt::shield();
+    let head = git_timed(root, &["symbolic-ref", "--short", "-q", "HEAD"], timeout);
+    if !head.is_ok_and(|head| head == branch) {
+        return error;
+    }
+    error.context(format!(
+        "the new branch {branch} is checked out, but Git reported a failure, for example of the post-checkout hook, so no task was started. Go back with `git switch {previous}` and `git branch -d {branch}`, or fix the cause and run `sb run` again to use the branch"
+    ))
 }
 
 /// Longest a single Git step of the commit (a hook, signing) may take.
@@ -2798,8 +2841,33 @@ x
             assert_eq!(program_name(bad), None, "{bad}");
         }
         assert!(
-            describe_commands(Some("cargo test && make \"x"), "none").contains("could not read")
+            describe_commands(Some("cargo test && make \"x"), "none", None)
+                .contains("could not read")
         );
+    }
+
+    #[test]
+    fn launchers_and_versions_of_an_interpreter_are_not_granted() {
+        let names = [
+            "npx.cmd",
+            "NPX.CMD",
+            "node20",
+            "php8.3",
+            "lua5.4",
+            "perl5.38.2",
+            "python3.12",
+            "git.cmd",
+        ];
+        let mut t = Task::new(1, "x", "2026-01-01");
+        t.body = format!(
+            "<!-- sb:handoff:begin -->\n**Commands**\n{}, 7z, cargo\n<!-- sb:handoff:end -->",
+            names.join(", ")
+        );
+        let allowed = allowed_for(&t, &[], Path::new("no-checkout"));
+        assert_eq!(allowed.programs, ["7z", "cargo"]);
+        assert_eq!(allowed.left_out, names);
+        let allowed = allowed_for(&t, &["npx.cmd".into()], Path::new("no-checkout"));
+        assert_eq!(allowed.programs[0], "npx.cmd");
     }
 
     #[cfg(windows)]
@@ -2819,6 +2887,15 @@ x
         assert!(preflight(&t, &[], &root).skip.is_none());
         let allowed = allowed_for(&t, &["check.cmd".into()], &root);
         assert_eq!(allowed.programs[0], "./check.cmd");
+
+        // `sb task prepare` shows the same list, and says when it had no checkout to compare.
+        let shown = |root| describe_commands(t.accept.as_deref(), "check", root);
+        assert_eq!(
+            shown(Some(&root)),
+            describe_allowed(&allowed_for(&t, &[], &root))
+        );
+        assert!(shown(None).contains("not compared with a checkout"));
+        assert!(!describe_commands(None, "git", None).contains("not compared"));
     }
 
     #[test]
@@ -2882,7 +2959,7 @@ python
             ["cargo", "npm", "make"]
         );
         assert_eq!(
-            describe_commands(Some("bash -c x"), "git, cargo"),
+            describe_commands(Some("bash -c x"), "git, cargo", None),
             "git status, git diff, git log, git show, cargo (left out: bash; shells, interpreters, wrappers and files of the repository need --allow-cmd)"
         );
     }

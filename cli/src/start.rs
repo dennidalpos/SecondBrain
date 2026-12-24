@@ -931,15 +931,10 @@ fn alignment(s: &mut String, f: &Facts) {
                 );
             }
         }
-        let agents: Vec<_> = h
-            .agents
-            .iter()
-            .map(|c| c.name.split(" (").next().unwrap_or(c.name))
-            .collect();
-        let mut mcp = if agents.is_empty() {
+        let mut mcp = if h.agents.is_empty() {
             "none registered".into()
         } else {
-            agents.join(", ")
+            h.agents.join(", ")
         };
         if h.mcp_issues > 0 {
             mcp.push_str(&format!(

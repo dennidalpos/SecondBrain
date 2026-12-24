@@ -1090,6 +1090,37 @@ fn a_resumed_run_names_where_its_branch_started() {
     assert!(!out.contains(&format!("{branch}..{branch}")), "{out}");
 }
 
+/// Git keeps the new branch when its post-checkout hook fails.
+#[test]
+fn a_failing_checkout_hook_stops_the_run_and_names_the_branch() {
+    let (repo, home_dir, dossier) = one_ready_task("hook-checkout");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    let start = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    write_hook(&repo, "post-checkout", "#!/bin/sh\nexit 1\n");
+    let agent = fake_agent(&temp("agent"));
+    let run_once = || {
+        let options = opts(Some(format!("\"{}\" write done", agent.display())));
+        run::run(&home, &repo, options, &mut |_| {})
+    };
+
+    let error = format!("{:#}", run_once().unwrap_err());
+    let branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    assert!(branch.starts_with(run::BRANCH_PREFIX), "{branch}");
+    for part in [
+        format!("the new branch {branch} is checked out"),
+        format!("`git switch {start}` and `git branch -d {branch}`"),
+    ] {
+        assert!(error.contains(&part), "{error}");
+    }
+    let task = dossier.task(1).unwrap();
+    assert_eq!((task.status, task.claimed_by), (Status::Todo, None));
+
+    // A new run uses the branch, as the message says.
+    run_once().unwrap();
+    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+    assert_eq!(dossier.task(1).unwrap().status, Status::Done);
+}
+
 /// `status.showUntrackedFiles=no` hides untracked files from `git status`, not from `git add`.
 #[test]
 fn untracked_files_that_the_git_settings_hide_count_as_changes() {

@@ -117,13 +117,26 @@ mod platform {
             home.is_absolute(),
             "the update consent profile must be absolute"
         );
-        let home = home.canonicalize()?;
+        private_file(&home, key, create)
+    }
+
+    /// The consent file of `key` in the profile `home`. Without the folder there is no consent,
+    /// whatever the profile is like: it is checked only for a file to read or write.
+    fn private_file(home: &Path, key: &str, create: bool) -> Result<Option<PathBuf>> {
+        let absent = |error: &std::io::Error| !create && error.kind() == ErrorKind::NotFound;
+        let home = match home.canonicalize() {
+            Err(error) if absent(&error) => return Ok(None),
+            home => home?,
+        };
+        let dir = home.join(".secondbrain-updates");
+        if dir.symlink_metadata().is_err_and(|error| absent(&error)) {
+            return Ok(None);
+        }
         let profile = home.metadata()?;
         ensure!(
             profile.is_dir() && owner(&profile) && profile.mode() & 0o022 == 0,
             "update consent requires an owner-controlled user profile"
         );
-        let dir = home.join(".secondbrain-updates");
         if create {
             match DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) => {}
@@ -216,6 +229,28 @@ mod platform {
         assert_eq!(meta.mode() & 0o777, 0o600);
         assert_eq!(fs::read(&path).unwrap(), b"{}");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_profile_others_can_write_matters_only_for_a_consent() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::temp::folder("consent", "shared").join("home");
+        assert!(private_file(&home, "key", false).unwrap().is_none());
+        assert!(private_file(&home, "key", true).is_err());
+        fs::create_dir(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(private_file(&home, "key", false).unwrap().is_none());
+        assert!(private_file(&home, "key", true).is_err());
+        assert!(!home.join(".secondbrain-updates").exists());
+        // A folder that is there is not trusted in such a profile.
+        DirBuilder::new()
+            .mode(0o700)
+            .create(home.join(".secondbrain-updates"))
+            .unwrap();
+        assert!(private_file(&home, "key", false).is_err());
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_file(&home, "key", false).unwrap().is_some());
     }
 
     pub(super) fn forget(key: &str) -> Result<()> {

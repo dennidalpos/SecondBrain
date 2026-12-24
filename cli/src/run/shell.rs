@@ -35,10 +35,10 @@ pub(super) struct Found {
 /// Commands built into `sh`. The ones that run another command are not here, because a task
 /// must not grant them: see `UNRESTRICTED` in the parent module.
 const SH_BUILTINS: &[&str] = &[
-    ":", "[", "alias", "bg", "break", "cd", "continue", "echo", "exit", "export", "false", "fg",
-    "getopts", "hash", "jobs", "kill", "local", "popd", "printf", "pushd", "pwd", "read",
-    "readonly", "return", "set", "shift", "shopt", "test", "times", "trap", "true", "type",
-    "ulimit", "umask", "unalias", "unset", "wait",
+    ":", "[", "alias", "bg", "break", "cd", "continue", "declare", "echo", "exit", "export",
+    "false", "fg", "getopts", "hash", "jobs", "kill", "let", "local", "popd", "printf", "pushd",
+    "pwd", "read", "readonly", "return", "set", "shift", "shopt", "test", "times", "trap", "true",
+    "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
 ];
 
 /// Commands built into `cmd.exe`.
@@ -256,6 +256,8 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
     // Whether the next word names a command, is the target of a redirection, belongs to a
     // `cd`, or lies in `[[ … ]]`, where `&&` and `<` do not mean what they mean elsewhere.
     let (mut start, mut target, mut changing, mut condition) = (true, false, false, false);
+    // The words belong to a `cd` whose folder was read: cmd takes `cd my folder` as one name.
+    let mut changed = false;
     let mut depth = 0u32;
     // What the word right before the token was.
     let mut previous = Previous::Other;
@@ -283,7 +285,7 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                 break;
             }
             Token::Redirect => target = true,
-            Token::Next => (start, target, changing) = (true, false, false),
+            Token::Next => (start, target, changing, changed) = (true, false, false, false),
             Token::Open if start => depth += 1,
             Token::Open if dialect == Dialect::Sh => {
                 // `name()` defines a function; the word before it is no program.
@@ -301,19 +303,23 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                     dir = None;
                 }
                 depth = depth.saturating_sub(1);
-                (start, target, changing) = (false, false, false);
+                (start, target, changing, changed) = (false, false, false, false);
             }
             Token::Word { .. } if target => target = false,
             Token::Word { text, variable, .. } if changing => {
                 if dialect == Dialect::Cmd && text.eq_ignore_ascii_case("/d") {
                     continue;
                 }
-                changing = false;
+                (changing, changed) = (false, true);
                 dir = dir
                     .filter(|_| !variable && !text.starts_with(['-', '~']) && !text.is_empty())
                     .map(|dir| dir.join(text));
             }
-            Token::Word { .. } if !start => {}
+            Token::Word { .. } if !start => {
+                if changed && dialect == Dialect::Cmd {
+                    dir = None;
+                }
+            }
             Token::Word {
                 text,
                 variable: true,
@@ -344,12 +350,8 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                     Kind::Comment => break,
                     Kind::Condition => condition = true,
                     Kind::ChangeFolder => (start, changing) = (false, true),
-                    Kind::Builtin => {
-                        start = false;
-                        if matches!(word.as_str(), "pushd" | "popd") {
-                            dir = None;
-                        }
-                    }
+                    Kind::Builtin => start = false,
+                    Kind::Elsewhere => (start, dir) = (false, None),
                     Kind::Program => {
                         start = false;
                         previous = Previous::Program;
@@ -383,6 +385,8 @@ enum Kind {
     Program,
     Builtin,
     ChangeFolder,
+    /// Changes the folder to one that is not followed here.
+    Elsewhere,
     /// `[[`.
     Condition,
     Comment,
@@ -405,6 +409,7 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
             }
             match word {
                 "cd" => Kind::ChangeFolder,
+                "pushd" | "popd" => Kind::Elsewhere,
                 _ if super::is_assignment(word) => Kind::Assignment,
                 _ if SH_BUILTINS.contains(&word) => Kind::Builtin,
                 _ => Kind::Program,
@@ -412,23 +417,24 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
         }
         Dialect::Cmd => {
             let lower = word.to_ascii_lowercase();
+            // `echo.`, `cd..` and `dir/b` need no space; `echo.exe` is a file.
+            let glued = CMD_BUILTINS.iter().copied().find(|name| {
+                lower.strip_prefix(name).is_some_and(|rest| {
+                    rest.starts_with(['.', ':', '\\', '/', '+', ','])
+                        && ![".exe", ".cmd", ".bat", ".com"].contains(&rest)
+                })
+            });
             match lower.as_str() {
                 // What follows depends on the condition or the loop.
                 "if" | "for" => Kind::Unknown,
                 "rem" => Kind::Comment,
                 "call" => Kind::Prefix,
                 "cd" | "chdir" => Kind::ChangeFolder,
-                // `echo.`, `cd..` and `dir/b` need no space; `echo.exe` is a file.
-                _ if CMD_BUILTINS.iter().any(|name| {
-                    lower.strip_prefix(name).is_some_and(|rest| {
-                        rest.starts_with(['.', ':', '\\', '/', '+', ','])
-                            && ![".exe", ".cmd", ".bat", ".com"].contains(&rest)
-                    })
-                }) =>
-                {
-                    Kind::Builtin
-                }
-                name if CMD_BUILTINS.contains(&name) => Kind::Builtin,
+                "pushd" | "popd" => Kind::Elsewhere,
+                // `D:` changes the drive.
+                name if name.len() == 2 && name.ends_with(':') => Kind::Elsewhere,
+                _ if matches!(glued, Some("cd" | "chdir" | "pushd" | "popd")) => Kind::Elsewhere,
+                name if glued.is_some() || CMD_BUILTINS.contains(&name) => Kind::Builtin,
                 // Not how cmd sets a variable: it would look for a program of this name.
                 _ if super::is_assignment(word) => Kind::Unknown,
                 // These end the name of a command, as a space does.
@@ -614,6 +620,11 @@ mod tests {
                 ("make && grep \"x$\" y", &["make", "grep"], false),
                 ("make && grep $'a\\'; curl' y", &["make", "grep"], true),
                 ("make && A=(curl x)", &["make"], true),
+                (
+                    "declare A=1 && let B=2; typeset C && make",
+                    &["make"],
+                    false,
+                ),
                 ("A$B=c curl", &[], true),
                 (
                     "make && for ((i=0; i<2; i++)); do curl; done",
@@ -693,6 +704,27 @@ mod tests {
         let outside = format!("\"{}\"", outside.display());
         assert_eq!(places(&outside, Dialect::SYSTEM), [Missing]);
         if cfg!(windows) {
+            std::fs::create_dir(root.join("my folder")).unwrap();
+            std::fs::write(root.join("my folder/in.cmd"), "").unwrap();
+            // The folder is right or unknown after each of these, never the one from before.
+            for command in [
+                "cd sub && run.cmd && cd.. && here.cmd",
+                "cd sub && run.cmd && cd .. && here.cmd",
+                "cd sub && run.cmd && CHDIR.. && here.cmd",
+                "PUSHD sub && run.cmd && PopD && here.cmd",
+                "cd my folder && in.cmd",
+                "cd /d my folder >nul && in.cmd",
+                "cd \"my folder\" && in.cmd",
+                "cd/d sub && run.cmd",
+                "D: && run.cmd",
+            ] {
+                let reading = read(command, Cmd);
+                assert!(!reading.partial && !reading.programs.is_empty());
+                for found in &reading.programs {
+                    assert_eq!(place(found, &root, Cmd), Found, "{command}: {found:?}");
+                    assert!(is_local_script(found, &root, Cmd), "{command}: {found:?}");
+                }
+            }
             let command = ".\\sub\\run && here && here.cmd && .\\gone && gone.cmd";
             assert_eq!(places(command, Cmd), [Found, Found, Found, NotYet, Missing]);
             for command in [

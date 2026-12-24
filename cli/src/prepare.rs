@@ -4,6 +4,7 @@ use crate::store::Dossier;
 use crate::task::{Status, Task, acceptance_command};
 use anyhow::{Result, bail};
 use std::io::{BufRead, Write};
+use std::path::Path;
 
 const BEGIN: &str = "<!-- sb:handoff:begin -->";
 const END: &str = "<!-- sb:handoff:end -->";
@@ -52,6 +53,7 @@ fn update_handoff(body: &str, handoff: &str) -> String {
 pub(crate) fn run(
     dossier: &Dossier,
     id: u32,
+    cwd: &Path,
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<String> {
@@ -59,6 +61,7 @@ pub(crate) fn run(
     if !can_prepare(&original, crate::date::now_secs()) {
         bail!("task #{id} is closed, claimed, or already in progress");
     }
+    let checkout = crate::checkpoint::checkout(dossier, cwd);
     writeln!(output, "{}", crate::ops::task_text(&original))?;
     writeln!(
         output,
@@ -154,7 +157,7 @@ pub(crate) fn run(
     writeln!(
         output,
         "Programs sb run lets Claude Code or Gemini CLI run (plus any --allow-cmd): {}",
-        crate::run::describe_commands(accept, &answers.commands)
+        crate::run::describe_commands(accept, &answers.commands, checkout.as_deref())
     )?;
     let ready = loop {
         match ask(
@@ -179,7 +182,7 @@ pub(crate) fn run(
                 writeln!(
                     output,
                     "Programs sb run lets Claude Code or Gemini CLI run (plus any --allow-cmd): {}",
-                    crate::run::describe_commands(accept, &answers.commands)
+                    crate::run::describe_commands(accept, &answers.commands, checkout.as_deref())
                 )?;
             }
             "hold" => break false,
@@ -374,7 +377,13 @@ mod tests {
 
     fn interview(dossier: &Dossier, answers: &str) -> (Result<String>, String) {
         let mut output = Vec::new();
-        let result = run(dossier, 1, &mut answers.as_bytes(), &mut output);
+        let result = run(
+            dossier,
+            1,
+            &dossier.dir,
+            &mut answers.as_bytes(),
+            &mut output,
+        );
         (result, String::from_utf8(output).unwrap())
     }
 

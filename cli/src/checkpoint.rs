@@ -415,9 +415,10 @@ fn discard(pending: &Path) {
     let _ = fs::remove_dir(pending);
 }
 
-/// Removes the pending folders of captures that were killed. The caller must hold the lock of
-/// `history`.
+/// Removes the pending folders and the unfinished stash patches of captures that were killed.
+/// The caller must hold the lock of `history`.
 fn remove_leftovers(history: &Path) {
+    remove_partial_stashes(&history.join("stashes"));
     let Ok(found) = fs::read_dir(history) else {
         return;
     };
@@ -430,6 +431,27 @@ fn remove_leftovers(history: &Path) {
         // The type of the entry itself: a link or junction is not a folder here.
         if pending && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             discard(&entry.path());
+        }
+    }
+}
+
+/// Removes the `.<token>.tmp` files of [`record_stashes`]; saved patches stay.
+fn remove_partial_stashes(stashes: &Path) {
+    // The type of the entry itself: a link or junction is not followed.
+    if !fs::symlink_metadata(stashes).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let Ok(found) = fs::read_dir(stashes) else {
+        return;
+    };
+    for entry in found.flatten() {
+        let partial = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix('.')?.strip_suffix(".tmp"))
+            .is_some_and(is_token);
+        if partial && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }
@@ -603,6 +625,11 @@ fn roots(dossier: &Dossier, cwd: &Path) -> Roots {
     }
 }
 
+/// A checkout of `dossier` that Git can read: the one of `cwd` first.
+pub(crate) fn checkout(dossier: &Dossier, cwd: &Path) -> Option<PathBuf> {
+    roots(dossier, cwd).readable.into_iter().next()
+}
+
 /// A task mutation is already durable when this runs. Report capture errors separately.
 pub(crate) fn after_task(dossier: &Dossier, cwd: &Path, task: &Task, output: &mut String) {
     let roots = roots(dossier, cwd);
@@ -774,6 +801,31 @@ mod tests {
 
         assert_eq!(entries(&history).unwrap().len(), 1);
         assert!(!pending.exists());
+    }
+
+    #[test]
+    fn a_capture_removes_unfinished_stash_patches_only() {
+        let (dossier, checkout) = fixture("stashes");
+        record(&dossier, &checkout).unwrap();
+        let stashes = dir(&dossier).join("stashes");
+        private_dir(&stashes).unwrap();
+        let token = "0123456789abcdef0123456789abcdef";
+        let partial = stashes.join(format!(".{token}.tmp"));
+        let kept = [
+            format!("{token}01234567.patch"),
+            format!("{token}.tmp"),
+            format!(".{}.tmp", &token[1..]),
+            ".notes.tmp".to_string(),
+        ]
+        .map(|name| stashes.join(name));
+        for path in kept.iter().chain([&partial]) {
+            fs::write(path, "patch").unwrap();
+        }
+
+        record(&dossier, &checkout).unwrap();
+
+        assert!(!partial.exists());
+        assert!(kept.iter().all(|path| path.is_file()), "{kept:?}");
     }
 
     #[test]
