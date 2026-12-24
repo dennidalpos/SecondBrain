@@ -250,12 +250,22 @@ fn dossier_markdown(d: &Dossier) -> Result<String> {
     Ok(s)
 }
 
-/// Refuses a path inside a Git repository (the data folder itself excepted).
+/// Refuses a path inside a Git repository (the data folder itself excepted), and any other path
+/// while Git cannot say whether it is in one.
 pub fn ensure_outside_repo(home: &Home, path: &Path) -> Result<()> {
-    // Probe both the resolved path, so `missing/../../repo/x` is checked where it really lands,
-    // and the path as given, so a form Git cannot read never lets a repository through.
-    let target = plain(&resolved(path));
-    if (in_repo(&target) || in_repo(path)) && !resolved(path).starts_with(resolved(&home.root)) {
+    let target = resolved(path);
+    if target.starts_with(resolved(&home.root)) {
+        return Ok(());
+    }
+    // The path as given counts only when Git finds a repository there: it can have a form that
+    // Git does not accept. The resolved path, where `missing/../../repo/x` really lands, decides.
+    let inside = in_repo(path).unwrap_or(false) || in_repo(&plain(&target)).with_context(|| {
+        format!(
+            "could not determine whether {} is inside a Git repository, so nothing was exported",
+            path.display()
+        )
+    })?;
+    if inside {
         bail!(
             "{} is inside a Git repository; the dossier must not be written there",
             path.display()
@@ -264,8 +274,9 @@ pub fn ensure_outside_repo(home: &Home, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether the nearest existing folder of `path` is inside a Git work tree.
-fn in_repo(path: &Path) -> bool {
+/// Whether the nearest existing folder of `path` is inside a Git work tree; an error when Git
+/// cannot answer.
+fn in_repo(path: &Path) -> Result<bool> {
     let mut probe = path;
     while !probe.exists() {
         match probe.parent() {
@@ -278,7 +289,10 @@ fn in_repo(path: &Path) -> bool {
     } else {
         probe.parent()
     };
-    folder.is_some_and(|f| crate::git::repo_root(f).is_some())
+    match folder {
+        Some(folder) => Ok(crate::git::work_tree(folder)?.is_some()),
+        None => Ok(false),
+    }
 }
 
 /// `path` without the Windows `\\?\` prefix, which Git does not accept and which reads badly in

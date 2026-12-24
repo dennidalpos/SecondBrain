@@ -839,6 +839,72 @@ fn tasks_are_refused_when_git_cannot_name_the_checkout() {
     assert!(sb(&home, &two, &["task", "list"]).contains("Filed"));
 }
 
+/// `sb` in a process whose global Git configuration is broken, so that Git answers nothing.
+fn sb_without_git(home: &Path, cwd: &Path, args: &[&str]) -> (bool, String) {
+    let broken = temp("broken-git").join("gitconfig");
+    fs::write(&broken, "[broken\n").unwrap();
+    let output = isolated(env!("CARGO_BIN_EXE_sb"), &temp("profile"))
+        .env("GIT_CONFIG_GLOBAL", &broken)
+        .current_dir(cwd)
+        .arg("--home")
+        .arg(home)
+        .args(args)
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    (output.status.success(), text)
+}
+
+#[test]
+fn exports_are_refused_when_git_cannot_say_where_they_land() {
+    let home = temp("export-broken-home");
+    let repo = git_repo("https://github.com/owner/exported.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let outside = temp("outside");
+    let name = "github.com/owner/exported";
+    let exports = |target: &Path| {
+        let file = |name: &str| target.join(name).to_str().unwrap().to_string();
+        [
+            vec!["export", "--out"],
+            vec!["export", "--format", "sqlite", "--out"],
+            vec!["kb", "export", "--out"],
+        ]
+        .into_iter()
+        .zip([file("dossier.md"), file("dossier.sbkb"), file("sources")])
+        .collect::<Vec<_>>()
+    };
+
+    for target in [&repo, &outside] {
+        for (mut args, file) in exports(target) {
+            args.extend([file.as_str(), "--repo", name]);
+            let (success, text) = sb_without_git(&home, &outside, &args);
+            assert!(!success, "{args:?}: {text}");
+            assert!(
+                text.contains("could not determine whether") && text.contains("bad config"),
+                "{args:?}: {text}"
+            );
+            assert!(!Path::new(&file).exists(), "{args:?}");
+        }
+    }
+
+    // The data folder needs no answer from Git.
+    let own = home.join("dossier.md");
+    let args = ["export", "--out", own.to_str().unwrap(), "--repo", name];
+    let (success, text) = sb_without_git(&home, &outside, &args);
+    assert!(success && own.is_file(), "{text}");
+
+    // With a working Git, a folder outside any repository is accepted as before, also in the
+    // verbatim form of Windows, which Git does not read.
+    let mut file = outside.join("dossier.md").to_str().unwrap().to_string();
+    if cfg!(windows) {
+        file.insert_str(0, r"\\?\");
+    }
+    sb(&home, &outside, &["export", "--out", &file, "--repo", name]);
+    assert!(outside.join("dossier.md").is_file());
+}
+
 #[test]
 fn add_installs_the_pre_push_hook_and_doctor_restores_it() {
     let home = temp("hook-home");
