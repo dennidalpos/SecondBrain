@@ -284,6 +284,50 @@ fn repairs_an_mcp_entry_that_points_nowhere() {
 }
 
 #[test]
+fn an_mcp_repair_changes_only_what_is_broken() {
+    let home = temp("home");
+    let other = temp("other-home");
+    let repo = git_repo("https://github.com/acme/mcp-parts.git");
+    sb(&home, &repo, &["init"]);
+    sb(&other, &repo, &["init"]);
+    let d = dirs();
+    let file = d.home.join(".copilot").join("mcp-config.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // A file from an earlier first change: the copy of this one must not depend on it.
+    let first = file.with_file_name("mcp-config.json.sb-backup");
+    fs::write(&first, "{}").unwrap();
+    let mut config = serde_json::json!({"mcpServers": {"secondbrain": {
+        "command": "C:/nowhere/sb.exe",
+        "args": ["mcp"],
+        "tools": ["get_context"],
+        "timeout": 5000,
+        "env": {"SB_HOME": other.display().to_string(), "TOKEN": "x"}
+    }}});
+    let original = config.to_string();
+    fs::write(&file, &original).unwrap();
+
+    let found = check(&home, &d, true);
+    assert!(
+        has(&found, State::Fixed, "(backup: ")
+            && has(&found, State::Manual, "the client reads other data"),
+        "{found:?}"
+    );
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap()
+    };
+    let now = read();
+    let command = now["mcpServers"]["secondbrain"]["command"].clone();
+    assert_ne!(command, "C:/nowhere/sb.exe");
+    config["mcpServers"]["secondbrain"]["command"] = command;
+    assert_eq!(now, config, "only the command changed");
+    let fixed = found.iter().find(|f| f.state == State::Fixed).unwrap();
+    let backup = fixed.text.split("(backup: ").nth(1).unwrap();
+    let backup = backup.strip_suffix(')').unwrap();
+    assert_eq!(fs::read_to_string(backup).unwrap(), original);
+    assert_eq!(fs::read_to_string(&first).unwrap(), "{}");
+}
+
+#[test]
 fn client_variables_do_not_lead_a_repair_out_of_the_temporary_folders() {
     // A profile whose registration is broken for every client that a variable can move.
     let profile = temp("profile");

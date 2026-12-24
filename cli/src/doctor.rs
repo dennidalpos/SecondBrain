@@ -909,14 +909,17 @@ fn mcp(
         let scope = format!("mcp {}", client.id);
         let mut problems = Vec::new();
         let bare = !command.contains(['/', '\\']);
-        if !bare && !Path::new(&command).is_file() {
+        let bad_command = !bare && !Path::new(&command).is_file();
+        if bad_command {
             problems.push(format!("the command {command} does not exist"));
         }
         if executable.is_some_and(|status| status.older_registration(Path::new(&command))) {
             cx.manual(&scope, format!("{command} points to an older SecondBrain build; run `sb mcp install --client {}` using the newer executable and restart the client", client.id));
         }
+        let mut bad_home = false;
         if let Some(h) = &sb_home {
             if !Path::new(h).join("repos").is_dir() {
+                bad_home = true;
                 problems.push(format!("SB_HOME={h} is not a SecondBrain folder"));
             } else if norm(h) != norm(&home.root.display().to_string()) {
                 cx.manual(
@@ -935,9 +938,17 @@ fn mcp(
                 problems.join("; "),
                 client.id
             );
+            let mut backup = None;
             cx.repairable(&scope, text, || {
-                mcp_install::install(client, opts.dirs, opts.launch).map(|_| ())
+                backup =
+                    mcp_install::repair(client, opts.dirs, opts.launch, bad_command, bad_home)?;
+                Ok(())
             });
+            if let (Some(backup), Some(finding)) = (backup, cx.out.last_mut()) {
+                finding
+                    .text
+                    .push_str(&format!(" (backup: {})", backup.display()));
+            }
         }
         if client.id == "claude-code" {
             claude_allow(opts.dirs, repairs, cx);

@@ -1315,11 +1315,19 @@ fn vscode_installs_native_copilot_and_manages_the_editor_profile_separately() {
             .unwrap()
             .contains("// editor settings")
     );
-    assert_eq!(
-        fs::read_to_string(editor.with_extension("json.sb-backup")).unwrap(),
-        original
-    );
+    // Each change leaves a copy of the text before it.
+    let backups = || -> Vec<String> {
+        fs::read_dir(editor.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains("mcp.json.sb-backup."))
+            .map(|path| fs::read_to_string(path).unwrap())
+            .collect()
+    };
+    assert_eq!(backups(), [original]);
+    let registered = fs::read_to_string(&editor).unwrap();
     run("uninstall", "vscode-local");
+    assert!(backups().len() == 2 && backups().contains(&registered));
     assert!(!fs::read_to_string(&editor).unwrap().contains("secondbrain"));
     assert_eq!(fs::read_to_string(&copilot).unwrap(), native);
     run("uninstall", "copilot");

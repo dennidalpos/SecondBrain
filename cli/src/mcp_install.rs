@@ -3,7 +3,7 @@
 //! Each client has one known configuration file per OS; nothing on the computer is searched.
 //! The entry uses the absolute path of this `sb` binary, because desktop apps do not see the
 //! shell PATH. Other servers and settings in the file are kept as they are; the original file
-//! is copied to `<file>.sb-backup` before the first change.
+//! is copied to a new `<file>.sb-backup.<token>` before each change of the registration.
 
 use crate::store::{read_optional, write_atomic};
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -425,6 +425,37 @@ pub struct Launch {
     pub sb_home: Option<String>,
 }
 
+/// How much of an existing registration to change. Its other settings always stay.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    /// Command, arguments and SB_HOME become those of the launch.
+    Install,
+    /// Only the named parts, which are broken. SB_HOME or `--home` of a working part stays, so
+    /// that the client keeps reading the same data.
+    Repair { command: bool, home: bool },
+}
+
+impl Change {
+    fn command(self) -> bool {
+        matches!(self, Self::Install | Self::Repair { command: true, .. })
+    }
+
+    fn home(self) -> bool {
+        matches!(self, Self::Install | Self::Repair { home: true, .. })
+    }
+
+    /// Whether to write `["mcp"]` over the present arguments, None when they are not a list of
+    /// strings.
+    fn args(self, present: Option<&[&str]>) -> bool {
+        match self {
+            Self::Install => present != Some(&["mcp"]),
+            Self::Repair { command, .. } => command && !present.is_some_and(sb_mcp_args),
+        }
+    }
+}
+
+const REMOTE: &str = "'secondbrain' is configured as a remote server; remove that entry before registering a local server";
+
 fn entry(launch: &Launch, typed: bool) -> Value {
     let mut e = Map::new();
     if typed {
@@ -447,6 +478,71 @@ fn client_entry(client: &Client, launch: &Launch, typed: bool) -> Value {
     value
 }
 
+/// The entry after `change`: the one of a new registration when there is none yet, otherwise
+/// the present one with only the changed parts replaced. A remote server is refused.
+fn merged_entry(
+    old: Option<&Value>,
+    client: &Client,
+    launch: &Launch,
+    typed: bool,
+    change: Change,
+) -> Result<Value> {
+    let new = client_entry(client, launch, typed);
+    let Some(old) = old else {
+        return Ok(new);
+    };
+    let mut value = old.clone();
+    let server = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("'{SERVER}' is not a JSON object"))?;
+    // Windsurf and Gemini CLI have names of their own for the address.
+    let remote = ["url", "serverUrl", "httpUrl"]
+        .iter()
+        .any(|key| server.contains_key(*key))
+        || server
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| !matches!(kind, "stdio" | "local"));
+    if remote {
+        bail!(REMOTE);
+    }
+    if change.command() {
+        server.insert("command".into(), json!(launch.command));
+    }
+    let present = server
+        .get("args")
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>());
+    if change.args(present.as_deref()) {
+        server.insert("args".into(), json!(["mcp"]));
+    }
+    if change.home() {
+        if let Some(home) = &launch.sb_home {
+            server
+                .entry("env")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("'env' is not a JSON object"))?
+                .insert("SB_HOME".into(), json!(home));
+        } else if let Some(env) = server.get_mut("env").and_then(Value::as_object_mut)
+            && env.shift_remove("SB_HOME").is_some()
+            && env.is_empty()
+        {
+            server.shift_remove("env");
+        }
+    }
+    if matches!(change, Change::Install) {
+        for key in ["type", "tools"] {
+            if let Some(default) = new.get(key)
+                && !server.contains_key(key)
+            {
+                server.insert(key.into(), default.clone());
+            }
+        }
+    }
+    Ok(value)
+}
+
 /// The text without a leading UTF-8 byte order mark, and the mark to put back on write.
 fn split_bom(text: &str) -> (&str, &str) {
     match text.strip_prefix('\u{feff}') {
@@ -455,9 +551,13 @@ fn split_bom(text: &str) -> (&str, &str) {
     }
 }
 
-/// Adds or replaces the server in a JSON config text; None when it is already identical.
-/// A UTF-8 byte order mark is accepted and kept.
-pub fn json_install(text: &str, key: &str, value: Value) -> Result<Option<String>> {
+/// Sets the server in a JSON config text to what `entry` makes of the present one; None when
+/// it is already identical. A UTF-8 byte order mark is accepted and kept.
+fn json_install(
+    text: &str,
+    key: &str,
+    entry: impl FnOnce(Option<&Value>) -> Result<Value>,
+) -> Result<Option<String>> {
     let (text, bom) = split_bom(text);
     let mut root: Value = if text.trim().is_empty() {
         json!({})
@@ -473,6 +573,7 @@ pub fn json_install(text: &str, key: &str, value: Value) -> Result<Option<String
     let servers = servers
         .as_object_mut()
         .ok_or_else(|| anyhow!("'{key}' is not a JSON object"))?;
+    let value = entry(servers.get(SERVER))?;
     if servers.get(SERVER) == Some(&value) {
         return Ok(None);
     }
@@ -525,6 +626,11 @@ fn jsonc_string(object: &jsonc_parser::cst::CstObject, key: &str) -> Option<Stri
         .ok()
 }
 
+fn jsonc_strings(object: &jsonc_parser::cst::CstObject, key: &str) -> Option<Vec<String>> {
+    let text = object.get(key)?.value()?.to_string();
+    jsonc_parser::parse_to_serde_value(&text, &JSONC).ok()
+}
+
 fn jsonc_set(
     object: &jsonc_parser::cst::CstObject,
     key: &str,
@@ -543,10 +649,11 @@ fn jsonc_set(
     }
 }
 
-fn vscode_edit(text: &str, launch: Option<&Launch>) -> Result<Option<String>> {
+/// Without a `launch` the server is removed.
+fn vscode_edit(text: &str, launch: Option<(&Launch, Change)>) -> Result<Option<String>> {
     let content = text.strip_prefix('\u{feff}').unwrap_or(text);
     let document = CstRootNode::parse(content, &JSONC).context("parsing VS Code MCP JSONC")?;
-    if let Some(launch) = launch {
+    if let Some((launch, change)) = launch {
         let root = document
             .object_value_or_create()
             .context("the file is not a JSON object")?;
@@ -557,19 +664,29 @@ fn vscode_edit(text: &str, launch: Option<&Launch>) -> Result<Option<String>> {
             .object_value_or_create(SERVER)
             .context("'secondbrain' is not a JSON object")?;
         if server.get("url").is_some() {
-            bail!(
-                "'secondbrain' is configured as a remote server; remove that entry before registering a local server"
+            bail!(REMOTE);
+        }
+        if matches!(change, Change::Install) {
+            jsonc_set(&server, "type", "stdio".into(), json!("stdio"));
+        }
+        if change.command() {
+            jsonc_set(
+                &server,
+                "command",
+                launch.command.as_str().into(),
+                json!(launch.command),
             );
         }
-        jsonc_set(&server, "type", "stdio".into(), json!("stdio"));
-        jsonc_set(
-            &server,
-            "command",
-            launch.command.as_str().into(),
-            json!(launch.command),
-        );
-        jsonc_set(&server, "args", vec!["mcp"].into(), json!(["mcp"]));
-        if let Some(home) = &launch.sb_home {
+        let present = jsonc_strings(&server, "args");
+        let present = present
+            .as_ref()
+            .map(|args| args.iter().map(String::as_str).collect::<Vec<_>>());
+        if change.args(present.as_deref()) {
+            jsonc_set(&server, "args", vec!["mcp"].into(), json!(["mcp"]));
+        }
+        if !change.home() {
+            // The present data folder stays.
+        } else if let Some(home) = &launch.sb_home {
             let env = server
                 .object_value_or_create("env")
                 .context("'env' is not a JSON object")?;
@@ -635,31 +752,36 @@ fn codex_block(launch: &Launch) -> String {
     let mut servers = Table::new();
     servers.set_implicit(true);
     let mut server = Table::new();
-    configure_codex(&mut server, launch).expect("new Codex table");
+    configure_codex(&mut server, launch, Change::Install).expect("new Codex table");
     servers.insert(SERVER, Item::Table(server));
     document.insert(CODEX_SERVERS, Item::Table(servers));
     document.to_string()
 }
 
-fn configure_codex(server: &mut dyn TableLike, launch: &Launch) -> Result<()> {
+fn configure_codex(server: &mut dyn TableLike, launch: &Launch, change: Change) -> Result<()> {
     if server.contains_key("url") {
-        bail!(
-            "'secondbrain' is configured as a remote server; remove that entry before registering a local server"
-        );
+        bail!(REMOTE);
     }
-    if server.get("command").and_then(Item::as_str) != Some(launch.command.as_str()) {
+    if change.command()
+        && server.get("command").and_then(Item::as_str) != Some(launch.command.as_str())
+    {
         toml_set(server, "command", launch.command.as_str().into());
     }
-    if !server
+    let present = server
         .get("args")
         .and_then(Item::as_array)
-        .is_some_and(|args| {
-            args.len() == 1 && args.get(0).and_then(toml_edit::Value::as_str) == Some("mcp")
-        })
-    {
+        .and_then(|args| {
+            args.iter()
+                .map(toml_edit::Value::as_str)
+                .collect::<Option<Vec<_>>>()
+        });
+    if change.args(present.as_deref()) {
         let mut args = Array::new();
         args.push("mcp");
         toml_set(server, "args", args.into());
+    }
+    if !change.home() {
+        return Ok(());
     }
     if let Some(home) = &launch.sb_home {
         if !server.contains_key("env") {
@@ -678,13 +800,14 @@ fn configure_codex(server: &mut dyn TableLike, launch: &Launch) -> Result<()> {
     Ok(())
 }
 
-fn codex_edit(text: &str, launch: Option<&Launch>) -> Result<Option<String>> {
+/// Without a `launch` the server is removed.
+fn codex_edit(text: &str, launch: Option<(&Launch, Change)>) -> Result<Option<String>> {
     let mut document = parse_codex(text)?;
     let original = document.to_string();
-    if let Some(launch) = launch {
+    if let Some((launch, change)) = launch {
         let servers = toml_table(document.as_table_mut(), CODEX_SERVERS)?;
         let server = toml_table(servers, SERVER)?;
-        configure_codex(server, launch)?;
+        configure_codex(server, launch, change)?;
     } else if let Some(servers) = document
         .get_mut(CODEX_SERVERS)
         .and_then(Item::as_table_like_mut)
@@ -731,6 +854,33 @@ fn ensure_regular_or_missing(path: &Path) -> Result<()> {
     }
 }
 
+/// Writes `new` over the `old` text of a client configuration after copying it to a new
+/// `<file>.sb-backup.<token>`, whose path is returned; None when there was no file. A file
+/// that changed since it was read is left alone.
+fn replace_with_backup(path: &Path, old: Option<&str>, new: &str) -> Result<Option<PathBuf>> {
+    let backup = match old {
+        None => None,
+        Some(old) => {
+            let metadata = fs::symlink_metadata(path)
+                .with_context(|| format!("inspecting {}", path.display()))?;
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(format!(".sb-backup.{}", crate::store::unique_token()));
+            let backup = PathBuf::from(backup);
+            write_backup(&backup, old, Some(&metadata))?;
+            Some(backup)
+        }
+    };
+    if read_optional(path)?.as_deref() != old {
+        if let Some(backup) = &backup {
+            let _ = fs::remove_file(backup);
+        }
+        bail!("{} changed meanwhile; retry", path.display());
+    }
+    write_atomic(path, new)?;
+    Ok(backup)
+}
+
+/// Copies the file to `<file>.sb-backup` before the first change only.
 fn write_with_backup(path: &Path, new: &str) -> Result<()> {
     if path.exists() {
         let mut backup = path.as_os_str().to_owned();
@@ -851,28 +1001,24 @@ fn align_path(client: &Client, path: &Path, command: &str, check: bool) -> Resul
             path.display()
         ));
     }
-    let mut backup = path.as_os_str().to_owned();
-    backup.push(format!(".sb-backup.{}", crate::store::unique_token()));
-    let backup = PathBuf::from(backup);
-    write_backup(&backup, &old, &metadata)?;
-    anyhow::ensure!(
-        fs::read_to_string(&path)? == old,
-        "{} changed during alignment; retry",
-        path.display()
-    );
-    write_atomic(&path, &new)?;
+    let backup = replace_with_backup(&path, Some(&old), &new)?;
     Ok(format!(
-        "Aligned {}: {}\nBackup: {}\n{RESTART}\n",
+        "Aligned {}: {}\n{}{RESTART}\n",
         client.name,
         path.display(),
-        backup.display()
+        backup_line(backup.as_deref())
     ))
 }
 
+fn backup_line(backup: Option<&Path>) -> String {
+    backup.map_or_else(String::new, |path| format!("Backup: {}\n", path.display()))
+}
+
 /// Writes a new backup of a client configuration with the original file's permissions on Unix,
-/// so credentials in the configuration are not exposed by a wider default mode.
+/// so credentials in the configuration are not exposed by a wider default mode. Without an
+/// `original` only the owner can read it.
 #[cfg(unix)]
-fn write_backup(backup: &Path, content: &str, original: &fs::Metadata) -> Result<()> {
+fn write_backup(backup: &Path, content: &str, original: Option<&fs::Metadata>) -> Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut file = fs::OpenOptions::new()
@@ -881,7 +1027,7 @@ fn write_backup(backup: &Path, content: &str, original: &fs::Metadata) -> Result
         .mode(0o600)
         .open(backup)
         .with_context(|| format!("creating {}", backup.display()))?;
-    let mode = original.permissions().mode() & 0o777;
+    let mode = original.map_or(0o600, |file| file.permissions().mode() & 0o777);
     let written = file
         .set_permissions(fs::Permissions::from_mode(mode))
         .and_then(|()| file.write_all(content.as_bytes()))
@@ -895,7 +1041,7 @@ fn write_backup(backup: &Path, content: &str, original: &fs::Metadata) -> Result
 }
 
 #[cfg(not(unix))]
-fn write_backup(backup: &Path, content: &str, _original: &fs::Metadata) -> Result<()> {
+fn write_backup(backup: &Path, content: &str, _original: Option<&fs::Metadata>) -> Result<()> {
     write_atomic(backup, content)
 }
 
@@ -1021,42 +1167,85 @@ fn claude_registered(program: &Path, dirs: &Dirs) -> Option<(String, Option<Stri
 }
 
 /// The user-scope `secondbrain` entry in Claude Code's own configuration, as stored.
-fn claude_user_entry(dirs: &Dirs) -> Option<Value> {
-    let text = fs::read_to_string(claude_user_config(dirs)).ok()?;
-    let root: Value = serde_json::from_str(split_bom(&text).0).ok()?;
-    root.get("mcpServers")?.get(SERVER).cloned()
+fn claude_user_entry(dirs: &Dirs) -> Result<Option<Value>> {
+    let path = claude_user_config(dirs);
+    let Some(text) = read_optional(&path)? else {
+        return Ok(None);
+    };
+    let root: Value =
+        serde_json::from_str(split_bom(&text).0).with_context(|| format!("{}", path.display()))?;
+    Ok(root
+        .get("mcpServers")
+        .and_then(|servers| servers.get(SERVER))
+        .cloned())
+}
+
+/// Whether `claude mcp add` with the options of sb makes this entry, so that nothing is lost.
+fn claude_adds(value: &Value, launch: &Launch) -> bool {
+    let mut value = value.clone();
+    let Some(server) = value.as_object_mut() else {
+        return false;
+    };
+    server.entry("type").or_insert_with(|| json!("stdio"));
+    if server.get("env") == Some(&json!({})) {
+        server.shift_remove("env");
+    }
+    value == entry(launch, true)
+}
+
+/// The settings of `wanted` that `stored` does not have.
+fn missing_settings(wanted: &Value, stored: &Value) -> Vec<String> {
+    wanted
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, value)| stored.get(key.as_str()) != Some(*value))
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 /// The error for a failed `claude mcp add`. When the old registration was removed first, it
 /// is put back through `restore` (`claude mcp add-json` reading the JSON on standard input),
-/// and the error says whether that worked and, if not, how to restore it by hand.
+/// and the error says whether that worked and, if not, how to restore it by hand from `saved`,
+/// the file that holds the old entry. The entry itself is never shown: it can hold credentials.
+/// The file goes when it is not needed any more.
 fn claude_add_failure(
     text: &str,
     removed: bool,
-    previous: Option<&Value>,
+    saved: Option<(&Value, &Path)>,
     restore: &mut dyn FnMut(&str) -> Result<(bool, String)>,
 ) -> anyhow::Error {
     let failed = format!("claude mcp add failed: {text}");
     if !removed {
+        if let Some((_, file)) = saved {
+            let _ = fs::remove_file(file);
+        }
         return anyhow!("{failed}");
     }
     let rerun = "Run `sb mcp install --client claude-code` again once the cause is fixed";
-    let Some(previous) = previous else {
+    let Some((previous, file)) = saved else {
         return anyhow!(
             "{failed}\nThe previous {SERVER} registration was removed and could not be restored. {rerun}."
         );
     };
-    let json = previous.to_string();
-    let why = match restore(&json) {
+    let why = match restore(&previous.to_string()) {
         Ok((true, _)) => {
+            let _ = fs::remove_file(file);
             return anyhow!("{failed}\nThe previous {SERVER} registration was restored.");
         }
         Ok((false, out)) => out,
         Err(e) => format!("{e:#}"),
     };
+    let add = format!("claude mcp add-json --scope user {SERVER} -");
+    let file = file.display();
+    let by_hand = if cfg!(windows) {
+        format!("Get-Content -Raw \"{file}\" | {add}")
+    } else {
+        format!("{add} < \"{file}\"")
+    };
     anyhow!(
         "{failed}\nThe previous {SERVER} registration was removed and restoring it failed: {why}\n\
-         {rerun}, or restore it with: claude mcp add-json --scope user {SERVER} '{json}'"
+         It is saved in {file}, which can hold credentials. {rerun}, or restore it with Claude Code 2.1.327 or later: {by_hand}"
     )
 }
 
@@ -1074,10 +1263,40 @@ fn json_registration(path: &Path, key: &str) -> Option<(String, Option<String>)>
 
 const RESTART: &str = "Restart the client so it loads the change.";
 
-fn claude_install(program: &Path, client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> {
+fn claude_install(
+    program: &Path,
+    client: &Client,
+    dirs: &Dirs,
+    launch: &Launch,
+    change: Change,
+) -> Result<String> {
     // `claude mcp add` refuses an existing name, so the old entry goes first; keep a
-    // copy so a failed add can put it back.
-    let previous = claude_user_entry(dirs);
+    // copy so a failed add can put it back. An entry that cannot be read is not removed.
+    let previous = claude_user_entry(dirs)?;
+    let merged = previous
+        .as_ref()
+        .map(|old| merged_entry(Some(old), client, launch, true, change))
+        .transpose()?;
+    if merged.is_some() && merged == previous {
+        return Ok(format!(
+            "{} already has {SERVER}: {}\n",
+            client.name,
+            claude_user_config(dirs).display()
+        ));
+    }
+    // `claude mcp add` knows only the options of sb: an entry with more goes in as JSON, on
+    // standard input, because it can hold credentials.
+    let custom = merged.filter(|value| !claude_adds(value, launch));
+    let saved = previous
+        .as_ref()
+        .map(|entry| -> Result<PathBuf> {
+            let mut file = claude_user_config(dirs).into_os_string();
+            file.push(format!(".sb-backup.{}", crate::store::unique_token()));
+            let file = PathBuf::from(file);
+            write_backup(&file, &entry.to_string(), None)?;
+            Ok(file)
+        })
+        .transpose()?;
     let removed = matches!(
         claude_cli(program, dirs, &["mcp", "remove", "--scope", "user", SERVER]),
         Ok((true, _))
@@ -1096,30 +1315,46 @@ fn claude_install(program: &Path, client: &Client, dirs: &Dirs, launch: &Launch)
         launch.command.as_str(),
         "mcp",
     ]);
-    let (ok, text) = match claude_cli(program, dirs, &args) {
+    const ADD_JSON: [&str; 6] = ["mcp", "add-json", "--scope", "user", SERVER, "-"];
+    let added = match &custom {
+        Some(value) => claude_cli_with_input(program, dirs, &ADD_JSON, Some(&value.to_string())),
+        None => claude_cli(program, dirs, &args),
+    };
+    let (ok, text) = match added {
         Ok(result) => result,
-        Err(e) if !removed => return Err(e),
         Err(e) => (false, format!("{e:#}")),
     };
     if !ok {
         return Err(claude_add_failure(
             &text,
             removed,
-            previous.as_ref(),
-            &mut |json| {
-                claude_cli_with_input(
-                    program,
-                    dirs,
-                    &["mcp", "add-json", "--scope", "user", SERVER, "-"],
-                    Some(json),
-                )
-            },
+            previous.as_ref().zip(saved.as_deref()),
+            &mut |json| claude_cli_with_input(program, dirs, &ADD_JSON, Some(json)),
         ));
     }
-    Ok(format!(
-        "Registered {SERVER} with {} (claude mcp add --scope user). {RESTART}\n",
+    if let Some(file) = &saved {
+        let _ = fs::remove_file(file);
+    }
+    let Some(custom) = custom else {
+        return Ok(format!(
+            "Registered {SERVER} with {} (claude mcp add --scope user). {RESTART}\n",
+            client.name
+        ));
+    };
+    let mut out = format!(
+        "Registered {SERVER} with {} and its present settings (claude mcp add-json --scope user). {RESTART}\n",
         client.name
-    ))
+    );
+    if let Ok(Some(stored)) = claude_user_entry(dirs) {
+        let missing = missing_settings(&custom, &stored);
+        if !missing.is_empty() {
+            out.push_str(&format!(
+                "Claude Code did not keep these settings as they were: {}\n",
+                missing.join(", ")
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `claude mcp remove` removed the registration; false when there was none. The user
@@ -1146,58 +1381,80 @@ fn claude_uninstall(program: &Path, dirs: &Dirs) -> Result<bool> {
     Ok(false)
 }
 
+/// Registers `launch` with the client. In an existing entry only the command, the arguments and
+/// SB_HOME change.
 pub fn install(client: &Client, dirs: &Dirs, launch: &Launch) -> Result<String> {
-    match client.format {
-        Format::ClaudeCli => claude_install(&claude_program()?, client, dirs, launch),
-        format => {
-            let path = config_path(client, dirs).expect("file-based client");
-            ensure_regular_or_missing(&path)?;
-            let old = read_optional(&path)?.unwrap_or_default();
-            let new = match format {
-                Format::Json { key, typed } => {
-                    json_install(&old, key, client_entry(client, launch, typed))
-                }
-                Format::VsCodeJsonc => vscode_edit(&old, Some(launch)),
-                Format::CodexToml => codex_edit(&old, Some(launch)),
-                Format::ClaudeCli => unreachable!(),
-            }
-            .with_context(|| format!("{}", path.display()))?;
-            match new {
-                None => Ok(format!(
-                    "{} already has {SERVER}: {}\n",
-                    client.name,
-                    path.display()
-                )),
-                Some(new) => {
-                    write_with_backup(&path, &new)?;
-                    Ok(format!(
-                        "Added {SERVER} to {}: {}. {RESTART}\n",
-                        client.name,
-                        path.display()
-                    ))
-                }
-            }
-        }
+    apply(client, dirs, launch, Change::Install).map(|(text, _)| text)
+}
+
+/// Replaces only the broken parts of a registration. Returns the backup of the changed file,
+/// None when the client keeps its own configuration.
+pub(crate) fn repair(
+    client: &Client,
+    dirs: &Dirs,
+    launch: &Launch,
+    command: bool,
+    home: bool,
+) -> Result<Option<PathBuf>> {
+    apply(client, dirs, launch, Change::Repair { command, home }).map(|(_, backup)| backup)
+}
+
+fn apply(
+    client: &Client,
+    dirs: &Dirs,
+    launch: &Launch,
+    change: Change,
+) -> Result<(String, Option<PathBuf>)> {
+    if client.format == Format::ClaudeCli {
+        let text = claude_install(&claude_program()?, client, dirs, launch, change)?;
+        return Ok((text, None));
     }
+    let path = config_path(client, dirs).expect("file-based client");
+    ensure_regular_or_missing(&path)?;
+    let old = read_optional(&path)?;
+    let text = old.as_deref().unwrap_or_default();
+    let new = match client.format {
+        Format::Json { key, typed } => json_install(text, key, |old| {
+            merged_entry(old, client, launch, typed, change)
+        }),
+        Format::VsCodeJsonc => vscode_edit(text, Some((launch, change))),
+        Format::CodexToml => codex_edit(text, Some((launch, change))),
+        Format::ClaudeCli => unreachable!(),
+    }
+    .with_context(|| format!("{}", path.display()))?;
+    let Some(new) = new else {
+        let text = format!("{} already has {SERVER}: {}\n", client.name, path.display());
+        return Ok((text, None));
+    };
+    let backup = replace_with_backup(&path, old.as_deref(), &new)?;
+    let text = format!(
+        "Added {SERVER} to {}: {}. {RESTART}\n{}",
+        client.name,
+        path.display(),
+        backup_line(backup.as_deref())
+    );
+    Ok((text, backup))
 }
 
 pub fn uninstall(client: &Client, dirs: &Dirs) -> Result<String> {
+    let mut backup = None;
     let changed = match client.format {
         Format::ClaudeCli => claude_uninstall(&claude_program()?, dirs)?,
         format => {
             let path = config_path(client, dirs).expect("file-based client");
             ensure_regular_or_missing(&path)?;
-            let old = read_optional(&path)?.unwrap_or_default();
+            let old = read_optional(&path)?;
+            let text = old.as_deref().unwrap_or_default();
             let new = match format {
-                Format::Json { key, .. } => json_uninstall(&old, key),
-                Format::VsCodeJsonc => vscode_edit(&old, None),
-                Format::CodexToml => codex_edit(&old, None),
+                Format::Json { key, .. } => json_uninstall(text, key),
+                Format::VsCodeJsonc => vscode_edit(text, None),
+                Format::CodexToml => codex_edit(text, None),
                 Format::ClaudeCli => unreachable!(),
             }
             .with_context(|| format!("{}", path.display()))?;
             match new {
                 Some(new) => {
-                    write_with_backup(&path, &new)?;
+                    backup = replace_with_backup(&path, old.as_deref(), &new)?;
                     true
                 }
                 None => false,
@@ -1205,7 +1462,11 @@ pub fn uninstall(client: &Client, dirs: &Dirs) -> Result<String> {
         }
     };
     Ok(if changed {
-        format!("Removed {SERVER} from {}. {RESTART}\n", client.name)
+        format!(
+            "Removed {SERVER} from {}. {RESTART}\n{}",
+            client.name,
+            backup_line(backup.as_deref())
+        )
     } else {
         format!("{} has no {SERVER} entry.\n", client.name)
     })
@@ -1292,7 +1553,7 @@ mod tests {
     #[test]
     fn json_keeps_other_servers_and_order() {
         let text = r#"{"theme": "dark", "mcpServers": {"other": {"command": "x"}}, "z": 1}"#;
-        let new = json_install(text, "mcpServers", entry(&launch(None), false))
+        let new = json_install(text, "mcpServers", |_| Ok(entry(&launch(None), false)))
             .unwrap()
             .unwrap();
         let v: Value = serde_json::from_str(&new).unwrap();
@@ -1302,7 +1563,7 @@ mod tests {
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["theme", "mcpServers", "z"]);
         assert!(
-            json_install(&new, "mcpServers", entry(&launch(None), false))
+            json_install(&new, "mcpServers", |_| Ok(entry(&launch(None), false)))
                 .unwrap()
                 .is_none()
         );
@@ -1314,36 +1575,45 @@ mod tests {
 
     #[test]
     fn a_failed_claude_add_restores_or_explains_the_removed_registration() {
-        let previous = json!({"type": "stdio", "command": "C:/old/sb.exe", "args": ["mcp"]});
+        let previous = json!({"type": "stdio", "command": "C:/old/sb.exe", "args": ["mcp"], "env": {"TOKEN": "x-value"}});
+        let file = crate::temp::folder("mcp", "claude-saved").join("saved");
+        let saved = || {
+            fs::write(&file, previous.to_string()).unwrap();
+            Some((&previous, file.as_path()))
+        };
         let never = &mut |_: &str| -> Result<(bool, String)> { panic!("restored") };
 
         // Nothing was removed: only the failure.
-        let e = claude_add_failure("boom", false, Some(&previous), never).to_string();
+        let e = claude_add_failure("boom", false, saved(), never).to_string();
         assert_eq!(e, "claude mcp add failed: boom");
+        assert!(!file.exists());
 
         // Removed and put back with the same JSON.
         let mut sent = String::new();
-        let e = claude_add_failure("boom", true, Some(&previous), &mut |json| {
+        let e = claude_add_failure("boom", true, saved(), &mut |json| {
             sent = json.to_string();
             Ok((true, String::new()))
         })
         .to_string();
         assert!(e.contains("registration was restored"), "{e}");
+        assert!(!file.exists());
         assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), previous);
 
         // Removed and the restore failed: the error says so and how to restore it by hand.
-        let e = claude_add_failure("boom", true, Some(&previous), &mut |_| {
+        let e = claude_add_failure("boom", true, saved(), &mut |_| {
             Ok((false, "no luck".into()))
         })
         .to_string();
         assert!(
             e.contains("was removed and restoring it failed: no luck")
-                && e.contains("claude mcp add-json --scope user secondbrain '{")
-                && e.contains("C:/old/sb.exe")
+                && e.contains("claude mcp add-json --scope user secondbrain -")
+                && e.contains(&file.display().to_string())
+                && !e.contains("x-value")
                 && e.contains("sb mcp install --client claude-code"),
             "{e}"
         );
-        let e = claude_add_failure("boom", true, Some(&previous), &mut |_| {
+        assert!(file.is_file(), "the only copy stays");
+        let e = claude_add_failure("boom", true, saved(), &mut |_| {
             Err(anyhow!("claude vanished"))
         })
         .to_string();
@@ -1372,14 +1642,14 @@ mod tests {
             local: None,
             overrides: Overrides::default(),
         };
-        let found = claude_user_entry(&dirs);
+        let found = claude_user_entry(&dirs).unwrap();
         assert_eq!(found, Some(json!({"command": "sb", "args": ["mcp"]})));
     }
 
     #[test]
     fn json_accepts_and_keeps_a_byte_order_mark() {
         let text = "\u{feff}{\"mcpServers\": {\"other\": {\"command\": \"x\"}}}\r\n";
-        let new = json_install(text, "mcpServers", entry(&launch(None), false))
+        let new = json_install(text, "mcpServers", |_| Ok(entry(&launch(None), false)))
             .unwrap()
             .unwrap();
         assert!(new.starts_with('\u{feff}') && !new[3..].contains('\u{feff}'));
@@ -1387,7 +1657,7 @@ mod tests {
         assert_eq!(v["mcpServers"][SERVER]["command"], r"C:\Tools\sb.exe");
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
         assert!(
-            json_install(&new, "mcpServers", entry(&launch(None), false))
+            json_install(&new, "mcpServers", |_| Ok(entry(&launch(None), false)))
                 .unwrap()
                 .is_none()
         );
@@ -1403,7 +1673,7 @@ mod tests {
         assert!(v["mcpServers"].get(SERVER).is_none() && v["mcpServers"].get("other").is_some());
         assert!(json_uninstall("\u{feff}", "mcpServers").unwrap().is_none());
         // Without a mark none is added.
-        let plain = json_install("{}", "mcpServers", entry(&launch(None), false))
+        let plain = json_install("{}", "mcpServers", |_| Ok(entry(&launch(None), false)))
             .unwrap()
             .unwrap();
         assert!(plain.starts_with('{'));
@@ -1411,14 +1681,16 @@ mod tests {
 
     #[test]
     fn json_new_file_typed_entry_and_errors() {
-        let new = json_install("", "servers", entry(&launch(Some("D:/brain")), true))
-            .unwrap()
-            .unwrap();
+        let new = json_install("", "servers", |_| {
+            Ok(entry(&launch(Some("D:/brain")), true))
+        })
+        .unwrap()
+        .unwrap();
         let v: Value = serde_json::from_str(&new).unwrap();
         assert_eq!(v["servers"][SERVER]["type"], "stdio");
         assert_eq!(v["servers"][SERVER]["env"]["SB_HOME"], "D:/brain");
-        assert!(json_install("{ // comment\n}", "servers", json!({})).is_err());
-        assert!(json_install("[]", "servers", json!({})).is_err());
+        assert!(json_install("{ // comment\n}", "servers", |_| Ok(json!({}))).is_err());
+        assert!(json_install("[]", "servers", |_| Ok(json!({}))).is_err());
     }
 
     #[test]
@@ -1431,7 +1703,9 @@ mod tests {
             "[mcp_servers.other]\ncommand = 'x'\n",
         );
         let launch = launch(Some("D:/brain"));
-        let edited = codex_edit(text, Some(&launch)).unwrap().unwrap();
+        let edited = codex_edit(text, Some((&launch, Change::Install)))
+            .unwrap()
+            .unwrap();
         assert!(edited.contains("[mcp_servers.'secondbrain'] # keep this header"));
         assert!(edited.contains("# keep this comment"));
         let doc: DocumentMut = edited.parse().unwrap();
@@ -1440,7 +1714,11 @@ mod tests {
         assert_eq!(server["enabled"].as_bool(), Some(false));
         assert_eq!(server["env"]["OTHER"].as_str(), Some("keep"));
         assert_eq!(server["env"]["SB_HOME"].as_str(), Some("D:/brain"));
-        assert!(codex_edit(&edited, Some(&launch)).unwrap().is_none());
+        assert!(
+            codex_edit(&edited, Some((&launch, Change::Install)))
+                .unwrap()
+                .is_none()
+        );
 
         let removed = codex_edit(&edited, None).unwrap().unwrap();
         let doc: DocumentMut = removed.parse().unwrap();
@@ -1453,14 +1731,18 @@ mod tests {
     fn codex_creates_updates_and_validates_an_entry() {
         let with_home = launch(Some("D:/brain"));
         let without_home = launch(None);
-        let created = codex_edit("", Some(&with_home)).unwrap().unwrap();
+        let created = codex_edit("", Some((&with_home, Change::Install)))
+            .unwrap()
+            .unwrap();
         assert!(created.contains("[mcp_servers.secondbrain]\n"));
         assert!(created.contains("SB_HOME"));
-        let updated = codex_edit(&created, Some(&without_home)).unwrap().unwrap();
+        let updated = codex_edit(&created, Some((&without_home, Change::Install)))
+            .unwrap()
+            .unwrap();
         assert!(!updated.contains("SB_HOME"));
         assert_eq!(codex_edit(&updated, None).unwrap().as_deref(), Some(""));
         let malformed = format!("{created}\n[mcp_servers.secondbrain]\n");
-        assert!(codex_edit(&malformed, Some(&with_home)).is_err());
+        assert!(codex_edit(&malformed, Some((&with_home, Change::Install))).is_err());
         assert!(codex_edit(&malformed, None).is_err());
         assert!(
             codex_edit("[mcp_servers] # keep\n", None)
@@ -1468,7 +1750,9 @@ mod tests {
                 .is_none()
         );
         let inline = "mcp_servers = { other = { command = 'x' } }\n";
-        let edited = codex_edit(inline, Some(&with_home)).unwrap().unwrap();
+        let edited = codex_edit(inline, Some((&with_home, Change::Install)))
+            .unwrap()
+            .unwrap();
         let doc: DocumentMut = edited.parse().unwrap();
         assert_eq!(
             doc[CODEX_SERVERS][SERVER]["command"].as_str(),
@@ -1486,7 +1770,9 @@ mod tests {
             "  },\r\n  \"inputs\": [], // keep inputs\r\n}\r\n",
         );
         let launch = launch(Some("D:/brain"));
-        let edited = vscode_edit(text, Some(&launch)).unwrap().unwrap();
+        let edited = vscode_edit(text, Some((&launch, Change::Install)))
+            .unwrap()
+            .unwrap();
         assert!(edited.starts_with('\u{feff}'));
         for preserved in [
             "// existing servers",
@@ -1502,12 +1788,22 @@ mod tests {
         assert_eq!(server["command"], launch.command);
         assert_eq!(server["env"]["OTHER"], "keep");
         assert_eq!(server["env"]["SB_HOME"], "D:/brain");
-        assert!(vscode_edit(&edited, Some(&launch)).unwrap().is_none());
+        assert!(
+            vscode_edit(&edited, Some((&launch, Change::Install)))
+                .unwrap()
+                .is_none()
+        );
         let removed = vscode_edit(&edited, None).unwrap().unwrap();
         assert!(!removed.contains("\"secondbrain\""));
         assert!(removed.contains("// keep inputs") && removed.contains("echo // literal"));
         assert!(vscode_edit(&removed, None).unwrap().is_none());
-        assert!(vscode_edit(r#"{"servers": {} "missingComma": 1}"#, Some(&launch)).is_err());
+        assert!(
+            vscode_edit(
+                r#"{"servers": {} "missingComma": 1}"#,
+                Some((&launch, Change::Install))
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1516,7 +1812,9 @@ mod tests {
             let text = format!(
                 "{{\n  \"servers\": {{\n    \"secondbrain\": {{ \"env\": {env}, \"command\": \"old\" }}\n  }}\n}}\n"
             );
-            let edited = vscode_edit(&text, Some(&launch(None))).unwrap().unwrap();
+            let edited = vscode_edit(&text, Some((&launch(None), Change::Install)))
+                .unwrap()
+                .unwrap();
             let value: Value = jsonc_parser::parse_to_serde_value(&edited, &JSONC).unwrap();
             (edited, value[VSCODE_SERVERS][SERVER].clone())
         };
@@ -1526,7 +1824,11 @@ mod tests {
         ] {
             let (text, value) = server(emptied);
             assert!(value.get("env").is_none(), "{text}");
-            assert!(vscode_edit(&text, Some(&launch(None))).unwrap().is_none());
+            assert!(
+                vscode_edit(&text, Some((&launch(None), Change::Install)))
+                    .unwrap()
+                    .is_none()
+            );
         }
         let (text, value) = server(r#"{ "SB_HOME": "D:/brain", "OTHER": "keep" }"#);
         assert_eq!(value["env"], json!({"OTHER": "keep"}), "{text}");
@@ -1744,14 +2046,15 @@ mod tests {
         // Add: nothing to remove yet.
         set("remove.out", "No MCP server found\n");
         set("remove.fail", "");
-        let out = claude_install(&program, &client, &dirs, &launch(None)).unwrap();
+        let out = claude_install(&program, &client, &dirs, &launch(None), Change::Install).unwrap();
         assert!(out.starts_with("Registered secondbrain"), "{out}");
         assert_eq!(calls(), [remove, add]);
 
         // A failed add with nothing removed only reports the failure.
         set("add.out", "boom\n");
         set("add.fail", "");
-        let error = claude_install(&program, &client, &dirs, &launch(None)).unwrap_err();
+        let error =
+            claude_install(&program, &client, &dirs, &launch(None), Change::Install).unwrap_err();
         assert_eq!(error.to_string(), "claude mcp add failed: boom");
         assert_eq!(calls(), [remove, add]);
 
@@ -1762,7 +2065,8 @@ mod tests {
             ".claude.json",
             &json!({"mcpServers": {SERVER: previous}}).to_string(),
         );
-        let error = claude_install(&program, &client, &dirs, &launch(None)).unwrap_err();
+        let error =
+            claude_install(&program, &client, &dirs, &launch(None), Change::Install).unwrap_err();
         assert!(error.to_string().contains("was restored"), "{error}");
         assert_eq!(
             calls(),
@@ -1773,9 +2077,82 @@ mod tests {
 
         // Replace, with a data folder that is not the default one.
         unset("add.fail");
-        claude_install(&program, &client, &dirs, &launch(Some("D:/brain"))).unwrap();
+        claude_install(
+            &program,
+            &client,
+            &dirs,
+            &launch(Some("D:/brain")),
+            Change::Install,
+        )
+        .unwrap();
         let add_home = add.replace("user ", "user -e SB_HOME=D:/brain ");
         assert_eq!(calls(), [remove, add_home.as_str()]);
+
+        // An entry with settings of the user goes back in with them, as JSON on standard input.
+        let add_json = "mcp add-json --scope user secondbrain -";
+        let mut custom = json!({
+            "type": "stdio",
+            "command": "C:/old/sb.exe",
+            "args": ["mcp"],
+            "env": {"SB_HOME": "D:/data", "TOKEN": "x"},
+            "timeout": 5000,
+        });
+        let store = |entry: &Value| {
+            set(
+                ".claude.json",
+                &json!({"mcpServers": {SERVER: entry}}).to_string(),
+            );
+        };
+        let sent = || -> Value {
+            serde_json::from_str(&fs::read_to_string(dirs.home.join("restored")).unwrap()).unwrap()
+        };
+        store(&custom);
+        let previous = custom.clone();
+        custom["command"] = json!(r"C:\Tools\sb.exe");
+        let out = claude_install(&program, &client, &dirs, &launch(None), BROKEN_COMMAND).unwrap();
+        assert!(out.contains("and its present settings"), "{out}");
+        assert_eq!(calls(), [remove, add_json]);
+        assert_eq!(sent(), custom);
+
+        // When that fails, the old one is put back.
+        set("add-json.fail", "");
+        let error =
+            claude_install(&program, &client, &dirs, &launch(None), BROKEN_COMMAND).unwrap_err();
+        let error = error.to_string();
+        assert!(!error.contains("TOKEN"), "{error}");
+        assert_eq!(calls(), [remove, add_json, add_json]);
+        assert_eq!(sent(), previous);
+        unset("add-json.fail");
+        // It stays in one private file, which the error names; successful runs left none.
+        let kept: Vec<PathBuf> = fs::read_dir(&dirs.home)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(".sb-backup."))
+            .collect();
+        let [kept] = &kept[..] else {
+            panic!("expected one file: {kept:?}");
+        };
+        assert!(error.contains(&kept.display().to_string()), "{error}");
+        let text = fs::read_to_string(kept).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), previous);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(kept).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // Nothing to change, a remote server and an unreadable configuration: nothing is removed.
+        store(&custom);
+        let out = claude_install(&program, &client, &dirs, &launch(None), BROKEN_COMMAND).unwrap();
+        assert!(out.contains("already has"), "{out}");
+        store(&json!({"type": "http", "url": "https://example.invalid/mcp"}));
+        let install = || claude_install(&program, &client, &dirs, &launch(None), Change::Install);
+        assert!(install().unwrap_err().to_string().contains("remote server"));
+        set(".claude.json", "{");
+        assert!(install().is_err());
+        assert!(!dirs.home.join("calls").exists());
+        store(&previous);
 
         // Get: the details Claude Code prints, no command, and no registration.
         set(
@@ -1879,12 +2256,24 @@ mod tests {
     #[test]
     fn a_remote_server_entry_is_not_overwritten() {
         let vscode = r#"{"servers": {"secondbrain": {"url": "https://example.invalid/mcp"}}}"#;
-        let error = vscode_edit(vscode, Some(&launch(None))).unwrap_err();
+        let error = vscode_edit(vscode, Some((&launch(None), Change::Install))).unwrap_err();
         assert!(error.to_string().contains("remote server"), "{error}");
         let codex = "[mcp_servers.secondbrain]\nurl = 'https://example.invalid/mcp'\n";
-        let error = codex_edit(codex, Some(&launch(None))).unwrap_err();
+        let error = codex_edit(codex, Some((&launch(None), Change::Install))).unwrap_err();
         assert!(error.to_string().contains("remote server"), "{error}");
         let json = r#"{"mcpServers": {"secondbrain": {"command": "sb", "args": ["mcp"], "url": "https://example.invalid/mcp"}}}"#;
+        let client = find("windsurf").unwrap();
+        for entry in [
+            json!({"url": "https://example.invalid/mcp", "headers": {}}),
+            json!({"serverUrl": "https://example.invalid/mcp"}),
+            json!({"httpUrl": "https://example.invalid/mcp"}),
+            json!({"type": "sse"}),
+        ] {
+            let launch = launch(None);
+            let error = merged_entry(Some(&entry), &client, &launch, false, Change::Install);
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains("remote server"), "{entry}: {error}");
+        }
         for (text, format) in [(json, Format::ClaudeCli), (codex, Format::CodexToml)] {
             let error = align_text(text, format, "new").unwrap_err();
             assert!(
@@ -1892,6 +2281,123 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    const BROKEN_COMMAND: Change = Change::Repair {
+        command: true,
+        home: false,
+    };
+
+    #[test]
+    fn json_clients_keep_the_other_settings_of_an_entry() {
+        let copilot = find("copilot").unwrap();
+        let old = json!({
+            "command": "C:/gone/sb.exe",
+            "args": ["--home", "D:/data", "mcp"],
+            "tools": ["get_context"],
+            "timeout": 5000,
+            "env": {"SB_HOME": "D:/data", "TOKEN": "x"},
+        });
+        let merge = |old: &Value, home, change| {
+            merged_entry(Some(old), &copilot, &launch(home), false, change).unwrap()
+        };
+
+        // Only the command is broken: the data folder stays, in both forms.
+        let mut expected = old.clone();
+        expected["command"] = json!(r"C:\Tools\sb.exe");
+        assert_eq!(merge(&old, None, BROKEN_COMMAND), expected);
+        assert_eq!(merge(&old, Some("D:/brain"), BROKEN_COMMAND), expected);
+
+        // Arguments that do not start the server go with the broken command.
+        let mut unknown = old.clone();
+        unknown["args"] = json!(["serve"]);
+        assert_eq!(
+            merge(&unknown, None, BROKEN_COMMAND)["args"],
+            json!(["mcp"])
+        );
+
+        // Only the data folder is broken.
+        let home = Change::Repair {
+            command: false,
+            home: true,
+        };
+        let mut expected = old.clone();
+        expected["env"]["SB_HOME"] = json!("D:/brain");
+        assert_eq!(merge(&old, Some("D:/brain"), home), expected);
+
+        // An install takes over command, arguments and data folder, and adds what is missing.
+        let expected = json!({
+            "type": "stdio",
+            "command": r"C:\Tools\sb.exe",
+            "args": ["mcp"],
+            "tools": ["get_context"],
+            "timeout": 5000,
+            "env": {"TOKEN": "x"},
+        });
+        assert_eq!(merge(&old, None, Change::Install), expected);
+        let bare = merge(&json!({"command": "sb"}), None, Change::Install);
+        assert_eq!(bare, client_entry(&copilot, &launch(None), false));
+    }
+
+    #[test]
+    fn a_repair_keeps_the_data_folder_in_vscode_and_codex() {
+        let launch = launch(None);
+        let text = r#"{"servers": {"secondbrain": {"command": "C:/gone/sb.exe", "args": ["--home=D:/data", "mcp"], "env": {"SB_HOME": "D:/data"}}}} // note"#;
+        assert_eq!(
+            vscode_edit(text, Some((&launch, BROKEN_COMMAND)))
+                .unwrap()
+                .unwrap(),
+            text.replace("C:/gone/sb.exe", r"C:\\Tools\\sb.exe")
+        );
+        let text = "[mcp_servers.secondbrain]\ncommand = 'C:/gone/sb.exe'\nargs = ['--home', 'D:/data', 'mcp']\nenv = { SB_HOME = 'D:/data' }\nenabled_tools = ['get_context']\n";
+        let new = codex_edit(text, Some((&launch, BROKEN_COMMAND)))
+            .unwrap()
+            .unwrap();
+        let line = |text: &str, n: usize| text.lines().nth(n).unwrap().to_string();
+        assert!(line(&new, 1).contains("Tools"), "{new}");
+        for n in [0, 2, 3, 4] {
+            assert_eq!(line(&new, n), line(text, n));
+        }
+    }
+
+    #[test]
+    fn each_change_of_a_registration_has_a_backup_of_its_own() {
+        let dirs = temp_dirs("backups");
+        let client = find("cursor").unwrap();
+        let path = config_path(&client, &dirs).unwrap();
+        let out = install(&client, &dirs, &launch(None)).unwrap();
+        assert!(!out.contains("Backup:"), "there was no file: {out}");
+        let backup = |out: &str| {
+            let line = out.lines().find_map(|l| l.strip_prefix("Backup: "));
+            PathBuf::from(line.unwrap_or_else(|| panic!("no backup: {out}")))
+        };
+        let mut before = Vec::new();
+        for home in [Some("D:/one"), Some("D:/two")] {
+            let text = fs::read_to_string(&path).unwrap();
+            let out = install(&client, &dirs, &launch(home)).unwrap();
+            before.push((backup(&out), text));
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        before.push((backup(&uninstall(&client, &dirs).unwrap()), text));
+        for (backup, text) in &before {
+            assert_eq!(&fs::read_to_string(backup).unwrap(), text);
+        }
+
+        // A file that the client changed in between is left alone, without a stray copy.
+        let count = || fs::read_dir(path.parent().unwrap()).unwrap().count();
+        let files = count();
+        let error = replace_with_backup(&path, Some("other"), "new").unwrap_err();
+        assert!(error.to_string().contains("changed meanwhile"), "{error}");
+        assert!(replace_with_backup(&path, None, "new").is_err());
+        assert_eq!(count(), files);
+    }
+
+    #[test]
+    fn claude_settings_that_are_not_kept_are_named() {
+        let wanted = json!({"command": "sb", "timeout": 5000, "env": {"A": "1"}});
+        let stored = json!({"type": "stdio", "command": "sb", "env": {}});
+        assert_eq!(missing_settings(&wanted, &stored), ["timeout", "env"]);
+        assert!(missing_settings(&wanted, &wanted).is_empty());
     }
 
     #[test]
@@ -1989,7 +2495,11 @@ mod tests {
         let dirs = temp_dirs("paste");
         let launch = launch(Some("D:/brain"));
         let block = codex_block(&launch);
-        assert!(codex_edit(&block, Some(&launch)).unwrap().is_none());
+        assert!(
+            codex_edit(&block, Some((&launch, Change::Install)))
+                .unwrap()
+                .is_none()
+        );
 
         for client in CLIENTS {
             let text = config_text(client, &dirs, &launch);
@@ -2006,12 +2516,14 @@ mod tests {
                 Format::CodexToml => assert_eq!(body, block),
                 Format::VsCodeJsonc => {
                     assert!(
-                        vscode_edit(body, Some(&launch)).unwrap().is_none(),
+                        vscode_edit(body, Some((&launch, Change::Install)))
+                            .unwrap()
+                            .is_none(),
                         "{body}"
                     )
                 }
                 Format::Json { key, typed } => assert!(
-                    json_install(body, key, client_entry(client, &launch, typed))
+                    json_install(body, key, |_| Ok(client_entry(client, &launch, typed)))
                         .unwrap()
                         .is_none(),
                     "{body}"
