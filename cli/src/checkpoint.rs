@@ -386,6 +386,54 @@ fn hidden_from(root: &Path, dossier: &Path) -> bool {
             .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
 }
 
+/// The form of `unique_token`.
+fn is_token(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Removes what a capture writes into its pending folder, then the folder. Anything else in it
+/// stays and keeps the folder. A failure is ignored: the next capture tries again.
+fn discard(pending: &Path) {
+    let Ok(files) = fs::read_dir(pending) else {
+        return;
+    };
+    for file in files.flatten() {
+        let name = file.file_name();
+        let ours = name.to_str().is_some_and(|name| {
+            PATCHES.contains(&name)
+                || name == "state.json"
+                // Left by `write_atomic` when it was stopped before its rename.
+                || name
+                    .strip_prefix("state.json.")
+                    .and_then(|rest| rest.strip_suffix(".tmp"))
+                    .is_some_and(is_token)
+        });
+        if ours {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+    let _ = fs::remove_dir(pending);
+}
+
+/// Removes the pending folders of captures that were killed. The caller must hold the lock of
+/// `history`.
+fn remove_leftovers(history: &Path) {
+    let Ok(found) = fs::read_dir(history) else {
+        return;
+    };
+    for entry in found.flatten() {
+        let pending = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(".pending-"))
+            .is_some_and(is_token);
+        // The type of the entry itself: a link or junction is not a folder here.
+        if pending && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            discard(&entry.path());
+        }
+    }
+}
+
 /// Atomically publishes a distinct checkout observation and returns its live Git state.
 pub(crate) fn record(dossier: &Dossier, root: &Path) -> Result<State> {
     record_for_task(dossier, root, None)
@@ -411,6 +459,8 @@ pub(crate) fn record_for_task(
         .write(true)
         .open(history.join(".lock"))?;
     lock.lock()?;
+    // Every capture holds this lock as long as its pending folder lives, so any found now is dead.
+    remove_leftovers(&history);
     let mut state = State::collect(root)?;
     let history_entries = entries(&history)?;
     let mut previous = None;
@@ -469,12 +519,8 @@ pub(crate) fn record_for_task(
         fs::rename(&pending, history.join(format!("{number:020}")))?;
         Ok(())
     })();
-    if pending.exists() {
-        for file in PATCHES.iter().copied().chain(["state.json"]) {
-            let _ = fs::remove_file(pending.join(file));
-        }
-        let _ = fs::remove_dir(&pending);
-    }
+    // After the rename there is nothing left under this name.
+    discard(&pending);
     result?;
     Ok(state)
 }
@@ -623,4 +669,132 @@ pub(crate) fn overview(dossier: &Dossier, cwd: &Path, compact: bool) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Home;
+
+    /// An empty checkout and its dossier, outside of it.
+    fn fixture(name: &str) -> (Dossier, PathBuf) {
+        let root = crate::temp::folder("checkpoint", name);
+        let checkout = root.join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        assert!(
+            git(&checkout)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let home = Home {
+            root: root.join("home"),
+        };
+        (home.create("local/leftovers").unwrap(), checkout)
+    }
+
+    /// A pending folder as a killed capture leaves it.
+    fn leftover(history: &Path) -> PathBuf {
+        let pending = history.join(format!(".pending-{}", unique_token()));
+        fs::create_dir(&pending).unwrap();
+        for file in PATCHES.iter().copied().chain(["state.json"]) {
+            fs::write(pending.join(file), "partial").unwrap();
+        }
+        let temp = format!("state.json.{}.tmp", unique_token());
+        fs::write(pending.join(temp), "partial").unwrap();
+        pending
+    }
+
+    #[test]
+    fn a_capture_that_records_removes_leftovers() {
+        let (dossier, checkout) = fixture("records");
+        record(&dossier, &checkout).unwrap();
+        let history = dir(&dossier);
+        let pending = [leftover(&history), leftover(&history)];
+        fs::write(checkout.join("new.txt"), "new\n").unwrap();
+
+        record(&dossier, &checkout).unwrap();
+
+        assert_eq!(entries(&history).unwrap().len(), 2);
+        assert!(pending.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn a_capture_of_an_unchanged_checkout_removes_leftovers() {
+        let (dossier, checkout) = fixture("unchanged");
+        record(&dossier, &checkout).unwrap();
+        let history = dir(&dossier);
+        let pending = leftover(&history);
+
+        record(&dossier, &checkout).unwrap();
+
+        assert_eq!(entries(&history).unwrap().len(), 1);
+        assert!(!pending.exists());
+    }
+
+    #[test]
+    fn a_capture_keeps_what_is_not_a_leftover() {
+        let (dossier, checkout) = fixture("keeps");
+        fs::write(checkout.join("new.txt"), "new\n").unwrap();
+        record(&dossier, &checkout).unwrap();
+        let history = dir(&dossier);
+        let token = "0123456789abcdef0123456789abcdef";
+        let mut kept = vec![entries(&history).unwrap()[0].join("state.json")];
+        for name in [
+            ".pending-interrupted".to_string(),
+            format!(".pending-{}", &token[1..]),
+            format!(".pending-{token}0"),
+            // Another token: Windows and macOS ignore case.
+            format!(".pending-{}", "ABCDEF0123456789".repeat(2)),
+            format!("pending-{token}"),
+            "stashes".to_string(),
+        ] {
+            let folder = history.join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join(PATCHES[0]), "kept").unwrap();
+            kept.push(folder.join(PATCHES[0]));
+        }
+        let file = history.join(format!(".pending-{token}"));
+        fs::write(&file, "kept").unwrap();
+        kept.push(file);
+        // Unknown content stays, and with it the folder; the rest of a leftover goes.
+        let mixed = leftover(&history);
+        fs::write(mixed.join("notes.txt"), "kept").unwrap();
+        kept.push(mixed.join("notes.txt"));
+        // A link under the name of a leftover is not followed.
+        let target = history.parent().unwrap().join("elsewhere");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join(PATCHES[0]), "kept").unwrap();
+        let link = history.join(format!(".pending-{}", unique_token()));
+        link_folder(&target, &link);
+        kept.push(link.join(PATCHES[0]));
+
+        record(&dossier, &checkout).unwrap();
+
+        for path in kept {
+            assert!(path.is_file(), "{} is gone", path.display());
+        }
+        assert_eq!(fs::read_dir(&mixed).unwrap().count(), 1);
+        // The temporary folder is removed without following it.
+        #[cfg(windows)]
+        fs::remove_dir(&link).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn link_folder(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A junction, which needs no special right.
+    #[cfg(windows)]
+    fn link_folder(target: &Path, link: &Path) {
+        let out = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink failed");
+    }
 }
