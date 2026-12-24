@@ -856,17 +856,22 @@ mod tests {
                 };
                 let plain = access(&fresh);
                 prepare(&exe, &fresh);
-                let expected = access(&fresh);
+                let mut expected = access(&fresh);
                 let case = format!("{case}, older folder: {older}");
                 if case.starts_with("own") {
                     assert_ne!(expected, plain, "{case}");
                 }
-                if case.starts_with("damaged") || case.starts_with("doubled, older folder: false") {
+                if case.starts_with("damaged") {
                     assert_ne!(access(&exe), expected, "{case}");
                 } else if !case.starts_with("doubled") {
                     assert_eq!(access(&exe), expected, "{case}");
                 }
 
+                // Windows Server 2025 lists the entries of the folder twice when icacls changes a
+                // file whose entries have no mark. Only a protected list is kept as it is.
+                if !case.starts_with("protected") {
+                    expected.dedup();
+                }
                 replace(&exe, &staged.path, &backup).unwrap();
                 assert_eq!(fs::read(&exe).unwrap(), b"new");
                 assert_eq!(access(&exe), expected, "{case}, replaced");
