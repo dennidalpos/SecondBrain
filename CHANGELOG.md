@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-24
+
 ### Removed
 - The conversion of data written by SecondBrain 2.0.0 or older: dossier folder names, task files without a stable key, dependencies kept only by number, the first format of `kb.db`, packs exported by 1.0.0 and checkout folders in `repo.json`. Such data is refused and stays as it is. To convert it, run `sb doctor --fix` once with [SecondBrain 2.2.0](https://github.com/dennidalpos/SecondBrain/releases/tag/v2.2.0); the message for each case says what to do.
 - `sb start` and `sb doctor --fix` no longer update a pre-push hook that 1.0.0 installed. It still works, but scans the whole history of a new branch. To renew it, run `sb check --uninstall-hook` and then `sb check --install-hook`.
