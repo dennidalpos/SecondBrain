@@ -1090,6 +1090,40 @@ fn a_resumed_run_names_where_its_branch_started() {
     assert!(!out.contains(&format!("{branch}..{branch}")), "{out}");
 }
 
+/// `status.showUntrackedFiles=no` hides untracked files from `git status`, not from `git add`.
+#[test]
+fn untracked_files_that_the_git_settings_hide_count_as_changes() {
+    let (repo, home_dir, dossier) = one_ready_task("hidden-untracked");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+    let agent = fake_agent(&temp("agent"));
+    let run_with = |rounds| {
+        let cmd = Some(format!("\"{}\" write done", agent.display()));
+        let options = RunOptions {
+            rounds,
+            ..opts(cmd)
+        };
+        run::run(&home, &repo, options, &mut |_| {})
+    };
+
+    // A private file from before the run: refused, with and without review.
+    fs::write(repo.join("private.txt"), "private\n").unwrap();
+    for rounds in [Some(0), None] {
+        let error = run_with(rounds).unwrap_err().to_string();
+        assert!(error.contains("uncommitted changes"), "{error}");
+        assert_untouched(&repo, &dossier, "hidden untracked file");
+    }
+    fs::remove_file(repo.join("private.txt")).unwrap();
+
+    // An agent that only creates a file: the file is committed.
+    run_with(Some(0)).unwrap();
+    assert_eq!(dossier.task(1).unwrap().status, Status::Done);
+    assert_eq!(
+        git(&repo, &["show", "--name-only", "--format=", "HEAD"]),
+        "work.txt"
+    );
+}
+
 /// On Windows the shell runs only the first line, so the failing second one was not seen.
 #[test]
 fn a_stored_acceptance_command_with_two_lines_is_skipped_before_the_agent_starts() {

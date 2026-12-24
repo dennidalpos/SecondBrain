@@ -779,10 +779,18 @@ fn git_timed_env(
     )
 }
 
-/// Whether the worktree has changes. `git status` can run a clean filter on every changed
-/// file or wait on a lock, so it has a deadline like the hooks.
+/// Whether the worktree has changes that `git add -A` would commit. The options override
+/// `status.showUntrackedFiles` and the `ignore` settings of submodules, which hide changes
+/// from `git status` but not from `git add`. `git status` can run a clean filter on every
+/// changed file or wait on a lock, so it has a deadline like the hooks.
 fn worktree_changed(root: &Path, timeout: Duration) -> Result<bool> {
-    Ok(!git_timed(root, &["status", "--porcelain"], timeout)?.is_empty())
+    let args = [
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    ];
+    Ok(!git_timed(root, &args, timeout)?.is_empty())
 }
 
 /// Whether HEAD names a branch that has no commit yet.
@@ -2022,6 +2030,39 @@ mod tests {
     }
 
     #[test]
+    fn a_status_check_sees_changes_that_the_git_settings_hide() {
+        let changed = |root: &Path| worktree_changed(root, Duration::from_secs(30)).unwrap();
+        let root = crate::temp::folder("run", "hidden");
+        fixture_git(&root, &["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        fixture_git(&root, &["add", "-A"]);
+        fixture_git(&root, &["commit", "-qm", "Initial commit"]);
+        fixture_git(&root, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(root.join("ignored.txt"), "x").unwrap();
+        assert!(!changed(&root), "an ignored file is no change");
+        std::fs::write(root.join("private.txt"), "x").unwrap();
+        assert!(changed(&root), "an untracked file");
+        std::fs::remove_file(root.join("private.txt")).unwrap();
+
+        // A submodule with a new commit, which `git add -A` records.
+        let module = root.join("module");
+        std::fs::create_dir(&module).unwrap();
+        fixture_git(&module, &["init", "-q"]);
+        fixture_git(&module, &["commit", "-q", "--allow-empty", "-m", "One"]);
+        fixture_git(&root, &["add", "module"]);
+        std::fs::write(
+            root.join(".gitmodules"),
+            "[submodule \"module\"]\n\tpath = module\n\turl = ./module\n\tignore = all\n",
+        )
+        .unwrap();
+        fixture_git(&root, &["add", ".gitmodules"]);
+        fixture_git(&root, &["commit", "-qm", "Add the module"]);
+        assert!(!changed(&root));
+        fixture_git(&module, &["commit", "-q", "--allow-empty", "-m", "Two"]);
+        assert!(changed(&root), "a submodule commit");
+    }
+
+    #[test]
     fn a_status_check_stuck_in_a_clean_filter_is_stopped_at_its_deadline() {
         let root = crate::temp::folder("run", "status");
         fixture_git(&root, &["init", "-q"]);
@@ -2041,7 +2082,8 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("git status --porcelain did not finish within 2 seconds"),
+            error.contains("git status --porcelain")
+                && error.contains("did not finish within 2 seconds"),
             "{error}"
         );
         assert!(
