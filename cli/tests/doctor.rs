@@ -392,10 +392,7 @@ fn renumbers_a_duplicate_task_id() {
     let text = fs::read_to_string(&first).unwrap();
     fs::write(
         tasks.join("0001-second.md"),
-        text.lines()
-            .filter(|line| !line.starts_with("task_key:"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        text.replace("task_key: \"", "task_key: \"second-")
             .replace("First", "Second"),
     )
     .unwrap();
@@ -426,7 +423,7 @@ fn renumbers_a_duplicate_task_id() {
 }
 
 #[test]
-fn refuses_to_guess_an_ambiguous_numeric_dependency() {
+fn a_dependency_kept_only_by_number_is_never_guessed() {
     let home = Home {
         root: temp("ambiguous-home"),
     };
@@ -467,7 +464,7 @@ title: {title}
         .unwrap();
     let out = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success() && out.contains("ambiguous blocker"),
+        output.status.success() && out.contains("dependency only by number"),
         "{out}{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -476,129 +473,103 @@ title: {title}
     assert!(
         fixed
             .iter()
-            .any(|f| f.state == State::Manual && f.text.contains("ambiguous blocker")),
+            .any(|f| f.state == State::Manual && f.text.contains("dependency only by number")),
         "{fixed:?}"
     );
-    for error in [
-        d.renumber_duplicates().unwrap_err(),
-        d.migrate_numeric_blockers().unwrap_err(),
-    ] {
-        assert!(error.to_string().contains("ambiguous blocker"), "{error}");
-    }
+    let error = d.renumber_duplicates().unwrap_err().to_string();
+    assert!(error.contains("ambiguous blocker"), "{error}");
     for (path, text) in files {
         assert_eq!(fs::read_to_string(path).unwrap(), text);
     }
 }
 
 #[test]
-fn migrates_an_old_dossier_once() {
+fn data_of_older_versions_is_refused_and_left_alone() {
     let home = Home {
-        root: temp("legacy-home"),
+        root: temp("outdated-home"),
     };
     home.init().unwrap();
     let repo = git_repo("https://github.com/acme/Old.git");
     sb(&home.root, &repo, &["add", "--no-files"]);
-    let identity = home.resolve_repo(None, &repo).unwrap().meta.identity;
-    let modern = home.repos_dir().join(secondbrain::store::slug(&identity));
-    let old = home
-        .repos_dir()
-        .join(secondbrain::legacy::folder_name(&identity));
-    fs::rename(&modern, &old).unwrap();
-    let tasks = old.join("tasks");
-    let archive = old.join("tasks-archive");
-    fs::create_dir_all(&archive).unwrap();
-    let first_key = secondbrain::legacy::task_key(Path::new("0001-first.md"));
-    fs::write(
-        tasks.join("0001-first.md"),
-        "---
-id: 1
-title: First
-status: done
----
-",
-    )
-    .unwrap();
-    // One dependency recorded against an older in-memory key, one only by number.
-    fs::write(
-        tasks.join("0002-second.md"),
-        format!(
-            "---
-id: 2
-title: Second
-blocked_by: 1
-blocker_keys: {first_key}
----
-Body kept.
-"
-        ),
-    )
-    .unwrap();
-    fs::write(
-        tasks.join("0003-third.md"),
-        "---
-id: 3
-title: Third
-blocked_by: 1
-legacy_id: TASK-7
----
-",
-    )
-    .unwrap();
-    fs::write(
-        archive.join("0004-fourth.md"),
-        "---
-id: 4
-title: Fourth
-status: done
----
-",
-    )
-    .unwrap();
+    sb(&home.root, &repo, &["task", "add", "First"]);
+    let d = home.resolve_repo(None, &repo).unwrap();
+    let refused = |state: &str| {
+        let found = check(&home.root, &dirs(), true);
+        assert!(
+            found.iter().any(|f| f.state == State::Manual
+                && f.text.contains(state)
+                && f.text.contains("SecondBrain 2.2.0")),
+            "{state}: {found:?}"
+        );
+    };
 
+    // A task file without a stable key.
+    let (file, _) = d.task_files().unwrap().remove(0);
+    let task = fs::read_to_string(&file).unwrap();
+    let keyless: String = task
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("task_key:"))
+        .collect();
+    fs::write(&file, &keyless).unwrap();
+    let error = format!("{:#}", d.tasks().unwrap_err());
+    assert!(error.contains("SecondBrain 2.2.0"), "{error}");
+    refused("no stable key");
+    assert_eq!(fs::read_to_string(&file).unwrap(), keyless);
+    fs::write(&file, &task).unwrap();
+    let archive = d.dir.join("tasks-archive");
+    fs::create_dir_all(&archive).unwrap();
+    fs::write(
+        archive.join("0009-done.md"),
+        "---\nid: 9\ntask_key: done-9\ntitle: Done\nstatus: done\nblocked_by: 8\n---\n",
+    )
+    .unwrap();
+    let found = check(&home.root, &dirs(), false);
+    assert!(found.is_empty(), "{found:?}");
+
+    // Checkout folders in repo.json.
+    let meta = d.dir.join("repo.json");
+    let text = fs::read_to_string(&meta).unwrap();
+    let listed = text.replacen('{', "{\"paths\": [\"/work/old\"],", 1);
+    fs::write(&meta, &listed).unwrap();
     let Err(error) = home.resolve_repo(None, &repo) else {
+        panic!("checkout folders in repo.json must not be read");
+    };
+    assert!(format!("{error:#}").contains("paths.json"), "{error:#}");
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&home.root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "-q"]).status.success());
+    let remote = temp("remote").display().to_string();
+    assert!(git(&["init", "-q", "--bare", &remote]).status.success());
+    let error = secondbrain::sync::run(&home, Some(&remote), true).unwrap_err();
+    assert!(format!("{error:#}").contains("paths.json"), "{error:#}");
+    assert!(
+        !git(&["rev-parse", "--verify", "-q", "HEAD"])
+            .status
+            .success(),
+        "nothing was committed"
+    );
+    assert_eq!(fs::read_to_string(&meta).unwrap(), listed);
+    fs::write(&meta, &text).unwrap();
+
+    // A folder with a name of 1.0.0: no second dossier is made beside it.
+    let old = home.repos_dir().join("github.com--acme--Old");
+    fs::rename(&d.dir, &old).unwrap();
+    let Err(error) = home.find_or_create(&d.meta.identity) else {
         panic!("an old dossier folder must not be read");
     };
     let error = format!("{error:#}");
-    assert!(error.contains("sb doctor --fix"), "{error}");
-    let d = dirs();
-    let found = check(&home.root, &d, false);
     assert!(
-        found.iter().all(|f| f.state == State::Fixable) && found.len() == 2,
-        "{found:?}"
+        error.contains("old name") && error.contains("SecondBrain 2.2.0"),
+        "{error}"
     );
-    assert!(old.is_dir() && !modern.exists(), "a check writes nothing");
-
-    let fixed = check(&home.root, &d, true);
-    assert!(fixed.iter().all(|f| f.state == State::Fixed), "{fixed:?}");
-    assert!(!old.exists() && modern.is_dir());
-    assert!(check(&home.root, &d, false).is_empty());
-    assert!(
-        check(&home.root, &d, true).is_empty(),
-        "a second run changes nothing"
-    );
-
-    let dossier = home.resolve_repo(None, &repo).unwrap();
-    let all = dossier.tasks().unwrap();
-    assert_eq!(all[1].blocked_by, [1]);
-    assert_eq!(all[2].blocked_by, [1]);
-    assert_eq!(all[2].legacy_id.as_deref(), Some("TASK-7"));
-    let first = fs::read_to_string(modern.join("tasks/0001-first.md")).unwrap();
-    assert!(
-        first.contains(&format!("task_key: \"{first_key}\"")),
-        "{first}"
-    );
-    let second = fs::read_to_string(modern.join("tasks/0002-second.md")).unwrap();
-    assert!(second.contains("Body kept."), "{second}");
-    let third = fs::read_to_string(modern.join("tasks/0003-third.md")).unwrap();
-    assert!(
-        third.contains(&format!("blocker_keys: {first_key}")),
-        "{third}"
-    );
-    assert!(
-        fs::read_to_string(modern.join("tasks-archive/0004-fourth.md"))
-            .unwrap()
-            .contains("task_key: ")
-    );
+    refused("old name");
+    assert!(old.is_dir() && !d.dir.exists());
 }
 
 /// The dossier of `identity` in `home`, for changing what it records.

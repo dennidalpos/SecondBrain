@@ -308,7 +308,7 @@ fn checks_commit_messages_merge_results_and_new_ref_destination() {
     let (code, text) = hook(Some("origin"), new_branch(&head));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(name), "{text}");
-    // Without a remote (a hook from an older build) or with a URL, the whole local side.
+    // Without a remote or with a URL, the whole local side.
     let (code, text) = hook(None, new_branch(&head));
     assert_eq!(code, Some(2), "{text}");
     let (code, text) = hook(
@@ -347,28 +347,6 @@ fn checks_commit_messages_merge_results_and_new_ref_destination() {
     );
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("1 commit(s)"), "{text}");
-
-    // A hook written by an older build is updated in place to pass the remote.
-    let path = repo.join(".git/hooks/pre-push");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(
-        &path,
-        "#!/bin/sh\n# Installed by `sb check --install-hook`.\n# Blocks the push when `sb check` reports findings.\nexec sb check --hook\n",
-    )
-    .unwrap();
-    let (code, out) = sb(&home, &repo, &["check", "--install-hook"]);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("Updated"), "{out}");
-    let updated = fs::read_to_string(&path).unwrap();
-    assert!(
-        updated.ends_with("exec sb check --hook --remote \"$1\"\n"),
-        "{updated}"
-    );
-    assert!(
-        sb(&home, &repo, &["check", "--install-hook"])
-            .1
-            .contains("already installed")
-    );
 }
 
 #[test]

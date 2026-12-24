@@ -255,7 +255,7 @@ pub enum Cmd {
     },
     /// Find what drifted (folders, links, blocks, MCP registrations); --fix repairs the safe ones (exit 2 if problems remain)
     Doctor {
-        /// Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported. Also migrates data written by older builds: old dossier folder names, task files without `task_key`, dependencies kept only by number
+        /// Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported
         #[arg(long)]
         fix: bool,
     },

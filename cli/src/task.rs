@@ -97,8 +97,6 @@ pub struct Task {
     pub claimed_until: Option<u64>,
     pub created: String,
     pub updated: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub legacy_id: Option<String>,
     pub body: String,
     /// Front matter keys this version does not know, kept as written.
     #[serde(skip)]
@@ -123,7 +121,6 @@ impl Task {
             claimed_until: None,
             created: today.to_string(),
             updated: today.to_string(),
-            legacy_id: None,
             body: String::new(),
             extra: Vec::new(),
         }
@@ -161,6 +158,18 @@ impl Task {
             }
         }
         format!("v1-{hash:016x}")
+    }
+
+    /// Why a task file of SecondBrain 1.0.0 or older cannot be used: it has no stable key, or it
+    /// names its dependencies only by number.
+    pub(crate) fn outdated(&self) -> Option<&'static str> {
+        if self.key.is_none() {
+            Some("has no stable key")
+        } else if self.blocker_keys.is_empty() && !self.blocked_by.is_empty() {
+            Some("records a dependency only by number")
+        } else {
+            None
+        }
     }
 
     /// True while a claim is held (the lease has not run out at `now`).
@@ -231,9 +240,6 @@ impl Task {
         }
         s.push_str(&format!("created: {}\n", self.created));
         s.push_str(&format!("updated: {}\n", self.updated));
-        if let Some(l) = &self.legacy_id {
-            s.push_str(&format!("legacy_id: {}\n", quote(l)));
-        }
         for (k, v) in &self.extra {
             s.push_str(&format!("{k}: {v}\n"));
         }
@@ -332,7 +338,6 @@ impl Task {
                 }
                 "created" => task.created = value,
                 "updated" => task.updated = value,
-                "legacy_id" => task.legacy_id = (!value.is_empty()).then_some(value),
                 _ => task.extra.push((key.to_string(), raw.to_string())),
             }
         }
@@ -432,7 +437,6 @@ mod tests {
         t.status = Status::Blocked;
         t.priority = Some(2);
         t.needs_user = true;
-        t.legacy_id = Some("TASK-545".into());
         t.body = "## Notes\n\nSome *body*.".into();
         t.extra.push(("owner".into(), "me".into()));
         t.blocked_by = vec![2, 5];

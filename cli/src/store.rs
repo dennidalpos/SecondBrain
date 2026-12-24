@@ -192,9 +192,31 @@ fn sync_parent(path: &Path) {
     let _ = path;
 }
 
+/// Data of SecondBrain 2.0.0 or older that this version no longer converts. It stays unchanged.
+#[derive(Debug)]
+pub(crate) struct Outdated(String);
+
+impl Outdated {
+    pub(crate) fn new(what: String) -> Outdated {
+        Outdated(what)
+    }
+}
+
+impl std::fmt::Display for Outdated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}, which this version does not convert; run `sb doctor --fix` once with SecondBrain 2.2.0 (https://github.com/dennidalpos/SecondBrain/releases/tag/v2.2.0), then use this version again",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Outdated {}
+
 pub const PATHS_FILE: &str = "paths.json";
 
-/// A reversible directory name with a prefix the original folder names never had.
+/// A reversible directory name. The `~` in front tells it from the names 1.0.0 gave.
 pub fn slug(identity: &str) -> String {
     use std::fmt::Write as _;
 
@@ -402,16 +424,38 @@ impl Home {
             }
             return Ok(Some(dossier));
         }
-        // A dossier still in its original folder is never read or duplicated: the migration
-        // renames it first.
-        let old = self.repos_dir().join(crate::legacy::folder_name(identity));
-        if old.join("repo.json").is_file() && Dossier::load(&old)?.meta.identity == identity {
-            bail!(
-                "the dossier of {identity} is in a folder with an old name ({}); run `sb doctor --fix` to migrate it",
-                old.display()
-            );
-        }
+        self.refuse_outdated_folder(identity)?;
         Ok(None)
+    }
+
+    /// Refuses when the dossier of `identity` is in a folder named by SecondBrain 1.0.0, so that
+    /// no second dossier is made beside it. Those names never start with the `~` of `slug`.
+    fn refuse_outdated_folder(&self, identity: &str) -> Result<()> {
+        let folders = match fs::read_dir(self.repos_dir()) {
+            Ok(folders) => folders,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("reading {}", self.repos_dir().display()));
+            }
+        };
+        for folder in folders {
+            let folder = folder?;
+            if folder.file_name().to_string_lossy().starts_with('~') {
+                continue;
+            }
+            let folder = folder.path();
+            if folder.join("repo.json").is_file()
+                && Dossier::load(&folder)?.meta.identity == identity
+            {
+                return Err(Outdated::new(format!(
+                    "the dossier of {identity} is in a folder with an old name ({})",
+                    folder.display()
+                ))
+                .into());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn draft_dossier(&self, identity: &str) -> Dossier {
@@ -568,9 +612,8 @@ impl Home {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RepoMeta {
     pub identity: String,
-    /// Checkout folders on this machine. Kept in `paths.json` (never synced); read from
-    /// `repo.json` only for dossiers written by an older build.
-    #[serde(default, skip_serializing)]
+    /// Checkout folders on this machine. Kept in `paths.json`, which is never synced.
+    #[serde(skip)]
     pub paths: Vec<String>,
     #[serde(default)]
     pub created: String,
@@ -630,14 +673,19 @@ impl Dossier {
             fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
         let mut meta: RepoMeta =
             serde_json::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+        // Folders of this machine in `repo.json`, as before 1.0.0, would be published by a sync.
+        if serde_json::from_str::<serde_json::Value>(&text)?
+            .get("paths")
+            .is_some()
+        {
+            bail!(
+                "{} lists checkout folders, as builds before 1.0.0 wrote it; move its `paths` list to {PATHS_FILE} in the same folder",
+                file.display()
+            );
+        }
         if let Some(local) = read_optional(&dir.join(PATHS_FILE))? {
-            let local: Vec<String> = serde_json::from_str(&local)
+            meta.paths = serde_json::from_str(&local)
                 .with_context(|| format!("parsing {}", dir.join(PATHS_FILE).display()))?;
-            for p in local {
-                if !meta.paths.contains(&p) {
-                    meta.paths.push(p);
-                }
-            }
         }
         Ok(Dossier {
             dir: dir.to_path_buf(),
@@ -959,17 +1007,8 @@ impl Dossier {
             .collect();
         let mut ids = std::collections::HashSet::new();
         for task in &tasks {
-            if task.key.is_none() {
-                bail!(
-                    "task #{} was written before stable task keys; run `sb doctor --fix` to migrate it",
-                    task.id
-                );
-            }
-            if task.blocker_keys.is_empty() && !task.blocked_by.is_empty() {
-                bail!(
-                    "task #{} records a dependency only by number; run `sb doctor --fix` to record its task key",
-                    task.id
-                );
+            if let Some(reason) = task.outdated() {
+                return Err(Outdated::new(format!("task #{} {reason}", task.id)).into());
             }
             if !ids.insert(task.id) {
                 bail!(
@@ -1089,83 +1128,6 @@ impl Dossier {
                 if changed.contains(&path) { write_atomic(&path, &task.to_markdown())?; }
             }
             Ok(moved)
-        })
-    }
-
-    /// Writes a `task_key` into every task file (live or archived) that has none, derived from
-    /// its file name exactly as older builds derived it in memory, so recorded dependencies keep
-    /// their meaning. Returns how many files changed; a second run changes nothing.
-    pub fn migrate_task_keys(&self) -> Result<usize> {
-        self.with_lock(|| {
-            let mut files = self.task_files()?;
-            files.extend(self.archived_task_files()?);
-            let mut keys = std::collections::HashSet::new();
-            let mut missing = Vec::new();
-            for (path, task) in files {
-                match &task.key {
-                    Some(key) => {
-                        keys.insert(key.clone());
-                    }
-                    None => missing.push((path, task)),
-                }
-            }
-            for (path, task) in &mut missing {
-                let key = crate::legacy::task_key(path);
-                if !keys.insert(key.clone()) {
-                    bail!(
-                        "task #{} in {} would share its key with another task; resolve the duplicate file first",
-                        task.id,
-                        path.display()
-                    );
-                }
-                task.key = Some(key);
-            }
-            for (path, task) in &missing {
-                write_atomic(path, &task.to_markdown())?;
-            }
-            Ok(missing.len())
-        })
-    }
-
-    /// Records the key of every dependency kept only by number (`blocked_by` without
-    /// `blocker_keys`). Refuses, changing nothing, when a number is ambiguous or names no task.
-    /// Returns how many task files changed.
-    pub fn migrate_numeric_blockers(&self) -> Result<usize> {
-        self.with_lock(|| {
-            // Archiving keeps every task a remaining one depends on, so blockers are live tasks.
-            let mut files = self.task_files()?;
-            let mut by_id: std::collections::HashMap<u32, Option<String>> =
-                std::collections::HashMap::new();
-            let mut ambiguous = std::collections::HashSet::new();
-            for (_, task) in &files {
-                if by_id.insert(task.id, task.key.clone()).is_some() {
-                    ambiguous.insert(task.id);
-                }
-            }
-            let mut changed = Vec::new();
-            for (i, (_, task)) in files.iter_mut().enumerate() {
-                if task.blocked_by.is_empty() || !task.blocker_keys.is_empty() {
-                    continue;
-                }
-                let mut keys = Vec::new();
-                for id in &task.blocked_by {
-                    if ambiguous.contains(id) {
-                        bail!("task #{} has an ambiguous blocker; resolve the dependency in its task file first", task.id);
-                    }
-                    match by_id.get(id) {
-                        Some(Some(key)) => keys.push(key.clone()),
-                        Some(None) => bail!("blocker #{id} of task #{} has no task_key yet", task.id),
-                        None => bail!("task #{} depends on #{id}, which does not exist; correct its dependencies", task.id),
-                    }
-                }
-                task.blocker_keys = keys;
-                changed.push(i);
-            }
-            for &i in &changed {
-                let (path, task) = &files[i];
-                write_atomic(path, &task.to_markdown())?;
-            }
-            Ok(changed.len())
         })
     }
 

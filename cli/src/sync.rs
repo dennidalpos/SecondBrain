@@ -253,10 +253,8 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
         ));
     }
 
-    // Older dossiers kept this machine's checkout paths in repo.json: move them out first.
-    for d in home.dossiers()? {
-        d.save_meta()?;
-    }
+    // Refuses a `repo.json` that still lists folders of this machine, before it is published.
+    home.dossiers()?;
     // Keep local-only files out, then scan what would be published.
     ensure_ignore(home)?;
     let findings = scan(home)?;

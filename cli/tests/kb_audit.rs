@@ -79,37 +79,10 @@ fn add_text(home: &Path, repo: &Path, title: &str, text: &str, extra: &[&str]) -
 }
 
 #[test]
-fn legacy_text_hashes_are_rehashed_with_sha256_and_still_deduplicate() {
+fn the_same_text_is_stored_once() {
     let (home, repo) = setup("sha256");
     let text = "Synthetic design note about the release cadence.";
     add_text(&home, &repo, "Design note", text, &[]);
-    let db = dossier(&home).join("kb.db");
-    let hash = |conn: &Connection| -> String {
-        conn.query_row("SELECT text_hash FROM sources WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .unwrap()
-    };
-    {
-        let conn = Connection::open(&db).unwrap();
-        let stored = hash(&conn);
-        assert_eq!(stored.len(), 64, "{stored}");
-        assert!(stored.bytes().all(|b| b.is_ascii_hexdigit()), "{stored}");
-        // Put back the 16-digit FNV-64 form a build before 2.0.1 stored.
-        conn.execute(
-            "UPDATE sources SET text_hash = '0123456789abcdef' WHERE id = 1",
-            [],
-        )
-        .unwrap();
-    }
-
-    // Opening the database rehashes the legacy value from the stored chunks.
-    sb(&home, &repo, &["kb", "list"]);
-    let migrated = hash(&Connection::open(&db).unwrap());
-    assert_eq!(migrated.len(), 64, "{migrated}");
-    assert_ne!(migrated, "0123456789abcdef");
-
-    // The same text is still recognised, and different text is not blocked.
     let copy = temp("dup").join("copy.md");
     fs::write(&copy, text).unwrap();
     let dup = sb_err(
@@ -123,173 +96,37 @@ fn legacy_text_hashes_are_rehashed_with_sha256_and_still_deduplicate() {
 }
 
 #[test]
-fn an_old_sources_table_is_migrated_and_ids_are_never_reused() {
-    let (home, repo) = setup("migrate");
-    let db = dossier(&home).join("kb.db");
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO meta VALUES ('schema_version', '1');
-             CREATE TABLE sources (
-                 id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, origin TEXT,
-                 original_name TEXT, original_rel TEXT, mime TEXT,
-                 bytes INTEGER NOT NULL DEFAULT 0, text_hash TEXT NOT NULL, para TEXT NOT NULL,
-                 tags TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', task_id INTEGER,
-                 rev INTEGER NOT NULL DEFAULT 1, supersedes INTEGER, added_at TEXT NOT NULL,
-                 added_by TEXT
-             );
-             CREATE TABLE chunks (
-                 id INTEGER PRIMARY KEY,
-                 source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-                 ord INTEGER NOT NULL, text TEXT NOT NULL, tokens INTEGER NOT NULL
-             );
-             CREATE INDEX chunks_by_source ON chunks(source_id, ord);
-             CREATE VIRTUAL TABLE chunks_fts USING fts5(
-                 text, title, tags, tokenize = 'unicode61 remove_diacritics 2'
-             );",
-        )
-        .unwrap();
-        for (id, title, origin, rev, supersedes) in [
-            (1, "First note", None, 1, None),
-            (2, "Old plan", Some("plan"), 1, None),
-            (5, "New plan", Some("plan"), 2, Some(2)),
-        ] {
-            conn.execute(
-                "INSERT INTO sources (id, kind, title, origin, text_hash, para, tags, rev,
-                                      supersedes, added_at)
-                 VALUES (?1, 'note', ?2, ?3, ?4, 'resource', ',old,', ?5, ?6, '2026-01-01')",
-                params![id, title, origin, format!("hash{id}"), rev, supersedes],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO chunks (id, source_id, ord, text, tokens) VALUES (?1, ?1, 0, ?2, 3)",
-                params![id, format!("migrationword text of source {id}")],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO chunks_fts (rowid, text, title, tags) VALUES (?1, ?2, ?3, ',old,')",
-                params![id, format!("migrationword text of source {id}"), title],
-            )
-            .unwrap();
-        }
-    }
-
-    // Opening the database migrates it; a second open finds nothing to do.
-    let listing = sb(&home, &repo, &["kb", "list"]);
-    assert!(
-        listing.contains("#1 ") && listing.contains("#5 ") && !listing.contains("#2 "),
-        "{listing}"
-    );
-    sb(&home, &repo, &["kb", "list"]);
-    let found = sb(&home, &repo, &["kb", "search", "migrationword"]);
-    assert!(
-        found.contains("src#1") && found.contains("src#5"),
-        "{found}"
-    );
-    {
-        let conn = Connection::open(&db).unwrap();
-        let sql: String = conn
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE name = 'sources'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(sql.contains("AUTOINCREMENT"), "{sql}");
-        let counts: (i64, i64) = conn
-            .query_row(
-                "SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM chunks)",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(counts, (3, 3), "no row lost, no chunk cascaded away");
-        let tables: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name = 'sources_migrating'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(tables, 0);
-    }
-
+fn ids_of_removed_sources_are_never_reused() {
+    let (home, repo) = setup("ids");
     let added = add_text(&home, &repo, "Fresh", "A fresh note about llamas.", &[]);
-    assert!(added.contains("source #6"), "{added}");
-    sb(&home, &repo, &["kb", "rm", "6"]);
+    assert!(added.contains("source #1"), "{added}");
+    sb(&home, &repo, &["kb", "rm", "1"]);
     let again = add_text(&home, &repo, "Fresher", "Another note about alpacas.", &[]);
-    assert!(
-        again.contains("source #7"),
-        "a removed id is not given out again: {again}"
-    );
+    assert!(again.contains("source #2"), "{again}");
 }
 
 #[test]
-fn the_sources_migration_checks_foreign_keys_and_keeps_older_orphans() {
-    let (home, repo) = setup("migrate-fk");
+fn a_database_of_an_older_version_is_refused_and_left_alone() {
+    let (home, repo) = setup("outdated");
     let db = dossier(&home).join("kb.db");
-    {
+    // The first schema gave out removed ids again; builds before 2.0.1 stored short hashes.
+    for (key, hash) in [("", "0".repeat(64)), (" AUTOINCREMENT", "0".repeat(16))] {
         let conn = Connection::open(&db).unwrap();
-        // Older builds did not always enforce foreign keys, so such a database can hold orphans.
-        conn.execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO meta VALUES ('schema_version', '1');
-             CREATE TABLE sources (
-                 id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, origin TEXT,
-                 original_name TEXT, original_rel TEXT, mime TEXT,
-                 bytes INTEGER NOT NULL DEFAULT 0, text_hash TEXT NOT NULL, para TEXT NOT NULL,
-                 tags TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', task_id INTEGER,
-                 rev INTEGER NOT NULL DEFAULT 1, supersedes INTEGER, added_at TEXT NOT NULL,
-                 added_by TEXT
-             );
-             CREATE TABLE chunks (
-                 id INTEGER PRIMARY KEY,
-                 source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-                 ord INTEGER NOT NULL, text TEXT NOT NULL, tokens INTEGER NOT NULL
-             );
-             CREATE INDEX chunks_by_source ON chunks(source_id, ord);
-             CREATE VIRTUAL TABLE chunks_fts USING fts5(
-                 text, title, tags, tokenize = 'unicode61 remove_diacritics 2'
-             );
-             INSERT INTO sources (id, kind, title, text_hash, para, added_at)
-                 VALUES (1, 'note', 'Kept', 'hash1', 'resource', '2026-01-01');
-             INSERT INTO chunks VALUES (1, 1, 0, 'kept text', 2);
-             INSERT INTO chunks VALUES (2, 4, 0, 'orphan from an older version', 4);",
-        )
+        conn.execute_batch(&format!(
+            "CREATE TABLE sources (id INTEGER PRIMARY KEY{key}, text_hash TEXT NOT NULL);
+             INSERT INTO sources VALUES (1, '{hash}');"
+        ))
         .unwrap();
+        drop(conn);
+        let before = fs::read(&db).unwrap();
+        let error = sb_err(&home, &repo, &["kb", "list"]);
+        assert!(
+            error.contains("old format") && error.contains("SecondBrain 2.2.0"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&db).unwrap(), before);
+        fs::remove_file(&db).unwrap();
     }
-
-    // The chunk of a source that no longer exists was there before: it does not block the
-    // upgrade, and the check finds no new broken reference.
-    let listing = sb(&home, &repo, &["kb", "list"]);
-    assert!(listing.contains("#1 "), "{listing}");
-    let conn = Connection::open(&db).unwrap();
-    let sql: String = conn
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE name = 'sources'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(sql.contains("AUTOINCREMENT"), "{sql}");
-    let orphans: Vec<(String, i64, String)> = conn
-        .prepare("PRAGMA foreign_key_check")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    assert_eq!(orphans, vec![("chunks".into(), 2, "sources".into())]);
-    let seq: i64 = conn
-        .query_row(
-            "SELECT seq FROM sqlite_sequence WHERE name = 'sources'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(seq, 4, "the orphan's source id is not given out again");
 }
 
 #[test]

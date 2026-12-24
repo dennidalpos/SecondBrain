@@ -1860,7 +1860,10 @@ fn start_shows_manual_work_and_never_suggests_running_an_invalid_queue() {
     for args in [&["start"][..], &["start", "--details"]] {
         let screen = sb(&home, &repo, args);
         assert!(screen.contains("Tasks: queue unavailable"), "{screen}");
-        assert!(screen.contains("blocked-by: no task #999"), "{screen}");
+        assert!(
+            screen.contains("records a dependency only by number"),
+            "{screen}"
+        );
         assert!(screen.contains("Next: sb doctor"), "{screen}");
         assert!(
             !screen.contains("Next: sb run") && !screen.contains("sb task prepare"),
@@ -3386,7 +3389,7 @@ fn import_reads_instruction_files_once_and_export_writes_plain_formats() {
 }
 
 #[test]
-fn distinct_repository_identities_do_not_share_old_dossier_folders() {
+fn similar_repository_identities_do_not_share_a_dossier() {
     let home_path = temp("isolated-dossiers");
     let first = git_repo("https://example.invalid/team--one/project.git");
     let second = git_repo("https://example.invalid/team/one--project.git");
@@ -3394,21 +3397,15 @@ fn distinct_repository_identities_do_not_share_old_dossier_folders() {
         root: home_path.clone(),
     };
     sb(&home_path, &first, &["init"]);
-    sb(&home_path, &first, &["add", "--no-files"]);
-    sb(&home_path, &first, &["task", "add", "First fixture task"]);
-    let original = home.resolve_repo(None, &first).unwrap();
-    let old = home
-        .repos_dir()
-        .join(secondbrain::legacy::folder_name(&original.meta.identity));
-    fs::rename(&original.dir, &old).unwrap();
-    // The second identity has the same old folder name, but its repo.json does not match.
-    sb(&home_path, &second, &["add", "--no-files"]);
-    sb(&home_path, &second, &["task", "add", "Second fixture task"]);
-    assert!(sb_err(&home_path, &first, &["task", "list"]).contains("sb doctor --fix"));
-    sb(&home_path, &first, &["doctor", "--fix"]);
+    for (repo, title) in [
+        (&first, "First fixture task"),
+        (&second, "Second fixture task"),
+    ] {
+        sb(&home_path, repo, &["add", "--no-files"]);
+        sb(&home_path, repo, &["task", "add", title]);
+    }
     let from_first = home.resolve_repo(None, &first).unwrap();
     let from_second = home.resolve_repo(None, &second).unwrap();
-    assert_eq!(from_first.dir, original.dir);
     assert_ne!(from_first.dir, from_second.dir);
     assert_eq!(from_first.task(1).unwrap().title, "First fixture task");
     assert_eq!(from_second.task(1).unwrap().title, "Second fixture task");

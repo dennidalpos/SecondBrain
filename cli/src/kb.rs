@@ -7,7 +7,7 @@
 //! Sources are organized with PARA (project, area, resource, archive).
 
 use crate::check::{self, Kind, Scope};
-use crate::store::{Dossier, Home, read_optional};
+use crate::store::{Dossier, Home, Outdated, read_optional};
 use crate::task::{Task, one_line};
 use anyhow::{Context as _, Result, anyhow, bail};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
@@ -71,11 +71,9 @@ const SOURCES_COLUMNS: &str = "
              added_at TEXT NOT NULL,
              added_by TEXT";
 
-const SOURCES_COPY: &str = "id, kind, title, origin, original_name, original_rel, mime, bytes,
-             text_hash, para, tags, summary, task_id, rev, supersedes, added_at, added_by";
-
-/// True when `sources` still has the first schema, whose ids SQLite may give out again.
-fn sources_reuse_ids(conn: &Connection) -> Result<bool> {
+/// Refuses a database with the first `sources` schema, whose ids SQLite may give out again, or
+/// with the short text hashes written before 2.0.1. It only reads, so the file stays as it is.
+fn refuse_outdated(conn: &Connection, file: &Path) -> Result<()> {
     let sql: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'",
@@ -83,97 +81,19 @@ fn sources_reuse_ids(conn: &Connection) -> Result<bool> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(sql.is_some_and(|s| !s.to_ascii_uppercase().contains("AUTOINCREMENT")))
-}
-
-/// One row of `PRAGMA foreign_key_check`: child table, child rowid, parent table.
-type ForeignKeyViolation = (String, Option<i64>, String);
-
-fn foreign_key_violations(conn: &Connection) -> Result<BTreeSet<ForeignKeyViolation>> {
-    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-/// Fails when `conn` breaks a foreign key that `before` did not already list. Rows that were
-/// orphaned before a schema change are left as they are; the change must not add new ones.
-fn check_no_new_foreign_key_violations(
-    conn: &Connection,
-    before: &BTreeSet<ForeignKeyViolation>,
-) -> Result<()> {
-    let added: Vec<String> = foreign_key_violations(conn)?
-        .difference(before)
-        .map(|(table, rowid, parent)| match rowid {
-            Some(rowid) => format!("{table} row {rowid} -> {parent}"),
-            None => format!("{table} -> {parent}"),
-        })
-        .collect();
-    if !added.is_empty() {
-        let shown = added.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-        let more = added.len().saturating_sub(5);
-        bail!(
-            "the change would break {} foreign key reference(s) ({shown}{}); nothing was changed",
-            added.len(),
-            if more > 0 {
-                format!(" and {more} more")
-            } else {
-                String::new()
-            }
-        );
-    }
-    Ok(())
-}
-
-/// Rebuilds a `sources` table of the first schema with `AUTOINCREMENT`, in one transaction.
-/// Foreign keys are off meanwhile so dropping the old table does not cascade to the chunks; the
-/// chunks and their full-text index keep their ids. The sequence starts after the largest
-/// source id the database still mentions. As SQLite's table rebuild procedure asks, a
-/// `foreign_key_check` runs before the commit: a reference the rebuild broke rolls it back.
-fn migrate_sources(conn: &mut Connection) -> Result<()> {
-    if !sources_reuse_ids(conn)? {
+    let Some(sql) = sql else {
         return Ok(());
-    }
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-    let migrate = |conn: &mut Connection| -> Result<()> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !sources_reuse_ids(&tx)? {
-            return Ok(());
-        }
-        let orphans_before = foreign_key_violations(&tx)?;
-        tx.execute_batch(&format!(
-            "DROP TABLE IF EXISTS sources_migrating;
-             CREATE TABLE sources_migrating ({SOURCES_COLUMNS});
-             INSERT INTO sources_migrating ({SOURCES_COPY}) SELECT {SOURCES_COPY} FROM sources;
-             DROP TABLE sources;
-             ALTER TABLE sources_migrating RENAME TO sources;"
-        ))?;
-        let used: i64 = tx.query_row(
-            "SELECT max(
-                 coalesce((SELECT max(id) FROM sources), 0),
-                 coalesce((SELECT max(supersedes) FROM sources), 0),
-                 coalesce((SELECT max(source_id) FROM chunks), 0))",
-            [],
+    };
+    let outdated = !sql.to_ascii_uppercase().contains("AUTOINCREMENT")
+        || conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sources WHERE length(text_hash) <> ?1)",
+            params![TEXT_HASH_LEN],
             |r| r.get(0),
         )?;
-        if used > 0 {
-            let changed = tx.execute(
-                "UPDATE sqlite_sequence SET seq = max(seq, ?1) WHERE name = 'sources'",
-                params![used],
-            )?;
-            if changed == 0 {
-                tx.execute(
-                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('sources', ?1)",
-                    params![used],
-                )?;
-            }
-        }
-        check_no_new_foreign_key_violations(&tx, &orphans_before)?;
-        tx.commit()?;
-        Ok(())
-    };
-    let result = migrate(conn);
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    result.context("upgrading the sources table so source ids are never reused")
+    if outdated {
+        return Err(Outdated::new(format!("{} has an old format", file.display())).into());
+    }
+    Ok(())
 }
 
 fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
@@ -184,9 +104,10 @@ fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
     let mut flags = OpenFlags::default();
     // `sb forget` may delete the file after the check above: do not put an empty one back.
     flags.set(OpenFlags::SQLITE_OPEN_CREATE, create);
-    let mut conn = Connection::open_with_flags(&file, flags)
+    let conn = Connection::open_with_flags(&file, flags)
         .with_context(|| format!("opening {}", file.display()))?;
     conn.busy_timeout(Duration::from_secs(10))?;
+    refuse_outdated(&conn, &file)?;
     conn.execute_batch(&format!(
         "PRAGMA journal_mode = WAL;
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -204,7 +125,6 @@ fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
              tokenize = 'unicode61 remove_diacritics 2'
          );"
     ))?;
-    migrate_sources(&mut conn)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
@@ -221,7 +141,6 @@ fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
     if version > SCHEMA_VERSION {
         bail!("{} was written by a newer SecondBrain", file.display());
     }
-    migrate_text_hashes(&mut conn)?;
     Ok(Some(conn))
 }
 
@@ -374,7 +293,7 @@ pub(crate) fn text_hash(text: &str) -> String {
         .collect()
 }
 
-/// Length of a `text_hash` value; shorter values are FNV-64 hashes written before 2.0.1.
+/// Length of a `text_hash` value.
 const TEXT_HASH_LEN: i64 = 64;
 
 /// A source's hash derived from its chunks. A pack carries chunks, not the original text, so
@@ -383,42 +302,6 @@ const TEXT_HASH_LEN: i64 = 64;
 fn chunks_hash<S: AsRef<str>>(chunks: &[S]) -> String {
     let joined: Vec<&str> = chunks.iter().map(AsRef::as_ref).collect();
     text_hash(&format!("chunks\u{0}{}", joined.join("\u{0}")))
-}
-
-/// Rehashes sources stored with a legacy FNV-64 `text_hash` from their stored chunks, in one
-/// transaction. The original text is not kept, so the chunk form is used: `kb add` and imports
-/// compare it too, so the same text is still recognised.
-fn migrate_text_hashes(conn: &mut Connection) -> Result<()> {
-    let legacy = |c: &Connection| -> rusqlite::Result<i64> {
-        c.query_row(
-            "SELECT count(*) FROM sources WHERE length(text_hash) <> ?1",
-            params![TEXT_HASH_LEN],
-            |r| r.get(0),
-        )
-    };
-    if legacy(conn)? == 0 {
-        return Ok(());
-    }
-    let migrate = |conn: &mut Connection| -> Result<()> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ids: Vec<i64> = tx
-            .prepare("SELECT id FROM sources WHERE length(text_hash) <> ?1")?
-            .query_map(params![TEXT_HASH_LEN], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for id in ids {
-            let texts: Vec<String> = tx
-                .prepare("SELECT text FROM chunks WHERE source_id = ?1 ORDER BY ord")?
-                .query_map(params![id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            tx.execute(
-                "UPDATE sources SET text_hash = ?1 WHERE id = ?2",
-                params![chunks_hash(&texts), id],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    };
-    migrate(conn).context("upgrading the source text hashes to SHA-256")
 }
 
 /// The chunk-derived hash of every stored source.
@@ -2169,7 +2052,7 @@ fn plan_pack_tasks(
     changes: &mut Vec<PackFileChange>,
     notes: &mut Vec<String>,
 ) -> Result<HashMap<u32, u32>> {
-    // Checks that the local tasks carry stable keys (`sb doctor --fix` migrates older ones).
+    // Checks that the local tasks can be read and carry stable keys.
     d.tasks()?;
     let local = d.task_files()?;
     let mut paths: HashMap<_, _> = local
@@ -2255,56 +2138,21 @@ fn plan_pack_tasks(
             }
         }
     }
-    let mut id_keys: HashMap<u32, String> = final_tasks
-        .iter()
-        .chain(pending.iter().map(|(_, task)| task))
-        .filter_map(|task| task.key.clone().map(|key| (task.id, key)))
-        .collect();
-    if !replace {
-        id_keys.extend(
-            d.archived_tasks()?
-                .into_iter()
-                .filter_map(|task| task.key.map(|key| (task.id, key))),
-        );
-    }
     for (path, mut task) in pending {
         let id = task.id;
         let mut blockers = Vec::new();
-        if task.blocker_keys.is_empty() {
-            for blocker in &task.blocked_by {
-                match mapped.get(blocker) {
-                    Some(&id) => blockers.push(id),
-                    None if task.is_open() => {
-                        bail!("imported task #{id} refers to missing pack task #{blocker}")
-                    }
-                    None => {}
+        for key in &task.blocker_keys {
+            let blocker = local_keys
+                .get(key)
+                .copied()
+                .or_else(|| pack_keys.get(key).and_then(|id| mapped.get(id)).copied());
+            match blocker {
+                Some(id) => blockers.push(id),
+                None if task.is_open() => {
+                    bail!("imported task #{id} has a missing blocker key")
                 }
+                None => {}
             }
-        } else {
-            for key in &task.blocker_keys {
-                let blocker = local_keys
-                    .get(key)
-                    .copied()
-                    .or_else(|| pack_keys.get(key).and_then(|id| mapped.get(id)).copied());
-                match blocker {
-                    Some(id) => blockers.push(id),
-                    None if task.is_open() => {
-                        bail!("imported task #{id} has a missing blocker key")
-                    }
-                    None => {}
-                }
-            }
-        }
-        if task.blocker_keys.is_empty() {
-            task.blocker_keys = blockers
-                .iter()
-                .map(|blocker| {
-                    id_keys
-                        .get(blocker)
-                        .cloned()
-                        .ok_or_else(|| anyhow!("imported task #{id} has a blocker without a key"))
-                })
-                .collect::<Result<_>>()?;
         }
         task.blocked_by = blockers;
         PackFileChange::plan(path, Some(task.to_markdown()), changes)?;
@@ -2475,12 +2323,13 @@ fn import_pack_into(
     for (path, content) in &files {
         if path.starts_with("tasks/") {
             let path = d.dir.join(path);
-            let mut task = Task::parse(content)
+            let task = Task::parse(content)
                 .with_context(|| format!("task file {} in the pack", path.display()))?;
-            // A pack from a build before stable task keys: give its tasks the keys that build
-            // derived from their file names, so its own dependencies keep their meaning.
-            task.key
-                .get_or_insert_with(|| crate::legacy::task_key(&path));
+            if task.outdated().is_some() {
+                bail!(
+                    "the pack was exported by SecondBrain 1.0.0 or older, whose tasks have no stable keys; import it with SecondBrain 2.2.0 and export it again"
+                );
+            }
             pack_tasks.push((path, task));
         }
     }
@@ -2818,37 +2667,6 @@ mod tests {
         seen.insert(hash, "crafted text with a colliding hash".into());
         assert!(seen.contains(hash, "crafted text with a colliding hash"));
         assert!(seen.contains(hash, &kept));
-    }
-
-    #[test]
-    fn a_schema_change_that_breaks_a_reference_is_rolled_back() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             CREATE TABLE sources (id INTEGER PRIMARY KEY);
-             CREATE TABLE chunks (id INTEGER PRIMARY KEY,
-                                  source_id INTEGER NOT NULL REFERENCES sources(id));
-             INSERT INTO sources VALUES (1), (2);
-             INSERT INTO chunks VALUES (10, 1), (20, 2), (30, 9);",
-        )
-        .unwrap();
-        let before = foreign_key_violations(&conn).unwrap();
-        assert_eq!(before.len(), 1, "chunk 30 was already an orphan");
-        check_no_new_foreign_key_violations(&conn, &before).unwrap();
-
-        let tx = conn.transaction().unwrap();
-        tx.execute("DELETE FROM sources WHERE id = 2", []).unwrap();
-        let error = check_no_new_foreign_key_violations(&tx, &before)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("1 foreign key"), "{error}");
-        assert!(error.contains("chunks row 20 -> sources"), "{error}");
-        assert!(!error.contains("row 30"), "{error}");
-        drop(tx);
-        let sources: i64 = conn
-            .query_row("SELECT count(*) FROM sources", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(sources, 2, "the failed change was rolled back");
     }
 
     #[test]

@@ -390,9 +390,6 @@ pub fn task_text(t: &Task) -> String {
         ("Created", t.created.clone()),
         ("Updated", t.updated.clone()),
     ];
-    if let Some(l) = &t.legacy_id {
-        rows.push(("v4 id", l.clone()));
-    }
     if !t.blocked_by.is_empty() {
         let ids: Vec<String> = t.blocked_by.iter().map(|id| format!("#{id}")).collect();
         rows.push(("Blocked by", ids.join(", ")));
@@ -769,7 +766,8 @@ fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
         );
     }
     let marker = git::root_commit(root_path);
-    // Older dossiers may predate root recording. A still available checkout supplies it.
+    // Only a relink records the root commit. Before the first one, a checkout that is still
+    // available supplies it.
     let mut recorded = target.meta.root.clone();
     if recorded.is_none() {
         for path in target.meta.paths.iter().map(Path::new) {
