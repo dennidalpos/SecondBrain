@@ -11,7 +11,7 @@ use crate::git;
 use crate::index;
 use crate::mcp_install::{self, Dirs, Launch};
 use crate::ops;
-use crate::store::{Dossier, Home, slug};
+use crate::store::{Dossier, Home, path_key, slug};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -220,16 +220,15 @@ fn startup_checkouts(
         for path in &dossier.meta.paths {
             let root = Path::new(path);
             let is_current = current.is_some_and(|(active, d)| {
-                d.dir == dossier.dir
-                    && checkout_key(&active.to_string_lossy()) == checkout_key(path)
+                d.dir == dossier.dir && path_key(&active.to_string_lossy()) == path_key(path)
             });
             if !is_current
-                && !matches!(ops::checkout(root), Ok((actual, id)) if checkout_key(&actual) == checkout_key(path) && dossier.matches_checkout(&id, root))
+                && !matches!(ops::checkout(root), Ok((actual, id)) if path_key(&actual) == path_key(path) && dossier.matches_checkout(&id, root))
             {
                 cx.manual(identity, format!("{path} is unavailable or its Git identity changed; restore the checkout or review it with `sb doctor`"));
                 continue;
             }
-            if !checked.insert(checkout_key(path)) {
+            if !checked.insert(path_key(path)) {
                 continue;
             }
             health.checkouts += 1;
@@ -285,23 +284,6 @@ fn startup_files(root: &Path, dossier: &Dossier, body: &str, repair: bool, cx: &
         cx.out.push(finding);
     }
     has_block
-}
-
-fn checkout_key(path: &str) -> String {
-    if cfg!(windows) {
-        norm(path)
-    } else {
-        path.trim_end_matches('/').to_string()
-    }
-}
-
-pub(crate) fn recorded_checkout(dossier: &Dossier, root: &str) -> bool {
-    let root = checkout_key(root);
-    dossier
-        .meta
-        .paths
-        .iter()
-        .any(|path| checkout_key(path) == root)
 }
 
 fn check_home(home: &Home, cx: &mut Ctx) -> bool {
@@ -426,7 +408,7 @@ fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::Pa
     let mut known = HashSet::new();
     let mut changed = false;
     for p in d.meta.paths.clone() {
-        if !known.insert(checkout_key(&p)) {
+        if !known.insert(path_key(&p)) {
             changed = true;
             cx.out.push(Finding {
                 scope: identity.clone(),
@@ -491,7 +473,7 @@ fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::Pa
                 {
                     // Reported once every folder is known, since the advice depends on them all.
                     reused.push((p.clone(), actual));
-                } else if checkout_key(&ops::native_path(&root)) == checkout_key(&p)
+                } else if path_key(&ops::native_path(&root)) == path_key(&p)
                     && identity.starts_with("local/")
                     && !actual.starts_with("local/")
                     && d.same_history(&root)
@@ -502,7 +484,7 @@ fn paths(home: &Home, d: &mut Dossier, cx: &mut Ctx) -> Result<Vec<std::path::Pa
                             "{p} now has the remote {actual}: run `sb relink {identity}` inside it so the dossier, with its context, decisions and tasks, takes that identity"
                         ),
                     );
-                } else if checkout_key(&ops::native_path(&root)) != checkout_key(&p)
+                } else if path_key(&ops::native_path(&root)) != path_key(&p)
                     || !d.matches_checkout(&actual, &root)
                 {
                     cx.manual(

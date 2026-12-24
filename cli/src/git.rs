@@ -106,6 +106,8 @@ pub fn identity(root: &Path) -> String {
     format!("local/{name}@{hash:016x}")
 }
 
+/// Not `store::path_key`: the identity of a local repository is a hash of this text, so
+/// changing how it is built would detach existing dossiers.
 pub(crate) fn local_path_key(path: &Path) -> String {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if cfg!(windows) {

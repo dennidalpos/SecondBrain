@@ -774,7 +774,7 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
         .collect();
     lines.sort_by_key(|l| (l.kind as u8, l.priority.unwrap_or(9), l.id));
     Repo {
-        recorded: doctor::recorded_checkout(d, root),
+        recorded: d.has_path(root),
         checkpoint: crate::checkpoint::record(d, Path::new(root))
             .map(|state| state.changed_paths())
             .map_err(|error| format!("{error:#}")),

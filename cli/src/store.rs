@@ -585,7 +585,7 @@ pub struct Dossier {
 
 /// A folder path as it is compared: without a trailing slash and, on Windows and macOS, whose
 /// file systems usually ignore case, in lower case. On Linux `Demo` and `demo` are two folders.
-fn path_key(path: &str) -> String {
+pub(crate) fn path_key(path: &str) -> String {
     let path = if cfg!(windows) {
         path.replace('\\', "/")
     } else {

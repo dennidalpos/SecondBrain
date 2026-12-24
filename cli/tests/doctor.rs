@@ -696,6 +696,36 @@ fn forgets_useless_checkout_records_but_keeps_an_offline_one() {
 }
 
 #[test]
+fn compares_recorded_folders_with_the_case_rules_of_the_platform() {
+    const ID: &str = "github.com/acme/cased";
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/cased.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    let mut d = dossier(&home, ID);
+    let recorded = PathBuf::from(&d.meta.paths[0]);
+    let name = recorded.file_name().unwrap().to_str().unwrap();
+    let other = recorded.with_file_name(name.to_uppercase());
+    d.meta.paths.push(other.display().to_string());
+    d.save_meta().unwrap();
+
+    let found = check(&home, &dirs(), false);
+
+    // Where case counts, the second spelling names a folder that does not exist.
+    let ignores_case = cfg!(any(windows, target_os = "macos"));
+    assert_eq!(
+        has(&found, State::Fixable, "is recorded twice"),
+        ignores_case,
+        "{found:?}"
+    );
+    assert_eq!(
+        has(&found, State::Fixable, "no longer exists"),
+        !ignores_case,
+        "{found:?}"
+    );
+}
+
+#[test]
 fn keeps_a_checkout_that_git_cannot_read() {
     const ID: &str = "github.com/acme/refused";
     let home = temp("home");
