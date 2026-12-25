@@ -8,6 +8,7 @@ use crate::mcp;
 use crate::mcp_install;
 use crate::ops;
 use crate::portable;
+use crate::profiles;
 use crate::run;
 use crate::skills;
 use crate::start;
@@ -253,7 +254,7 @@ pub enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Find what drifted (folders, links, blocks, MCP registrations); --fix repairs the safe ones (exit 2 if problems remain)
+    /// Find what drifted (folders, links, blocks, MCP registrations, recorded client profiles); --fix repairs the safe ones (exit 2 if problems remain)
     Doctor {
         /// Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported
         #[arg(long)]
@@ -459,6 +460,33 @@ pub enum McpCmd {
     },
     /// List the supported clients and their configuration files
     Clients,
+    /// Keep the client profiles of this computer that `sb doctor` checks besides the current one
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProfileCmd {
+    /// Record a profile folder and check its registration and global instructions (reads only)
+    Add {
+        /// claude-code, claude-desktop or codex
+        #[arg(long, value_parser = values::profile_client(), ignore_case = true, hide_possible_values = true)]
+        client: String,
+        /// The folder that CLAUDE_CONFIG_DIR, CLAUDE_DESKTOP_CONFIG_DIR or CODEX_HOME names for this profile
+        folder: PathBuf,
+    },
+    /// List the recorded profiles
+    List,
+    /// Stop checking a profile; its folder stays as it is
+    Remove {
+        /// claude-code, claude-desktop or codex
+        #[arg(long, value_parser = values::profile_client(), ignore_case = true, hide_possible_values = true)]
+        client: String,
+        /// The recorded folder (see sb mcp profile list)
+        folder: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -795,6 +823,10 @@ mod values {
 
     pub fn align_client() -> PossibleValuesParser {
         names(crate::mcp_install::ALIGN_CLIENTS)
+    }
+
+    pub fn profile_client() -> PossibleValuesParser {
+        names(crate::profiles::CLIENTS)
     }
 }
 
@@ -1500,6 +1532,15 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     &dirs,
                     &launch,
                 )),
+                McpCmd::Profile { cmd } => match cmd {
+                    ProfileCmd::Add { client, folder } => {
+                        profiles::add(&home, &client, &folder, cwd, &dirs, &launch.command)
+                    }
+                    ProfileCmd::List => profiles::list(&home),
+                    ProfileCmd::Remove { client, folder } => {
+                        profiles::remove(&home, &client, &folder, cwd)
+                    }
+                },
                 McpCmd::Clients => {
                     let mut s = String::new();
                     for c in mcp_install::CLIENTS {

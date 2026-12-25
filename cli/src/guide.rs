@@ -325,6 +325,7 @@ sb mcp                       serve MCP on standard input and output
 sb mcp install [--client c] [--no-allow]  register it (claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin, gemini)
 sb mcp align --client c [--check]  repoint an existing Codex, Claude Desktop/Code or Gemini CLI registration
 sb mcp uninstall|config|clients
+sb mcp profile add|remove --client c FOLDER  keep the profiles that sb doctor also checks (sb mcp profile list)
 
 Tools: list_repos, link_repo, get_context, list_tasks, get_task, add_task, update_task, ready_tasks, claim_task,
 release_task, prepare_queue, prepare_task, add_decision, set_context, search, add_source, list_sources, get_source,

@@ -38,7 +38,7 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
         }
         ("sb rules", _) => example.push_str(" show"),
         ("sb kb tag", None | Some("id")) => example.push_str(" --add contract,2026"),
-        ("sb skill", _) => example.push_str(" list"),
+        ("sb skill" | "sb mcp profile", _) => example.push_str(" list"),
         ("sb guide", None) => example.push_str(" onboarding"),
         ("sb mcp install" | "sb mcp config" | "sb mcp uninstall", None) => {
             example.push_str(" --client codex");
@@ -107,6 +107,7 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "pack") => "./team.sbkb",
         (_, "out") => "../sample-dossier.md",
         (_, "client") => "codex",
+        (_, "folder") => "./work-profile/codex",
         ("sb kb add", "title") => "\"Supplier contract 2026\"",
         (_, "title") => "\"Fix the login redirect\"",
         (_, "text_file") => "./extract.md",

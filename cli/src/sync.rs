@@ -25,6 +25,7 @@ pub const IGNORE_LINES: &[&str] = &[
     "runs/",
     "/repos/*/policies/",
     "paths.json",
+    "/profiles/",
     "kb.db",
     "kb.db-wal",
     "kb.db-shm",

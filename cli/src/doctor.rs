@@ -95,6 +95,7 @@ pub fn run(home: &Home, opts: &Options) -> Result<Vec<Finding>> {
     search_index(home, &mut cx);
     source_databases(home, &mut cx);
     mcp(home, opts, None, &mut cx);
+    profiles(home, opts, &mut cx);
     Ok(cx.out)
 }
 
@@ -873,17 +874,13 @@ fn mcp(
         }
         let mut bad_home = false;
         if let Some(h) = &sb_home {
-            if !Path::new(h).join("repos").is_dir() {
-                bad_home = true;
-                problems.push(format!("SB_HOME={h} is not a SecondBrain folder"));
-            } else if norm(h) != norm(&home.root.display().to_string()) {
-                cx.manual(
-                    &scope,
-                    format!(
-                        "SB_HOME={h} differs from the folder in use ({}): the client reads other data",
-                        home.root.display()
-                    ),
-                );
+            match data_folder_problem(home, h) {
+                Some(problem) if problem.broken => {
+                    bad_home = true;
+                    problems.push(problem.text);
+                }
+                Some(problem) => cx.manual(&scope, problem.text),
+                None => {}
             }
         }
         if let Some(place) = found.scope
@@ -916,6 +913,50 @@ fn mcp(
         }
     }
     agents
+}
+
+pub(crate) struct DataFolderProblem {
+    /// No SecondBrain folder at all, rather than another one.
+    pub broken: bool,
+    pub text: String,
+}
+
+/// What is wrong with the `SB_HOME` of a registration, compared with the folder in use.
+pub(crate) fn data_folder_problem(home: &Home, sb_home: &str) -> Option<DataFolderProblem> {
+    if !Path::new(sb_home).join("repos").is_dir() {
+        return Some(DataFolderProblem {
+            broken: true,
+            text: format!("SB_HOME={sb_home} is not a SecondBrain folder"),
+        });
+    }
+    (norm(sb_home) != norm(&home.root.display().to_string())).then(|| DataFolderProblem {
+        broken: false,
+        text: format!(
+            "SB_HOME={sb_home} differs from the folder in use ({}): the client reads other data",
+            home.root.display()
+        ),
+    })
+}
+
+/// The client profiles recorded with `sb mcp profile add`. Only reported, also with `--fix`:
+/// they can belong to other accounts.
+fn profiles(home: &Home, opts: &Options, cx: &mut Ctx) {
+    let list = match crate::profiles::load(home) {
+        Ok(list) => list,
+        Err(error) => {
+            cx.manual(
+                "profiles",
+                format!("the recorded client profiles were not checked: {error:#}"),
+            );
+            return;
+        }
+    };
+    for profile in list {
+        let scope = format!("profile {} {}", profile.client, profile.folder);
+        for text in crate::profiles::problems(home, &profile, opts.dirs, &opts.launch.command) {
+            cx.manual(&scope, text);
+        }
+    }
 }
 
 /// The finding for a broken entry in the `place` configuration of Claude Code.

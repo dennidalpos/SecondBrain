@@ -58,7 +58,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `<REPO>` | Identity or name of the dossier, as listed by `sb repos` (required) | `sb forget sample-project` |
 | ↳ `--dry-run` | Show what would be deleted and change nothing | `sb forget sample-project --dry-run` |
 | `sb repos` | List the repositories | `sb repos` |
-| `sb doctor` | Find what drifted (folders, links, blocks, MCP registrations); --fix repairs the safe ones (exit 2 if problems remain) | `sb doctor` |
+| `sb doctor` | Find what drifted (folders, links, blocks, MCP registrations, recorded client profiles); --fix repairs the safe ones (exit 2 if problems remain) | `sb doctor` |
 | ↳ `--fix` | Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported | `sb doctor --fix` |
 
 <!-- sb:end -->
@@ -290,6 +290,14 @@ The publication scan includes unpublished commit messages, changed Git blobs and
 | `sb mcp config` | Print the entry to add by hand, and the file it goes in | `sb mcp config --client codex` |
 | ↳ `--client <CLIENT>` | Client ID (see sb mcp clients) | `sb mcp config --client codex` |
 | `sb mcp clients` | List the supported clients and their configuration files | `sb mcp clients` |
+| `sb mcp profile` | Keep the client profiles of this computer that `sb doctor` checks besides the current one | `sb mcp profile list` |
+| `sb mcp profile add` | Record a profile folder and check its registration and global instructions (reads only) | `sb mcp profile add --client codex ./work-profile/codex` |
+| ↳ `--client <CLIENT>` | claude-code, claude-desktop or codex (required) | `sb mcp profile add --client codex ./work-profile/codex` |
+| ↳ `<FOLDER>` | The folder that CLAUDE_CONFIG_DIR, CLAUDE_DESKTOP_CONFIG_DIR or CODEX_HOME names for this profile (required) | `sb mcp profile add --client codex ./work-profile/codex` |
+| `sb mcp profile list` | List the recorded profiles | `sb mcp profile list` |
+| `sb mcp profile remove` | Stop checking a profile; its folder stays as it is | `sb mcp profile remove --client codex ./work-profile/codex` |
+| ↳ `--client <CLIENT>` | claude-code, claude-desktop or codex (required) | `sb mcp profile remove --client codex ./work-profile/codex` |
+| ↳ `<FOLDER>` | The recorded folder (see sb mcp profile list) (required) | `sb mcp profile remove --client codex ./work-profile/codex` |
 
 <!-- sb:end -->
 

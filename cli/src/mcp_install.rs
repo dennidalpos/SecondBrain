@@ -441,7 +441,7 @@ fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
             .get_mut(CODEX_SERVERS)
             .and_then(|servers| servers.get_mut(SERVER))
             .and_then(Item::as_table_like_mut)
-            .ok_or_else(|| anyhow!("no existing local SecondBrain registration"))?;
+            .ok_or(NotRegistered)?;
         let args = server
             .get("args")
             .and_then(Item::as_array)
@@ -470,7 +470,7 @@ fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
         .object_value()
         .and_then(|root| root.object_value("mcpServers"))
         .and_then(|servers| servers.object_value(SERVER))
-        .ok_or_else(|| anyhow!("no existing local SecondBrain registration"))?;
+        .ok_or(NotRegistered)?;
     let args = server
         .get("args")
         .and_then(|prop| prop.value())
@@ -501,20 +501,67 @@ fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
     })
 }
 
-/// Repoints one existing first-party registration, leaving args, env and other tools intact.
 /// Clients whose existing registration `align` can repoint.
 pub const ALIGN_CLIENTS: &[&str] = &["codex", "claude-desktop", "claude-code", "gemini"];
 
+/// The file that [`align`] reads and changes; None for a client it does not support.
+pub(crate) fn align_file(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
+    match client.id {
+        "claude-code" => Some(claude_user_config(dirs)),
+        id if ALIGN_CLIENTS.contains(&id) => config_path(client, dirs),
+        _ => None,
+    }
+}
+
+/// Repoints one existing first-party registration, leaving args, env and other tools intact.
 pub fn align(client: &Client, dirs: &Dirs, command: &str, check: bool) -> Result<String> {
-    let path = match client.id {
-        "claude-code" => claude_user_config(dirs),
-        "codex" | "claude-desktop" | "gemini" => {
-            config_path(client, dirs).expect("file-based client")
-        }
-        _ => bail!("alignment supports codex, claude-desktop, claude-code and gemini"),
-    };
+    let path = align_file(client, dirs).ok_or_else(|| {
+        anyhow!("alignment supports codex, claude-desktop, claude-code and gemini")
+    })?;
     align_path(client, &path, command, check)
 }
+
+/// How the registration of a client compares with the program it should start.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Alignment {
+    Aligned,
+    /// It starts this other program.
+    Other(String),
+    /// There is no entry, or no file yet.
+    Missing,
+}
+
+/// [`align`] with `check`, as a value. A file that cannot be read or is not valid, and an entry
+/// that is not a local `sb mcp`, are errors.
+pub(crate) fn alignment(client: &Client, dirs: &Dirs, command: &str) -> Result<Alignment> {
+    let path = align_file(client, dirs)
+        .ok_or_else(|| anyhow!("sb cannot align the registration of {}", client.name))?;
+    let Some(text) = read_optional(&path)? else {
+        return Ok(Alignment::Missing);
+    };
+    match align_text(&text, client.format, command) {
+        Ok(new) if new == text => Ok(Alignment::Aligned),
+        Ok(_) => Ok(Alignment::Other(
+            registration(client, dirs, false)
+                .map(|found| found.command)
+                .unwrap_or_else(|| "another program".into()),
+        )),
+        Err(error) if error.is::<NotRegistered>() => Ok(Alignment::Missing),
+        Err(error) => Err(error).with_context(|| format!("{}", path.display())),
+    }
+}
+
+/// The error of [`align_text`] for a configuration without an entry for `secondbrain`.
+#[derive(Debug)]
+struct NotRegistered;
+
+impl std::fmt::Display for NotRegistered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no existing local SecondBrain registration")
+    }
+}
+
+impl std::error::Error for NotRegistered {}
 
 fn align_path(client: &Client, path: &Path, command: &str, check: bool) -> Result<String> {
     let path = path.to_path_buf();

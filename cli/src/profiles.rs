@@ -1,0 +1,394 @@
+//! `sb mcp profile`: the client profiles that `sb doctor` checks besides the one of the current
+//! environment.
+//!
+//! The list holds folders of this machine, so it stays in `profiles/` of the data folder, which
+//! `sb sync` never publishes. Only recorded folders are read, and nothing is written in them.
+
+use crate::block;
+use crate::mcp_install::{self, Alignment, Client, Dirs, Overrides};
+use crate::ops::{native_path, sync_agent_rules};
+use crate::store::{Home, path_key, read_optional, with_dossier_lock, write_atomic};
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+pub(crate) const FOLDER: &str = "profiles";
+const FILE: &str = "profiles.json";
+
+/// The clients whose profile is a folder named by a variable, and that sb can align.
+pub const CLIENTS: &[&str] = &["claude-code", "claude-desktop", "codex"];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Profile {
+    pub client: String,
+    pub folder: String,
+}
+
+impl Profile {
+    fn same(&self, other: &Profile) -> bool {
+        self.client == other.client && path_key(&self.folder) == path_key(&other.folder)
+    }
+
+    fn variable(&self) -> &'static str {
+        match self.client.as_str() {
+            "claude-code" => "CLAUDE_CONFIG_DIR",
+            "claude-desktop" => "CLAUDE_DESKTOP_CONFIG_DIR",
+            _ => "CODEX_HOME",
+        }
+    }
+
+    /// Without its variable Claude Code keeps `.claude.json` beside `~/.claude`, not in it.
+    fn is_default_claude(&self, dirs: &Dirs) -> bool {
+        self.client == "claude-code"
+            && path_key(&self.folder) == path_key(&dirs.home.join(".claude").to_string_lossy())
+    }
+
+    /// The folders of the environment, with this profile in place of the one in use.
+    fn dirs(&self, dirs: &Dirs) -> Dirs {
+        let folder = Some(PathBuf::from(&self.folder));
+        let mut overrides = Overrides::default();
+        match self.client.as_str() {
+            "claude-code" if self.is_default_claude(dirs) => {}
+            "claude-code" => overrides.claude = folder,
+            "claude-desktop" => overrides.claude_desktop = folder,
+            _ => overrides.codex = folder,
+        }
+        Dirs {
+            home: dirs.home.clone(),
+            config: dirs.config.clone(),
+            local: dirs.local.clone(),
+            overrides,
+        }
+    }
+
+    /// The global instructions of the profile; Claude Desktop has no such file.
+    fn instructions(&self) -> Option<PathBuf> {
+        let name = match self.client.as_str() {
+            "claude-code" => "CLAUDE.md",
+            "codex" => "AGENTS.md",
+            _ => return None,
+        };
+        Some(Path::new(&self.folder).join(name))
+    }
+
+    /// `sb mcp <action>` for this profile, as typed in the shell of the platform.
+    fn command(&self, action: &str, dirs: &Dirs) -> String {
+        let sb = format!("sb mcp {action} --client {}", self.client);
+        let variable = self.variable();
+        match (self.is_default_claude(dirs), cfg!(windows)) {
+            (true, true) => format!("$env:{variable} = $null; {sb}"),
+            (true, false) => format!("env -u {variable} {sb}"),
+            (false, true) => format!("$env:{variable} = {}; {sb}", quoted(&self.folder)),
+            (false, false) => format!("{variable}={} {sb}", quoted(&self.folder)),
+        }
+    }
+}
+
+/// `text` as one literal word of PowerShell on Windows and of `sh` elsewhere.
+fn quoted(text: &str) -> String {
+    if cfg!(windows) {
+        powershell_quoted(text)
+    } else {
+        sh_quoted(text)
+    }
+}
+
+/// PowerShell also ends a literal string at the typographic single quotes.
+fn powershell_quoted(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+fn sh_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+fn file(home: &Home) -> PathBuf {
+    home.root.join(FOLDER).join(FILE)
+}
+
+/// The recorded profiles; an error when the list is there and cannot be read.
+pub(crate) fn load(home: &Home) -> Result<Vec<Profile>> {
+    let path = file(home);
+    let Some(text) = read_optional(&path)? else {
+        return Ok(Vec::new());
+    };
+    let list: Vec<Profile> =
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    for profile in &list {
+        if !CLIENTS.contains(&profile.client.as_str()) {
+            bail!(
+                "{} names the client '{}'; this sb knows {}",
+                path.display(),
+                profile.client,
+                CLIENTS.join(", ")
+            );
+        }
+    }
+    Ok(list)
+}
+
+fn save(home: &Home, list: &[Profile]) -> Result<()> {
+    write_atomic(&file(home), &(serde_json::to_string_pretty(list)? + "\n"))
+}
+
+fn profile(client: &str, folder: &Path, cwd: &Path) -> Result<Profile> {
+    let folder = std::path::absolute(cwd.join(folder))
+        .with_context(|| format!("resolving {}", folder.display()))?;
+    if folder.to_str().is_none() {
+        bail!("{} is not valid Unicode", folder.display());
+    }
+    Ok(Profile {
+        // clap accepts any case and hands on what was typed.
+        client: client.to_ascii_lowercase(),
+        folder: native_path(&folder),
+    })
+}
+
+/// Records a profile and says at once what `sb doctor` would report about it.
+pub fn add(
+    home: &Home,
+    client: &str,
+    folder: &Path,
+    cwd: &Path,
+    dirs: &Dirs,
+    command: &str,
+) -> Result<String> {
+    home.require()?;
+    let new = profile(client, folder, cwd)?;
+    let metadata =
+        fs::metadata(&new.folder).with_context(|| format!("cannot read {}", new.folder))?;
+    if !metadata.is_dir() {
+        bail!(
+            "{} is not a folder; give the folder of the profile",
+            new.folder
+        );
+    }
+    let added = with_dossier_lock(&home.root.join(FOLDER), || {
+        let mut list = load(home)?;
+        if list.iter().any(|known| known.same(&new)) {
+            return Ok(false);
+        }
+        list.push(new.clone());
+        list.sort_by(|a, b| (&a.client, &a.folder).cmp(&(&b.client, &b.folder)));
+        save(home, &list)?;
+        Ok(true)
+    })?;
+    let mut text = format!(
+        "{} {}: {}\n",
+        if added {
+            "Recorded"
+        } else {
+            "Already recorded"
+        },
+        new.client,
+        new.folder
+    );
+    let problems = problems(home, &new, dirs, command);
+    if problems.is_empty() {
+        text.push_str("No problems found.\n");
+    }
+    for problem in problems {
+        text.push_str(&format!("- {problem}\n"));
+    }
+    Ok(text)
+}
+
+/// Takes a profile off the list. Its folder stays as it is and may be gone already.
+pub fn remove(home: &Home, client: &str, folder: &Path, cwd: &Path) -> Result<String> {
+    home.require()?;
+    let old = profile(client, folder, cwd)?;
+    with_dossier_lock(&home.root.join(FOLDER), || {
+        let mut list = load(home)?;
+        let before = list.len();
+        list.retain(|known| !known.same(&old));
+        if list.len() == before {
+            bail!(
+                "{} {} is not recorded; see `sb mcp profile list`",
+                old.client,
+                old.folder
+            );
+        }
+        save(home, &list)
+    })?;
+    Ok(format!(
+        "No longer checked: {} {}\nThe folder itself was not changed.\n",
+        old.client, old.folder
+    ))
+}
+
+pub fn list(home: &Home) -> Result<String> {
+    home.require()?;
+    let list = load(home)?;
+    if list.is_empty() {
+        return Ok(
+            "No profiles recorded; add one with `sb mcp profile add --client codex <folder>`.\n"
+                .into(),
+        );
+    }
+    let mut text = String::new();
+    for profile in list {
+        text.push_str(&format!("{:<15} {}\n", profile.client, profile.folder));
+    }
+    Ok(text)
+}
+
+/// What is wrong with a recorded profile, each with the command that corrects it. Reads only.
+pub(crate) fn problems(home: &Home, profile: &Profile, dirs: &Dirs, command: &str) -> Vec<String> {
+    match fs::metadata(&profile.folder) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return vec![gone(profile, "is not a folder")],
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return vec![gone(profile, "is not there, or its drive is not available")];
+        }
+        Err(error) => return vec![format!("the folder cannot be read ({error})")],
+    }
+    let mut out = Vec::new();
+    match registration(home, profile, dirs, command) {
+        Ok(found) => out.extend(found),
+        Err(error) => out.push(format!("the MCP registration cannot be checked: {error:#}")),
+    }
+    if let Some(path) = profile.instructions() {
+        match instructions(home, &path) {
+            Ok(found) => out.extend(found),
+            Err(error) => out.push(format!(
+                "the global instructions cannot be checked: {error:#}"
+            )),
+        }
+    }
+    out
+}
+
+fn gone(profile: &Profile, what: &str) -> String {
+    format!(
+        "the folder {what}; if the profile is no longer used, run `sb mcp profile remove --client {} {}`",
+        profile.client,
+        quoted(&profile.folder)
+    )
+}
+
+fn registration(
+    home: &Home,
+    profile: &Profile,
+    dirs: &Dirs,
+    command: &str,
+) -> Result<Option<String>> {
+    let client: Client = mcp_install::find(&profile.client)?;
+    let own = profile.dirs(dirs);
+    let path = mcp_install::align_file(&client, &own)
+        .ok_or_else(|| anyhow!("{} has no configuration file", client.name))?;
+    let path = path.display();
+    Ok(match mcp_install::alignment(&client, &own, command)? {
+        Alignment::Missing => Some(format!(
+            "SecondBrain is not registered in {path}; run `{}` and restart the client",
+            profile.command("install", dirs)
+        )),
+        Alignment::Other(found) => Some(format!(
+            "{path} starts {found}, not this sb ({command}); run `{}` with the sb to use and restart the client",
+            profile.command("align", dirs)
+        )),
+        Alignment::Aligned => mcp_install::registration(&client, &own, false)
+            .and_then(|entry| entry.home)
+            .and_then(|data| crate::doctor::data_folder_problem(home, &data))
+            .map(|problem| {
+                format!(
+                    "{} in {path}; run `{}` and restart the client",
+                    problem.text,
+                    profile.command("install", dirs)
+                )
+            }),
+    })
+}
+
+fn instructions(home: &Home, path: &Path) -> Result<Option<String>> {
+    let sync = format!(
+        "run `sb rules sync --agent-file {}`",
+        quoted(&path.display().to_string())
+    );
+    let Some(text) = read_optional(path)? else {
+        return Ok(Some(format!("{} is missing; {sync}", path.display())));
+    };
+    if block::markers_valid(&text) && !block::has_block(&text) {
+        return Ok(Some(format!(
+            "{} has no SecondBrain block; {sync}",
+            path.display()
+        )));
+    }
+    let (_, mismatch) = sync_agent_rules(home, &[path.to_path_buf()], true)?;
+    Ok(mismatch.then(|| {
+        format!(
+            "the SecondBrain block of {} is not current; {sync}",
+            path.display()
+        )
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_one_literal_word_in_both_shells() {
+        assert_eq!(powershell_quoted(r"D:\a b"), r"'D:\a b'");
+        assert_eq!(powershell_quoted("it's $x"), "'it''s $x'");
+        assert_eq!(powershell_quoted("a\u{2019}; b"), "'a\u{2019}\u{2019}; b'");
+        assert_eq!(sh_quoted("it's $x"), r"'it'\''s $x'");
+    }
+
+    #[test]
+    fn recorded_profiles_do_not_keep_a_new_data_folder_from_adopting_a_remote() {
+        let home = Home {
+            root: crate::temp::folder("profiles", "adopt"),
+        };
+        home.init().unwrap();
+        with_dossier_lock(&home.root.join(FOLDER), || save(&home, &[])).unwrap();
+        assert!(home.can_adopt_remote().unwrap());
+    }
+
+    #[test]
+    fn the_default_claude_folder_is_checked_without_its_variable() {
+        let home = crate::temp::folder("profiles", "default");
+        let dirs = Dirs {
+            config: home.join("config"),
+            local: None,
+            overrides: Overrides {
+                claude: Some(home.join("in-use")),
+                codex: Some(home.join("codex-in-use")),
+                ..Default::default()
+            },
+            home: home.clone(),
+        };
+        let of = |client: &str, folder: PathBuf| Profile {
+            client: client.into(),
+            folder: folder.display().to_string(),
+        };
+        let file = |profile: &Profile| {
+            let client = mcp_install::find(&profile.client).unwrap();
+            mcp_install::align_file(&client, &profile.dirs(&dirs)).unwrap()
+        };
+        let default = of("claude-code", home.join(".claude"));
+        assert_eq!(file(&default), home.join(".claude.json"));
+        let unset = if cfg!(windows) { "= $null;" } else { "env -u" };
+        assert!(default.command("align", &dirs).contains(unset));
+
+        let work = of("claude-code", home.join("work"));
+        assert_eq!(file(&work), home.join("work").join(".claude.json"));
+        let codex = of("codex", home.join("work"));
+        assert_eq!(file(&codex), home.join("work").join("config.toml"));
+        assert!(codex.command("align", &dirs).contains("CODEX_HOME"));
+        let desktop = of("claude-desktop", home.join("work"));
+        assert_eq!(
+            file(&desktop),
+            home.join("work").join("claude_desktop_config.json")
+        );
+    }
+}

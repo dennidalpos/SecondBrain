@@ -18,6 +18,7 @@ pub mod ops;
 mod orchestrate;
 pub mod portable;
 mod prepare;
+pub mod profiles;
 pub mod run;
 pub mod skills;
 pub mod source_id;

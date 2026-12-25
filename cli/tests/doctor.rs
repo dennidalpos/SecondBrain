@@ -1103,3 +1103,202 @@ fn doctor_fix_does_not_create_pointer_files_left_out() {
         "@AGENTS.md\n"
     );
 }
+
+/// Every file below `root` with its content.
+fn contents(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+fn record(home: &Path, client: &str, folder: &Path, dirs: &Dirs) -> anyhow::Result<String> {
+    let command = std::env::current_exe().unwrap().display().to_string();
+    let home = Home {
+        root: home.to_path_buf(),
+    };
+    secondbrain::profiles::add(&home, client, folder, folder, dirs, &command)
+}
+
+/// The findings about recorded profiles, as `scope: text`; `--fix` must leave them all manual.
+fn about_profiles(home: &Path, dirs: &Dirs, fix: bool) -> Vec<String> {
+    check(home, dirs, fix)
+        .into_iter()
+        .filter(|f| f.scope.starts_with("profile"))
+        .map(|f| {
+            assert_eq!(f.state, State::Manual, "{f:?}");
+            format!("{}: {}", f.scope, f.text)
+        })
+        .collect()
+}
+
+#[test]
+fn reports_recorded_profiles_and_never_writes_in_them() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/profiles.git");
+    sb(&home, &repo, &["init"]);
+    let d = dirs();
+    let profiles = temp("profiles");
+    let [claude, desktop, codex] = ["claude", "desktop", "codex"].map(|name| {
+        let folder = profiles.join(name);
+        fs::create_dir(&folder).unwrap();
+        folder
+    });
+    let entry = r#"{"mcpServers":{"secondbrain":{"command":"C:/nowhere/sb.exe","args":["mcp"]}}}"#;
+    fs::write(claude.join(".claude.json"), entry).unwrap();
+    fs::write(claude.join("CLAUDE.md"), "# Mine\n").unwrap();
+    fs::write(desktop.join("claude_desktop_config.json"), "{ not json").unwrap();
+
+    // Nothing looks at them before they are recorded.
+    assert!(check(&home, &d, false).is_empty());
+    record(&home, "claude-code", &claude, &d).unwrap();
+    record(&home, "claude-desktop", &desktop, &d).unwrap();
+    let added = record(&home, "Codex", &codex, &d).unwrap();
+    assert!(added.contains("not registered"), "{added}");
+    let again = record(&home, "codex", &codex, &d).unwrap();
+    assert!(again.starts_with("Already recorded"), "{again}");
+
+    let before = contents(&profiles);
+    for fix in [false, true] {
+        let found = about_profiles(&home, &d, fix);
+        let has = |client: &str, text: &str| {
+            let scope = format!("profile {client} ");
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|f| f.starts_with(&scope) && f.contains(text))
+                    .count(),
+                1,
+                "{client}, {text}: {found:#?}"
+            );
+        };
+        has("claude-code", "starts C:/nowhere/sb.exe");
+        has("claude-code", "CLAUDE.md has no SecondBrain block");
+        has("claude-desktop", "cannot be checked");
+        has("codex", "sb mcp install --client codex");
+        has("codex", "AGENTS.md is missing");
+        assert_eq!(found.len(), 5, "{found:#?}");
+    }
+    assert_eq!(contents(&profiles), before);
+
+    // Another data folder, an outdated block and a folder that is gone.
+    let other = temp("other-home");
+    sb(&other, &repo, &["init"]);
+    let command = std::env::current_exe().unwrap().display().to_string();
+    let registered = |data: &Path| {
+        serde_json::json!({"mcpServers": {"secondbrain": {
+            "command": command, "args": ["mcp"], "env": {"SB_HOME": data.display().to_string()}
+        }}})
+        .to_string()
+    };
+    fs::write(claude.join(".claude.json"), registered(&other)).unwrap();
+    let instructions = claude.join("CLAUDE.md");
+    let sync = ["rules", "sync", "--agent-file"];
+    let sync = |home| {
+        let file = instructions.to_str().unwrap();
+        sb(home, &repo, &[&sync[..], &[file]].concat())
+    };
+    sync(&home);
+    let current = fs::read_to_string(&instructions).unwrap();
+    fs::write(&instructions, current.replace("## SecondBrain", "## Old")).unwrap();
+    fs::remove_dir_all(&desktop).unwrap();
+    let found = about_profiles(&home, &d, false).join("\n");
+    for text in [
+        "the client reads other data",
+        "CLAUDE.md is not current",
+        "sb mcp profile remove --client claude-desktop",
+    ] {
+        assert!(found.contains(text), "{text}: {found}");
+    }
+
+    // An aligned profile has no finding.
+    fs::write(claude.join(".claude.json"), registered(&home)).unwrap();
+    sync(&home);
+    let found = about_profiles(&home, &d, false).join("\n");
+    assert!(!found.contains("claude-code"), "{found}");
+}
+
+#[test]
+fn a_damaged_profile_list_is_reported_and_not_replaced() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/profile-list.git");
+    sb(&home, &repo, &["init"]);
+    let d = dirs();
+    let folder = temp("codex");
+    let file = home.join("profiles").join("profiles.json");
+    fs::create_dir(home.join("profiles")).unwrap();
+    for text in ["[{", r#"[{"client":"unknown","folder":"x"}]"#] {
+        fs::write(&file, text).unwrap();
+        let found = about_profiles(&home, &d, true);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("were not checked"), "{found:?}");
+        assert!(record(&home, "codex", &folder, &d).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+#[test]
+fn profile_commands_keep_the_list_on_this_machine() {
+    let home = temp("home");
+    let user = temp("user");
+    let codex = user.join("work").join("codex");
+    fs::create_dir_all(&codex).unwrap();
+    let sb = |args: &[&str]| {
+        let output = isolated(env!("CARGO_BIN_EXE_sb"), &user)
+            .current_dir(&user)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    };
+    assert_eq!(sb(&["init"]).0, Some(0));
+    let folder = "work/../work/codex/";
+    let add = ["mcp", "profile", "add", "--client", "codex", folder];
+    let list = ["mcp", "profile", "list"];
+    assert!(sb(&list).1.contains("No profiles recorded"));
+    assert_eq!(
+        sb(&["mcp", "profile", "add", "--client", "codex", "gone"]).0,
+        Some(1)
+    );
+    assert_eq!(sb(&add).0, Some(0));
+    let (_, listed) = sb(&list);
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+    assert!(listed.starts_with("codex "), "{listed}");
+
+    let (code, found) = sb(&["doctor"]);
+    assert_eq!(code, Some(2), "{found}");
+    assert!(found.contains("[manual] profile codex "), "{found}");
+    // The start screen speaks only of the profile in use.
+    let (_, start) = sb(&["start", "--details"]);
+    assert!(!start.contains("profile codex"), "{start}");
+
+    let ignored = Command::new("git")
+        .arg("-C")
+        .arg(&home)
+        .args(["check-ignore", "-q", "profiles/profiles.json"])
+        .status()
+        .unwrap();
+    assert!(ignored.success(), "the list would be synced");
+
+    // A profile can be taken off the list after its folder was deleted.
+    fs::remove_dir_all(&codex).unwrap();
+    let remove = ["mcp", "profile", "remove", "--client", "codex", folder];
+    assert_eq!(sb(&remove).0, Some(0));
+    assert_eq!(sb(&remove).0, Some(1));
+    assert!(sb(&list).1.contains("No profiles recorded"));
+}

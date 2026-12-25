@@ -3,6 +3,7 @@
 //! ```text
 //! <data folder>/
 //!   rules.md                      shared rules copied into every linked AGENTS.md
+//!   profiles/profiles.json        client profiles on this machine (never synced)
 //!   repos/<repository folder>/
 //!     repo.json                   identity (synced)
 //!     paths.json                  checkout folders on this machine (never synced)
@@ -323,6 +324,8 @@ impl Home {
                 Some(".lock" | "index.db" | "index.db-wal" | "index.db-shm") if kind.is_file() => {
                     continue;
                 }
+                // Client profiles of this machine, which are never synced.
+                Some(crate::profiles::FOLDER) if kind.is_dir() => continue,
                 Some("skills") if kind.is_dir() && crate::skills::only_bundled_defaults(&path)? => {
                     continue;
                 }
