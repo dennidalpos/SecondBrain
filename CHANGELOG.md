@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-25
+
 ### Added
 - `sb mcp profile add`, `list` and `remove` record the folders of further Claude Code, Claude Desktop and Codex profiles on this computer. `sb doctor` checks the MCP registration and the global instructions of each and names the command that corrects a problem. It only reports, also with `--fix`. Before, it saw only the profile of the current environment, so a gap in another one stayed unseen.
 
