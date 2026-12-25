@@ -1302,3 +1302,25 @@ fn profile_commands_keep_the_list_on_this_machine() {
     assert_eq!(sb(&remove).0, Some(1));
     assert!(sb(&list).1.contains("No profiles recorded"));
 }
+
+#[test]
+fn mcp_commands_take_a_client_in_any_case() {
+    let home = temp("home");
+    let user = temp("user");
+    for args in [
+        &["init"][..],
+        &["mcp", "install", "--client", "Codex"],
+        &["mcp", "align", "--client", "CODEX", "--check"],
+        &["mcp", "config", "--client", "VSCode"],
+        &["mcp", "uninstall", "--client", "Codex"],
+    ] {
+        let output = isolated(env!("CARGO_BIN_EXE_sb"), &user)
+            .current_dir(&user)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+}

@@ -7,6 +7,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ### Added
 - `sb mcp profile add`, `list` and `remove` record the folders of further Claude Code, Claude Desktop and Codex profiles on this computer. `sb doctor` checks the MCP registration and the global instructions of each and names the command that corrects a problem. It only reports, also with `--fix`. Before, it saw only the profile of the current environment, so a gap in another one stayed unseen.
 
+### Fixed
+- `--client` of `sb mcp install`, `align`, `uninstall` and `config` works in any case, such as `--client Codex`. Before, the option accepted it and the command then refused it as an unknown client.
+
 ## [3.0.0] - 2026-12-24
 
 ### Removed

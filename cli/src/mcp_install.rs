@@ -214,7 +214,9 @@ pub fn claude_settings_path(dirs: &Dirs) -> PathBuf {
 }
 
 pub fn find(id: &str) -> Result<Client> {
-    let canonical = if id == "vscode" { "copilot" } else { id };
+    // `--client` ignores case, and clap hands on what was typed.
+    let id = id.to_ascii_lowercase();
+    let canonical = if id == "vscode" { "copilot" } else { &id };
     CLIENTS
         .iter()
         .copied()
@@ -860,6 +862,18 @@ mod tests {
             command: r"C:\Tools\sb.exe".into(),
             sb_home: home.map(String::from),
         }
+    }
+
+    #[test]
+    fn a_client_is_found_in_any_case() {
+        for (typed, id) in [
+            ("Codex", "codex"),
+            ("CLAUDE-Code", "claude-code"),
+            ("VSCode", "copilot"),
+        ] {
+            assert_eq!(find(typed).unwrap().id, id);
+        }
+        assert!(find("other").is_err());
     }
 
     #[test]
