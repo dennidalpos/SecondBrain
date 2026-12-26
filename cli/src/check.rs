@@ -816,7 +816,33 @@ impl<R: Read> Read for Utf16<R> {
     }
 }
 
-/// The number of files read, and those left out for their size.
+/// The paths that are untracked or differ from `HEAD`, in the index or in the working tree.
+fn changed_since_head(root: &Path) -> Result<HashSet<String>> {
+    // `status` compares the content of a file whose time alone changed. Without the optional
+    // lock it does not rewrite the index of a checkout that another program may be using.
+    let status = git(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ],
+    )
+    .context("finding which large files changed since the last commit")?;
+    // Each entry is two letters of state, a space and the path from the top folder.
+    Ok(status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .map(str::to_string)
+        .collect())
+}
+
+/// The number of files read, and those left out for their size that are new or changed since
+/// the last commit: an unchanged one was checked in the commit that added it.
 fn scan_working(
     root: &Path,
     scope: &Scope,
@@ -846,6 +872,10 @@ fn scan_working(
             Content::TooLarge => too_large.push(f.to_string()),
             Content::Skipped => {}
         }
+    }
+    if !too_large.is_empty() {
+        let changed = changed_since_head(root)?;
+        too_large.retain(|f| changed.contains(f));
     }
     Ok((scanned, too_large))
 }
@@ -1203,7 +1233,7 @@ pub fn ignore_file_warning(root: &Path) -> Option<String> {
 pub struct Report {
     pub findings: Vec<Finding>,
     pub files: usize,
-    /// Text files of the working tree left out for their size.
+    /// New or changed text files of the working tree left out for their size.
     pub too_large: Vec<String>,
     pub commits: usize,
     pub dossier_checked: bool,

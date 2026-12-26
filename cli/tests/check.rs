@@ -951,6 +951,131 @@ fn check_names_the_text_files_too_large_for_the_working_scan() {
     }
 }
 
+/// Whether `sb check`, run in `cwd`, names exactly these large files.
+fn names_large(home: &Path, cwd: &Path, names: &str) {
+    let (code, text) = sb(home, cwd, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    if names.is_empty() {
+        assert!(!text.contains("over 2 MiB"), "{text}");
+    } else {
+        assert!(text.contains(&format!("over 2 MiB: {names}. ")), "{text}");
+    }
+}
+
+#[test]
+fn check_names_only_the_large_files_that_changed_since_the_last_commit() {
+    let home = temp("changed-home");
+    let repo = temp("changed-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    sb(&home, &repo, &["init"]);
+    let folder = repo.join("data");
+    let sub = repo.join("sub");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(&sub).unwrap();
+    // A space, a quote and a letter outside ASCII, which Git quotes when it is not asked for NUL.
+    let name = "data/città's log.txt";
+    let big = repo.join(name);
+    let content = lines_of(OVER_THE_LIMIT);
+    let changed = lines_of(OVER_THE_LIMIT + 100);
+
+    // No commit yet: untracked, then staged.
+    fs::write(&big, &content).unwrap();
+    names_large(&home, &repo, name);
+    names_large(&home, &sub, name);
+    git(&repo, &["add", "-A"]);
+    names_large(&home, &repo, name);
+
+    git(&repo, &["commit", "-q", "-m", "add"]);
+    names_large(&home, &repo, "");
+    names_large(&home, &sub, "");
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+    let zero = "0".repeat(40);
+    let line = format!("HEAD {tip} refs/heads/main {zero}");
+    let (code, text) = hook(&home, &repo, &line);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("over 2 MiB"), "{text}");
+    let json = Command::new(env!("CARGO_BIN_EXE_sb"))
+        .arg("--home")
+        .arg(&home)
+        .args(["check", "--json"])
+        .current_dir(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(0));
+    let notes = String::from_utf8_lossy(&json.stderr);
+    assert!(!notes.contains("over 2 MiB"), "{notes}");
+
+    // The same content with another time is not a change.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let file = fs::File::options().write(true).open(&big).unwrap();
+    file.set_modified(later).unwrap();
+    drop(file);
+    names_large(&home, &repo, "");
+
+    fs::write(&big, &changed).unwrap();
+    names_large(&home, &repo, name);
+    names_large(&home, &sub, name);
+    let (_, text) = hook(&home, &repo, &line);
+    assert!(text.contains(name), "{text}");
+    // Staged, while the working file is back to what the last commit holds.
+    git(&repo, &["add", "-A"]);
+    fs::write(&big, &content).unwrap();
+    names_large(&home, &repo, name);
+    git(&repo, &["reset", "-q", "--hard"]);
+    names_large(&home, &repo, "");
+
+    // Git that cannot tell what changed is an error, not a reason to say nothing.
+    git(&repo, &["config", "status.showUntrackedFiles", "bogus"]);
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("large files changed"), "{text}");
+    git(&repo, &["config", "--unset", "status.showUntrackedFiles"]);
+
+    // A linked worktree has a HEAD and an index of its own.
+    let tree = temp("changed-tree").join("tree");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            tree.to_str().unwrap(),
+        ],
+    );
+    names_large(&home, &tree, "");
+    fs::write(tree.join(name), &changed).unwrap();
+    names_large(&home, &tree, name);
+    names_large(&home, &repo, "");
+    git(&tree, &["commit", "-q", "-a", "-m", "side"]);
+
+    // A file in conflict.
+    fs::write(&big, lines_of(OVER_THE_LIMIT + 200)).unwrap();
+    git(&repo, &["commit", "-q", "-a", "-m", "main"]);
+    let merge = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["merge", "side"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    names_large(&home, &repo, name);
+    git(&repo, &["merge", "--abort"]);
+
+    // Renamed, then deleted.
+    git(&repo, &["mv", name, "data/moved.txt"]);
+    names_large(&home, &repo, "data/moved.txt");
+    git(&repo, &["commit", "-q", "-m", "move"]);
+    names_large(&home, &repo, "");
+    fs::remove_file(repo.join("data/moved.txt")).unwrap();
+    names_large(&home, &repo, "");
+}
+
 #[test]
 fn check_reads_a_file_of_exactly_the_size_limit() {
     let home = temp("limit-home");

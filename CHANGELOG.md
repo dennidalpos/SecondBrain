@@ -8,7 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb check` also compares files and messages with the lines of at least 60 characters in the bodies of open, done and archived tasks. Before, text copied from a task body was not reported. Private rules and the text of the sources are still not compared.
 
 ### Changed
-- `sb check` names the text files of the working tree that it does not read because they are over 2 MiB; the exit code is the same. Before, it left them out without a word until they were committed.
+- `sb check` now tells which new or changed text files of the working tree it skips for being larger than 2 MiB, without changing its exit code. Before, it skipped them silently until they were committed. Files that match the last commit are not listed.
 - `sb sync` also names the text files over 2 MiB that are new or changed and that only its scan of the outgoing commits reads; the exit code is the same. Before, it did not mention them.
 
 ### Fixed
