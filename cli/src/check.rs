@@ -255,6 +255,23 @@ pub struct Scope {
     pub needles: Vec<String>,
     /// The repository folder name: `/home/<repo>` in a Dockerfile is the app user, not a person.
     pub repo: String,
+    /// All needles as one search, built at the first line; None when it cannot be built.
+    any_needle: OnceLock<Option<Regex>>,
+}
+
+impl Scope {
+    /// Whether a needle can be in the lowercase line. One search for all of them: a search for
+    /// each in turn takes too long with the lines of the task bodies.
+    fn may_hold_needle(&self, lower: &str) -> bool {
+        let any = self.any_needle.get_or_init(|| {
+            let all: Vec<String> = self.needles.iter().map(|n| regex::escape(n)).collect();
+            regex::RegexBuilder::new(&all.join("|"))
+                .size_limit(256 << 20)
+                .build()
+                .ok()
+        });
+        any.as_ref().is_none_or(|any| any.is_match(lower))
+    }
 }
 
 /// License, notice and vendored data files: their contact addresses are public by design.
@@ -382,6 +399,36 @@ fn excerpt(kind: Kind, text: &str) -> String {
     }
 }
 
+/// A line of a task body as it is compared, lowercase: without its list, heading and quote
+/// marks, at least 60 characters and with words of the owner or an agent.
+fn body_needle(line: &str) -> Option<String> {
+    const MARKS: &[char] = &['-', '*', '+', '#', '>', ' ', '\t'];
+    let mut line = line.trim().trim_start_matches(MARKS);
+    if let Some((number, rest)) = line.split_once(['.', ')'])
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && rest.starts_with(' ')
+    {
+        line = rest.trim_start_matches(MARKS);
+    }
+    for checkbox in ["[ ] ", "[x] ", "[X] "] {
+        line = line.strip_prefix(checkbox).unwrap_or(line);
+    }
+    if line.chars().count() < 60 || !line.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    let lower = line.to_lowercase();
+    let comment = lower.starts_with("<!--") && lower.find("-->") == Some(lower.len() - 3);
+    let address = lower.trim_matches(['<', '>']);
+    let url_only = (address.starts_with("http://") || address.starts_with("https://"))
+        && !address.contains(char::is_whitespace);
+    // The note of an interrupted `sb run` that has no log and no error is all its own text.
+    let interrupted = lower.starts_with("interrupted by ")
+        && (lower.ends_with("; changes are left in the worktree.")
+            || lower.ends_with("; no file changed."));
+    (!comment && !url_only && !interrupted).then_some(lower)
+}
+
 /// Text from the dossier that must not appear in the repository.
 /// What was archived is as private as the rest.
 pub fn dossier_needles(d: &Dossier) -> Result<Vec<String>> {
@@ -390,6 +437,7 @@ pub fn dossier_needles(d: &Dossier) -> Result<Vec<String>> {
         if t.title.chars().count() >= 24 {
             needles.push(t.title.to_lowercase());
         }
+        needles.extend(t.body.lines().filter_map(body_needle));
     }
     let context = crate::store::read_optional(&d.dir.join("context.md"))?.unwrap_or_default();
     for line in context.lines() {
@@ -539,6 +587,9 @@ impl LineScan {
         }
         if !scope.needles.is_empty() {
             let lower = line.to_lowercase();
+            if !scope.may_hold_needle(&lower) {
+                return;
+            }
             // Lowercasing works per character, so these are `from` and `until` in `lower`.
             let lower_from = line[..from].to_lowercase().len();
             let lower_until = line[..until].to_lowercase().len();
@@ -1189,6 +1240,7 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
             .file_name()
             .map(|n| n.to_string_lossy().to_lowercase())
             .unwrap_or_default(),
+        ..Scope::default()
     };
     let mut raw = Vec::new();
     let (files, too_large) = scan_working(root, &scope, &mut raw)?;
@@ -1911,6 +1963,7 @@ mod tests {
         let scope = Scope {
             needles: Vec::new(),
             repo: "shopapp".into(),
+            ..Scope::default()
         };
         let line = j(&["file:///ho", "me/shopapp/app"]);
         assert!(scan_line("Dockerfile", 1, &line, "working", &scope).is_empty());
@@ -1921,6 +1974,7 @@ mod tests {
         let needles = Scope {
             needles: vec!["migrate the billing export to v2".to_string()],
             repo: String::new(),
+            ..Scope::default()
         };
         let f = scan_line(
             "README.md",
@@ -1942,10 +1996,54 @@ mod tests {
     }
 
     #[test]
+    fn needles_hold_the_private_lines_of_task_bodies() {
+        let root = crate::temp::folder("check-needles", "home");
+        let home = crate::store::Home::resolve(Some(&root)).unwrap();
+        home.init().unwrap();
+        let d = home.create("example.invalid/owner/needles").unwrap();
+        let private = "Ask Maria whether the Contract of the warehouse is renewed in June";
+        let body = [
+            format!("  > 1. {private}"),
+            format!("+ [x] {private} or July"),
+            "interrupted by Ctrl+C; no file changed (the disk of the office server is full)."
+                .to_string(),
+            "interrupted by the end of the terminal or session; changes are left in the worktree."
+                .to_string(),
+            format!("<https://example.invalid/{}>", "b".repeat(60)),
+            format!("see https://example.invalid/{}", "c".repeat(60)),
+            "-".repeat(80),
+        ]
+        .join("\n");
+        d.add_task("Short", &body, None, false).unwrap();
+        let mut expected = vec![
+            private.to_lowercase(),
+            format!("{private} or July").to_lowercase(),
+            "interrupted by ctrl+c; no file changed (the disk of the office server is full)."
+                .to_string(),
+            format!("see https://example.invalid/{}", "c".repeat(60)),
+        ];
+        expected.sort();
+        assert_eq!(dossier_needles(&d).unwrap(), expected);
+
+        let scope = Scope {
+            needles: dossier_needles(&d).unwrap(),
+            ..Scope::default()
+        };
+        // A needle is text, not a pattern.
+        let line =
+            "Interrupted by Ctrl+C; no file changed (the disk of the office server is full).";
+        assert_eq!(scan_line("a.md", 1, line, "working", &scope).len(), 1);
+
+        std::fs::write(d.tasks_dir().join("9-broken.md"), "no front matter").unwrap();
+        assert!(dossier_needles(&d).is_err());
+    }
+
+    #[test]
     fn notice_test_and_app_user_exceptions() {
         let scope = Scope {
             needles: Vec::new(),
             repo: "shopapp".into(),
+            ..Scope::default()
         };
         let on = |path: &str, line: &str| -> Vec<&'static str> {
             scan_line(path, 1, line, "working", &scope)
@@ -2150,6 +2248,7 @@ mod tests {
         let scope = Scope {
             needles: vec![needle.to_string()],
             repo: "shopapp".into(),
+            ..Scope::default()
         };
         for offset in 0..130 {
             let line = format!(

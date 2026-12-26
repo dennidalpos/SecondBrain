@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Security
+- `sb check` also compares files and messages with the lines of at least 60 characters in the bodies of open, done and archived tasks. Before, text copied from a task body was not reported. Private rules and the text of the sources are still not compared.
+
 ### Changed
 - `sb check` names the text files of the working tree that it does not read because they are over 2 MiB; the exit code is the same. Before, it left them out without a word until they were committed.
 

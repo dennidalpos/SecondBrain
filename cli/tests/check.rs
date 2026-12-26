@@ -781,6 +781,122 @@ fn archived_dossier_text_is_still_found() {
     assert_eq!(report.matches("dossier-text").count(), 3, "{report}");
 }
 
+/// Lines of 60 characters or more of the body of an open, a done and an archived task are
+/// dossier text, in a file and in a commit message. What sb writes itself, the private rules and
+/// the text of a source are not.
+#[test]
+fn lines_of_task_bodies_are_dossier_text() {
+    let home = temp("bodies-home");
+    let repo = temp("bodies-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let open = "The reseller of the northern region still owes us two instalments";
+    let done = "Move the invoicing of the dental practice to the second account";
+    let archived = "Ask the accountant why the March payroll was booked twice this year";
+    let short = format!("{} {}", "\u{e9}".repeat(5), "x".repeat(53));
+    assert_eq!((short.chars().count(), short.len()), (59, 64));
+    // What sb writes into a body, and lines without a private word.
+    let fixed = [
+        "interrupted by the end of the terminal or session; changes are left in the worktree."
+            .to_string(),
+        "interrupted by the end of the terminal or session; no file changed.".to_string(),
+        "<!-- a comment in a task body that is longer than sixty characters -->".to_string(),
+        "=".repeat(70),
+        format!("|{}", "------------------|".repeat(4)),
+        format!("https://example.invalid/{}", "a".repeat(60)),
+    ];
+    let body = format!(
+        "## Notes\n\n> - [ ] {open}\n{short}\n{}\n",
+        fixed.join("\n")
+    );
+    for (title, body) in [
+        ("Open one", body),
+        ("Done one", format!("1st line\n* {done}")),
+        ("Archived one", format!("### {archived}")),
+    ] {
+        let body = format!("--body={body}");
+        let (code, out) = sb(&home, &repo, &["task", "add", title, &body]);
+        assert_eq!(code, 0, "{out}");
+    }
+    sb(&home, &repo, &["task", "done", "2"]);
+    sb(&home, &repo, &["task", "done", "3"]);
+    let dossier = fs::read_dir(home.join("repos"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let task = fs::read_dir(dossier.join("tasks"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.extension().is_some_and(|e| e == "md")
+                && fs::read_to_string(p).unwrap().contains("Archived one")
+        })
+        .unwrap();
+    let text = fs::read_to_string(&task).unwrap();
+    let old: Vec<&str> = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("updated: ") {
+                "updated: 2020-01-01"
+            } else {
+                l
+            }
+        })
+        .collect();
+    fs::write(&task, old.join("\n") + "\n").unwrap();
+    let (code, out) = sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!task.exists(), "{out}");
+
+    let rule = "Never ship the build of the billing service on a Friday afternoon";
+    fs::write(dossier.join("rules.md"), format!("- {rule}\n")).unwrap();
+    let source = "The supplier agreed to a discount of twelve percent for the whole year";
+    let file = home.join("text.md");
+    fs::write(&file, source).unwrap();
+    let file = file.to_str().unwrap();
+    let args = ["kb", "add", "Call", "--origin", "call", "--text-file", file];
+    let (code, out) = sb(&home, &repo, &args);
+    assert_eq!(code, 0, "{out}");
+
+    fs::write(
+        repo.join("README.md"),
+        format!("{short}\n{}\n{rule}\n{source}\n", fixed.join("\n")),
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let (code, report) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{report}");
+
+    fs::write(
+        repo.join("notes.md"),
+        format!("{open}\n{done}\n{archived}\n"),
+    )
+    .unwrap();
+    let (code, report) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report.matches("dossier-text").count(), 3, "{report}");
+    // The excerpt stops at 60 characters of the dossier text.
+    assert!(!report.contains(&archived.to_lowercase()), "{report}");
+
+    fs::remove_file(repo.join("notes.md")).unwrap();
+    for line in [open, done, archived] {
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", line]);
+    }
+    let (code, report) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(
+        report.matches("<commit message>:1  dossier-text").count(),
+        3,
+        "{report}"
+    );
+}
+
 /// `len` bytes of short lines of text.
 fn lines_of(len: usize) -> Vec<u8> {
     b"plain text\n".iter().copied().cycle().take(len).collect()
