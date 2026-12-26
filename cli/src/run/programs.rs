@@ -129,8 +129,7 @@ fn is_repository_file(name: &str) -> bool {
 /// with its full path, and the path with `/` for a file of the repository.
 fn program_name(word: &str) -> Option<String> {
     let path = word.replace('\\', "/");
-    let drive = path.as_bytes().get(1) == Some(&b':');
-    if path.contains('/') && !path.starts_with('/') && !drive {
+    if path.contains('/') && !is_full_path(&path) {
         let plain = path
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
@@ -149,6 +148,35 @@ fn program_name(word: &str) -> Option<String> {
     (!base.is_empty() && plain && !BUILTINS.contains(&base)).then(|| base.to_string())
 }
 
+/// Whether a path with `/` starts at a drive or its root.
+fn is_full_path(path: &str) -> bool {
+    path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
+}
+
+/// [`program_name`] for a word of an acceptance command. In `C:\bin\tool.exe/x`, `x` is an
+/// argument for cmd and not the program. The name is then the path before it, which has a `/`,
+/// so a task cannot grant it.
+fn accepted_name(found: &shell::Found) -> Option<String> {
+    match &found.before {
+        Some(before) if is_full_path(&found.word.replace('\\', "/")) => {
+            Some(before.replace('\\', "/")).filter(|path| path.contains('/'))
+        }
+        _ => program_name(&found.word),
+    }
+}
+
+/// [`program_name`] for a name without quotes from `--allow-cmd` or a **Commands** answer, which
+/// must not be an argument either. A folder can have a name such as `example.com`, so `.com` does
+/// not tell here where the program ends.
+fn answered_name(word: &str) -> Option<String> {
+    let program =
+        |name: &str| shell::ends_as_program(name) && !name.to_ascii_lowercase().ends_with(".com");
+    let argument = cfg!(windows)
+        && is_full_path(&word.replace('\\', "/"))
+        && word.match_indices('/').any(|(at, _)| program(&word[..at]));
+    program_name(word).filter(|_| !argument)
+}
+
 /// `NAME=value`, a variable assignment in front of a command.
 pub(super) fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
@@ -164,14 +192,18 @@ fn programs_in(command: &str, root: Option<&Path>) -> Vec<String> {
     shell::read(command, shell::Dialect::SYSTEM)
         .programs
         .into_iter()
-        .filter_map(|found| Some(located(program_name(&found.word)?, found.dir, root)))
+        .filter_map(|found| Some(located(accepted_name(&found)?, found.dir, root)))
         .collect()
 }
 
 /// `name` as a file of the repository when cmd would start one of the checkout `root` for it:
 /// `./check.cmd` for `check.cmd`.
 fn located(name: String, dir: Option<PathBuf>, root: Option<&Path>) -> String {
-    let found = shell::Found { word: name, dir };
+    let found = shell::Found {
+        word: name,
+        dir,
+        before: None,
+    };
     match root {
         Some(root) if shell::is_local_script(&found, root, shell::Dialect::SYSTEM) => {
             format!("./{}", found.word)
@@ -218,7 +250,7 @@ pub(crate) fn command_programs(answer: &str) -> Vec<String> {
         {
             continue;
         }
-        if let Some(name) = program_name(word)
+        if let Some(name) = answered_name(word)
             && !out.contains(&name)
         {
             out.push(name);
@@ -314,7 +346,7 @@ fn named_programs(accept: Option<&str>, commands: Vec<String>, root: Option<&Pat
 /// `--allow-cmd`, each entry once (see [`admit`] for what a task cannot grant).
 pub fn allowed_for(t: &Task, extra: &[String], root: &Path) -> Allowed {
     let mut allowed = Allowed::default();
-    for name in extra.iter().filter_map(|e| program_name(e.trim())) {
+    for name in extra.iter().filter_map(|e| answered_name(e.trim())) {
         let name = located(name, Some(PathBuf::new()), Some(root));
         admit(&mut allowed, name, true);
     }
@@ -736,6 +768,77 @@ x
         assert_eq!(allowed.left_out, names);
         let allowed = allowed_for(&t, &["npx.cmd".into()], Path::new("no-checkout"));
         assert_eq!(allowed.programs[0], "npx.cmd");
+    }
+
+    /// cmd ends the name of a program at a `/`, so what follows it is no program.
+    #[cfg(windows)]
+    #[test]
+    fn an_argument_right_behind_a_program_is_not_granted() {
+        let granted = |command: &str, extra: &[String]| {
+            let mut t = Task::new(1, "x", "2026-01-01");
+            t.accept = Some(command.into());
+            allowed_for(&t, extra, Path::new("no-checkout"))
+        };
+        for (command, left_out) in [
+            (r"C:\bin\tool.exe/curl x", "C:/bin/tool.exe"),
+            (r"C:\bin\tool.exe/a/curl", "C:/bin/tool.exe"),
+            (r#""C:\bin\tool.exe"/curl x"#, "C:/bin/tool.exe"),
+            (r"\bin\tool/curl x", "/bin/tool"),
+            (r"\\host\share\tool.exe/curl", "//host/share/tool.exe"),
+            (r#""C:/bin/tool.exe"/curl"#, "C:/bin/tool.exe"),
+            (r#""C:/bin/tool"/curl"#, "C:/bin/tool"),
+            (r#""//host/share/tool.exe"/curl"#, "//host/share/tool.exe"),
+            ("C:/bin/tool.EXE/curl", "C:/bin/tool.EXE"),
+            (r"C:/bin\tool/curl", "C:/bin/tool"),
+            (
+                r#""C:/Windows/System32/cmd.exe"/c x"#,
+                "C:/Windows/System32/cmd.exe",
+            ),
+        ] {
+            let allowed = granted(command, &[]);
+            assert!(allowed.programs.is_empty(), "{command}: {allowed:?}");
+            assert_eq!(allowed.left_out, [left_out], "{command}");
+            // What sb shows as left out can be allowed, and is then the program.
+            let program = program_name(left_out).unwrap();
+            assert_ne!(program, "curl");
+            assert_eq!(granted(command, &[left_out.into()]).programs, [program]);
+        }
+        assert_eq!(granted("C:cmd/curl x", &[]), Allowed::default());
+        // Neither can the owner allow an argument, or an answer name one.
+        for word in ["C:/bin/tool.exe/curl", r"C:\bin\tool.exe/curl"] {
+            assert_eq!(granted("exit", &[word.into()]), Allowed::default());
+            assert!(command_programs(word).is_empty(), "{word}");
+        }
+        let folder = "C:/sites/example.com/curl";
+        assert_eq!(granted("exit", &[folder.into()]).programs, ["curl"]);
+        assert_eq!(command_programs(folder), ["curl"]);
+        // These name the whole path.
+        for command in [
+            r"C:\bin\curl.exe /x",
+            "C:/bin/curl /x",
+            "C:/bin/curl.exe /x",
+            r"\bin\curl x",
+            r"C:/bin\curl",
+            r#""C:\my files/bin/curl.exe" x"#,
+            r#""C:/sites/example.com/curl" x"#,
+        ] {
+            assert_eq!(granted(command, &[]).programs, ["curl"], "{command}");
+        }
+        let npm = granted(r#""C:\Program Files/nodejs/npm.cmd" test"#, &[]);
+        assert_eq!(npm.programs, ["npm.cmd"]);
+    }
+
+    /// A path in the checkout was never granted, also with an argument.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_in_the_checkout_with_an_argument_stays_left_out() {
+        for command in ["cmd/curl x", r".\sub\tool/curl"] {
+            let mut t = Task::new(1, "x", "2026-01-01");
+            t.accept = Some(command.into());
+            let allowed = allowed_for(&t, &[], Path::new("no-checkout"));
+            assert!(allowed.programs.is_empty(), "{command}: {allowed:?}");
+            assert_eq!(allowed.left_out.len(), 1, "{command}: {allowed:?}");
+        }
     }
 
     #[cfg(windows)]

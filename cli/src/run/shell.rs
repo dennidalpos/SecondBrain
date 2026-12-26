@@ -3,7 +3,6 @@
 //! does not follow, it stops and says so, and never guesses a program.
 
 use std::collections::HashMap;
-use std::iter::Peekable;
 use std::path::{Component, Path, PathBuf};
 use std::str::Chars;
 
@@ -23,8 +22,8 @@ pub(super) struct Reading {
     pub programs: Vec<Found>,
     /// Part of the command was not read: it can run programs that are not listed.
     pub partial: bool,
-    /// cmd only: where a batch file without `call` can stand, for [`with_call`]. Also words that
-    /// `programs` does not list, and words that may be an argument.
+    /// cmd only: where a batch file without `call` can stand, or where `call` does not help, for
+    /// [`with_call`]. Also words that `programs` does not list, and words that may be an argument.
     starts: Vec<Start>,
 }
 
@@ -34,9 +33,12 @@ pub(super) struct Found {
     pub word: String,
     /// The folder it is started in, relative to the checkout; None when it is not known.
     pub dir: Option<PathBuf>,
+    /// cmd only: the start of the word up to a `/` where the program can end, as in
+    /// `C:\bin\tool.exe/x`. The rest is then an argument.
+    pub before: Option<String>,
 }
 
-/// A word that cmd can start and that has no `call` before it.
+/// A word that cmd can start, and that has no `call` before it or one that does not help.
 #[derive(Clone, Debug, PartialEq)]
 struct Start {
     /// The word as written, without quotes.
@@ -71,10 +73,13 @@ enum Role {
     /// It stands behind an `if` or `for`.
     Block,
     /// An argument follows its name at once, as in `check/x`: cmd then loses the exit code of a
-    /// batch file even with `call`.
+    /// batch file even with `call`, so it is also reported behind one.
     Joined,
-    /// Another `cmd` starts it, whose quotes are not followed here, or which never hands on the
-    /// exit code (`/k`).
+    /// It stands behind a `call` that shows its own help and starts nothing: see [`asks_for_help`].
+    Help,
+    /// Another `cmd` that stays open (`/k`) and so never hands on the exit code of what it runs.
+    Open,
+    /// Another `cmd` starts it, whose quotes are not followed here.
     Nested,
     /// All that stands in quotes behind `cmd /c`: a name only when there is such a file.
     Whole,
@@ -138,6 +143,9 @@ const CMD_BUILTINS: &[&str] = &[
     "type", "ver", "verify", "vol",
 ];
 
+/// How the files end that cmd starts as programs.
+const ENDINGS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
+
 #[derive(Debug, PartialEq)]
 enum Token {
     Word {
@@ -160,8 +168,29 @@ enum Token {
     Unknown,
 }
 
+/// The text that is left. Unlike a `Peekable`, it knows its length without counting.
+struct Text<'a>(Chars<'a>);
+
+impl Iterator for Text<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        self.0.next()
+    }
+}
+
+impl Text<'_> {
+    fn peek(&self) -> Option<char> {
+        self.0.clone().next()
+    }
+
+    fn next_if(&mut self, wanted: impl FnOnce(char) -> bool) -> Option<char> {
+        self.peek().filter(|&c| wanted(c)).and_then(|_| self.next())
+    }
+}
+
 struct Lexer<'a> {
-    chars: Peekable<Chars<'a>>,
+    chars: Text<'a>,
     dialect: Dialect,
     /// How many bytes were left at the start of the last token.
     left: usize,
@@ -170,16 +199,16 @@ struct Lexer<'a> {
 impl Lexer<'_> {
     /// How many bytes are left.
     fn remaining(&self) -> usize {
-        self.chars.clone().map(char::len_utf8).sum()
+        self.chars.0.as_str().len()
     }
 
     fn eat(&mut self, wanted: char) -> bool {
-        self.chars.next_if_eq(&wanted).is_some()
+        self.chars.next_if(|c| c == wanted).is_some()
     }
 
     fn operator(&mut self, first: char) -> Token {
         match first {
-            '&' if self.dialect == Dialect::Sh && self.chars.peek() == Some(&'>') => {
+            '&' if self.dialect == Dialect::Sh && self.chars.peek() == Some('>') => {
                 self.chars.next();
                 self.redirection('>')
             }
@@ -198,7 +227,7 @@ impl Lexer<'_> {
     fn redirection(&mut self, first: char) -> Token {
         if self.dialect == Dialect::Sh {
             // `<(…)` and `>(…)` run a command; a here-document needs more lines.
-            if self.chars.peek() == Some(&'(') {
+            if self.chars.peek() == Some('(') {
                 return Token::Unknown;
             }
             if first == '<' && self.eat('<') {
@@ -217,13 +246,13 @@ impl Lexer<'_> {
     /// only a space and a tab.
     fn next(&mut self, separators: bool) -> Option<Token> {
         let is_blank = |c| matches!(c, ' ' | '\t') || separators && separates(c);
-        while let Some(&c) = self.chars.peek()
+        while let Some(c) = self.chars.peek()
             && is_blank(c)
         {
             self.chars.next();
         }
         self.left = self.remaining();
-        let first = *self.chars.peek()?;
+        let first = self.chars.peek()?;
         let operators: &[char] = match self.dialect {
             Dialect::Sh => &['&', '|', ';', '\n', '(', ')', '<', '>'],
             Dialect::Cmd => &['&', '|', '\n', '(', ')', '<', '>'],
@@ -236,7 +265,7 @@ impl Lexer<'_> {
             return None;
         }
         let (mut text, mut quoted, mut variable) = (String::new(), false, false);
-        while let Some(&c) = self.chars.peek() {
+        while let Some(c) = self.chars.peek() {
             if is_blank(c) || operators.contains(&c) {
                 break;
             }
@@ -351,7 +380,7 @@ impl Lexer<'_> {
     /// quotes. Parentheses are text there, as in `if (%1)==()`.
     fn operand(&mut self) -> Option<String> {
         let (mut text, mut quoted) = (String::new(), false);
-        while let Some(&c) = self.chars.peek() {
+        while let Some(c) = self.chars.peek() {
             let blank = !quoted && separates(c);
             if blank && text.is_empty() {
                 self.chars.next();
@@ -379,7 +408,7 @@ impl Lexer<'_> {
             }
         }
         if !["exist", "errorlevel", "defined", "cmdextversion"].contains(&word.as_str()) {
-            while self.chars.next_if(|&c| c != '=' && separates(c)).is_some() {}
+            while self.chars.next_if(|c| c != '=' && separates(c)).is_some() {}
             let compared = if self.eat('=') {
                 self.eat('=')
             } else {
@@ -406,7 +435,7 @@ impl Lexer<'_> {
                 _ => {}
             }
         }
-        while self.chars.next_if(|&c| separates(c)).is_some() {}
+        while self.chars.next_if(separates).is_some() {}
         if !self.eat('(') {
             return None;
         }
@@ -442,6 +471,8 @@ struct Inner {
     /// Where it starts, in bytes. Only right without a `^`.
     at: usize,
     text: String,
+    /// The switch is `/k`.
+    open: bool,
     /// The program in it can get `call` where it is found.
     certain: bool,
     /// The text in the only quotes, which can also be one name.
@@ -455,37 +486,197 @@ fn is_cmd(name: &str) -> bool {
     matches!(base, "cmd" | "cmd.exe" | "%comspec%")
 }
 
-/// What the arguments `rest` of a cmd let it run. In a group they end at its parenthesis.
-fn inner_command(rest: &str, group: bool) -> Option<Inner> {
-    let (mut line, mut quoted, mut last) = (String::new(), false, ' ');
+/// Where the name in the word `raw` ends: at the first separator outside quotes and, when `raw`
+/// has `variables`, outside these.
+fn name_end(raw: &str, variables: bool) -> usize {
+    let (mut quoted, mut variable) = (false, false);
+    let end = raw.char_indices().find(|&(_, c)| {
+        quoted ^= c == '"';
+        variable ^= variables && c == '%';
+        !quoted && !variable && separates(c)
+    });
+    end.map_or(raw.len(), |(at, _)| at)
+}
+
+/// Where to look for the switch in `raw`, when that word starts another `cmd`.
+fn cmd_arguments(raw: &str) -> Option<usize> {
+    let variables = raw.matches('%').count().is_multiple_of(2);
+    let named = |name: &str| is_cmd(&name.replace(['"', '^'], ""));
+    let mut start = 0;
+    loop {
+        let rest = raw[start..].trim_start_matches(|c| c == '@' || separates(c));
+        start = raw.len() - rest.len();
+        let word = &rest[..name_end(rest, variables)];
+        // cmd also takes `"cmd /k x"` for it, but no other program.
+        let quoted = word
+            .get(..4)
+            .filter(|name| name.eq_ignore_ascii_case("\"cmd"));
+        if quoted.is_some() && word[4..].starts_with([' ', '\t']) {
+            return Some(start);
+        }
+        if named(word) {
+            return Some(start + word.len());
+        }
+        let slash = unquoted(word, |c| c == '/').filter(|&slash| named(&word[..slash]));
+        if let Some(slash) = slash {
+            return Some(start + slash);
+        }
+        // `%A%;cmd` starts `cmd` when the variable is empty.
+        let empty = without_variables(word).trim_matches('"').is_empty();
+        if word.is_empty() || !empty {
+            return None;
+        }
+        start += word.len();
+    }
+}
+
+/// What stands before an argument in the word `raw` of cmd: see [`Found::before`]. A path
+/// that only has `/`, such as `C:/bin/tool`, is one name.
+fn before_argument(raw: &str) -> Option<String> {
+    let raw = raw.trim_start_matches('@');
+    let (mut quoted, mut path) = (false, true);
+    for (at, c) in raw.char_indices() {
+        quoted ^= c == '"';
+        path &= !matches!(c, '"' | '\\' | '^');
+        if quoted || c != '/' {
+            continue;
+        }
+        let name = &raw[..at];
+        // The first `/` of a path is its start, or follows the drive.
+        path &= name.contains('/') || name.is_empty() || at == 2 && name.ends_with(':');
+        if !path || ends_as_program(name) {
+            return Some(name.replace(['"', '^'], ""));
+        }
+    }
+    None
+}
+
+/// Whether `name` ends as the file of a program that cmd starts.
+pub(super) fn ends_as_program(name: &str) -> bool {
+    let ending = name.len().checked_sub(4).and_then(|at| name.get(at..));
+    ending.is_some_and(|end| ENDINGS.iter().any(|known| end.eq_ignore_ascii_case(known)))
+}
+
+/// The arguments of a command.
+struct Line {
+    /// Without `^`.
+    text: String,
+    /// `text` with blanks for its redirections, so that a `/` in the name of their file is not
+    /// taken for the start of an argument.
+    arguments: String,
+    /// How long they are as written.
+    end: usize,
+}
+
+/// `rest` up to the end of its command. In a group it ends at the parenthesis.
+fn command_line(rest: &str, group: bool) -> Line {
+    let (mut text, mut arguments) = (String::new(), String::new());
+    let (mut quoted, mut last) = (false, ' ');
     let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
+    let end = loop {
+        let end = rest.len() - chars.as_str().len();
+        let Some(c) = chars.next() else {
+            break end;
+        };
         match c {
-            '^' if !quoted => line.extend(chars.next()),
-            '\n' | '|' if !quoted => break,
+            '^' if !quoted => {
+                let next = chars.next();
+                text.extend(next);
+                arguments.extend(next);
+            }
+            '\n' | '|' if !quoted => break end,
             // `2>&1` goes on.
-            '&' if !quoted && last != '>' => break,
-            ')' if !quoted && group => break,
+            '&' if !quoted && !matches!(last, '<' | '>') => break end,
+            ')' if !quoted && group => break end,
+            '<' | '>' if !quoted && let Some(length) = target_length(chars.as_str()) => {
+                let (target, after) = chars.as_str().split_at(length);
+                text.push(c);
+                text.push_str(target);
+                arguments.push_str(&" ".repeat(1 + length));
+                chars = after.chars();
+                // An `&` behind the file ends the command, as in `>nul&check`.
+                last = ' ';
+                continue;
+            }
             _ => {
                 quoted ^= c == '"';
-                line.push(c);
+                text.push(c);
+                arguments.push(c);
             }
         }
         last = c;
+    };
+    Line {
+        text,
+        arguments,
+        end,
     }
+}
+
+/// How long the file of a redirection is, with what stands before it; None for a stream such as
+/// `&1`, and where its end is not certain.
+fn target_length(rest: &str) -> Option<usize> {
+    let name = rest.strip_prefix('>').unwrap_or(rest);
+    let name = name.trim_start_matches(separates);
+    let end = unquoted(name, |c| separates(c) || "\n&|<>^%()".contains(c));
+    let end = end.unwrap_or(name.len());
+    let certain = end > 0
+        && !name[end..].starts_with(['^', '%', '(', ')'])
+        && !name[..end].contains('%')
+        && name[..end].matches('"').count().is_multiple_of(2);
+    certain.then_some(rest.len() - name.len() + end)
+}
+
+/// Whether `call` with the arguments `line` shows its help and starts nothing: they hold a `/?`
+/// outside quotes, also in a word or with a separator between the two. A `/` right behind another
+/// one belongs to that one, so `//?` is an argument like others.
+fn asks_for_help(line: &str) -> bool {
+    let mut quoted = false;
+    let mut chars = Text(line.chars());
+    while let Some(c) = chars.next() {
+        quoted ^= c == '"';
+        if quoted || c != '/' {
+            continue;
+        }
+        while chars.next_if(separates).is_some() {}
+        if chars.next_if(|c| matches!(c, '?' | '/')) == Some('?') {
+            return true;
+        }
+    }
+    false
+}
+
+/// The name in the word `raw` behind a `call` when an argument follows it at once, as in
+/// `check/x`. `check;a/x` ends at the separator.
+fn joined_name(raw: &str) -> Option<String> {
+    let raw = without_variables(raw);
+    let raw = raw.trim_start_matches(|c| c == '@' || separates(c));
+    let end = unquoted(raw, |c| c == '/' || separates(c))?;
+    let name = raw[..end].replace('^', "");
+    // `date/t` is the command of cmd, `"date"/t` a file.
+    let kind = kind(&name, false, Dialect::Cmd);
+    let file = name.contains('"') || matches!(kind, Kind::Program | Kind::Unknown);
+    (file && raw[end..].starts_with('/')).then_some(name)
+}
+
+/// What its arguments let a cmd run.
+fn inner_command(line: &Line) -> Option<Inner> {
+    let (line, arguments) = (&line.text, &line.arguments);
     // cmd looks for the switch anywhere, also in `cmd x /c` and `cmd/ccheck`.
-    let switch = line.match_indices('/').find_map(|(at, _)| {
-        let letter = line[at + 1..].chars().next()?.to_ascii_lowercase();
+    let switch = arguments.match_indices('/').find_map(|(at, _)| {
+        let letter = arguments[at + 1..].chars().next()?.to_ascii_lowercase();
         matches!(letter, 'c' | 'r' | 'k').then_some((at, letter))
     });
     let (switch, letter) = switch?;
     let text = line[switch + 2..].trim_start_matches(separates);
     let at = line.len() - text.len();
+    let open = letter == 'k';
     let Some(quoted) = text.strip_prefix('"') else {
         return Some(Inner {
             at,
             text: text.to_string(),
-            certain: letter != 'k' && !line[..switch].contains(['<', '>', '"']),
+            open,
+            certain: !line[..switch].contains(['<', '>', '"']),
             whole: None,
         });
     };
@@ -499,6 +690,7 @@ fn inner_command(rest: &str, group: bool) -> Option<Inner> {
     Some(Inner {
         at,
         text,
+        open,
         certain: false,
         whole,
     })
@@ -599,13 +791,19 @@ fn read_in(
     const DEEPEST: u32 = 8;
     let cmd = dialect == Dialect::Cmd;
     let mut lexer = Lexer {
-        chars: command.chars().peekable(),
+        chars: Text(command.chars()),
         dialect,
         left: 0,
     };
     let mut reading = Reading::default();
     // cmd only: this command was not understood, so each of its words can be the program.
     let mut unsure = false;
+    // cmd only: up to where the text was read as the command of another cmd, and as the arguments
+    // of a `call`. Nothing is read twice for the same reason: each cmd in a cmd would double the
+    // work.
+    let (mut nested, mut helped) = (0, 0);
+    // Up to where the head of a `for` was read in vain; another `for` before it has none either.
+    let mut headless = 0;
     // Whether the next word names a command, is the target of a redirection, belongs to a
     // `cd`, or lies in `[[ … ]]`, where `&&` and `<` do not mean what they mean elsewhere.
     let (mut start, mut target, mut changing, mut condition) = (true, false, false, false);
@@ -643,15 +841,21 @@ fn read_in(
             && let Some((word, after)) = block(rest)
         {
             mode = Mode::Block;
-            lexer.chars = after.chars().peekable();
+            lexer.chars = Text(after.chars());
             let head = if word == "if" {
                 lexer.condition().map(|()| None)
+            } else if at < headless {
+                None
             } else {
-                lexer.loop_head()
+                let head = lexer.loop_head();
+                if head.is_none() {
+                    headless = command.len() - lexer.remaining();
+                }
+                head
             };
             (called, unsure) = (false, head.is_none());
             match head {
-                None => lexer.chars = after.chars().peekable(),
+                None => lexer.chars = Text(after.chars()),
                 Some(Some(inner)) if level < DEEPEST => {
                     let (dir, folders) = (dir.clone(), folders.clone());
                     let below = (level + 1, root);
@@ -661,6 +865,23 @@ fn read_in(
                 Some(Some(inner)) => reading.starts.push(Start::deep(&inner, at)),
                 Some(None) => {}
             }
+            continue;
+        }
+        if cmd
+            && mode == Mode::Listed
+            && start
+            && !target
+            && !unsure
+            && let Token::Word {
+                text,
+                quoted,
+                variable: false,
+            } = &token
+            && needs_separators(text, raw, *quoted)
+        {
+            // Read again, now only for `starts`.
+            lexer.chars = Text(rest.chars());
+            mode = Mode::Unlisted;
             continue;
         }
         let dirs = || {
@@ -681,41 +902,70 @@ fn read_in(
                 },
             }
         };
-        // What another cmd starts, when the program is one.
-        let nested = |text: &str| {
-            let slash = unquoted(raw, |c| c == '/');
-            let end = match slash {
-                _ if is_cmd(text) => raw.len(),
-                Some(slash) if is_cmd(&raw[..slash].replace(['"', '^'], "")) => slash,
-                _ => return Vec::new(),
-            };
-            let Some(inner) = inner_command(&rest[end..], depth > 0) else {
-                return Vec::new();
-            };
-            if level >= DEEPEST {
-                return vec![Start::deep(&inner.text, at)];
+        let word = matches!(token, Token::Word { .. } | Token::Unknown);
+        let begins = cmd && (start || unsure) && !target && word;
+        // `call` stays as its author wrote it, but does not help in each case.
+        if begins && called {
+            if at >= helped {
+                let line = command_line(rest, depth > 0);
+                helped = at + line.end;
+                if asks_for_help(&line.arguments) {
+                    reading.starts.push(Start {
+                        role: Role::Help,
+                        ..candidate(raw)
+                    });
+                }
             }
-            let (dir, folders) = (dir.clone(), folders.clone());
-            let below = (level + 1, root);
-            let reading = read_in(&inner.text, dialect, dir, folders, Mode::Listed, below);
-            let starts = reading.starts.into_iter().map(|start| Start {
-                at: at + end + inner.at + start.at,
-                role: match start.role {
-                    Role::Program if mode == Mode::Block => Role::Block,
-                    Role::Program if !inner.certain => Role::Nested,
-                    role => role,
-                },
-                ..start
-            });
-            let whole = inner.whole.map(|name| Start {
-                word: name.clone(),
-                names: vec![name],
-                folders: dirs(),
-                at,
-                role: Role::Whole,
-            });
-            starts.chain(whole).collect()
-        };
+            if let Some(name) = joined_name(raw) {
+                reading.starts.push(Start {
+                    names: names(&name),
+                    role: Role::Joined,
+                    ..candidate(raw)
+                });
+            }
+        }
+        // What another cmd starts, when the program is one.
+        if begins
+            && at >= nested
+            && let Some(end) = cmd_arguments(raw)
+        {
+            let line = command_line(&rest[end..], depth > 0);
+            nested = at + end + line.end;
+            match inner_command(&line) {
+                None => {}
+                Some(inner) if inner.open => reading.starts.push(Start {
+                    role: Role::Open,
+                    ..candidate(raw)
+                }),
+                Some(inner) if level >= DEEPEST => {
+                    reading.starts.push(Start::deep(&inner.text, at));
+                }
+                Some(inner) => {
+                    let (dir, folders) = (dir.clone(), folders.clone());
+                    let below = (level + 1, root);
+                    let read = read_in(&inner.text, dialect, dir, folders, Mode::Listed, below);
+                    reading
+                        .starts
+                        .extend(read.starts.into_iter().map(|start| Start {
+                            at: at + end + inner.at + start.at,
+                            role: match start.role {
+                                Role::Program if mode == Mode::Block => Role::Block,
+                                Role::Program if unsure => Role::Unclear,
+                                Role::Program if !inner.certain => Role::Nested,
+                                role => role,
+                            },
+                            ..start
+                        }));
+                    reading.starts.extend(inner.whole.map(|name| Start {
+                        word: name.clone(),
+                        names: vec![name],
+                        folders: dirs(),
+                        at,
+                        role: Role::Whole,
+                    }));
+                }
+            }
+        }
         match token {
             Token::Unknown => {
                 // cmd takes a missing closing quote as one at the end.
@@ -801,7 +1051,7 @@ fn read_in(
                     && start
                     && let Some(end) = end
                 {
-                    lexer.chars = rest[end..].chars().peekable();
+                    lexer.chars = Text(rest[end..].chars());
                     // `^` can make the separator a part of the name.
                     unsure = raw.contains('^');
                     mode = mode.unlisted();
@@ -883,7 +1133,6 @@ fn read_in(
                 if !cmd {
                     continue;
                 }
-                let inner = nested(&text);
                 let names = names(&without_variables(raw));
                 let builtin = names
                     .first()
@@ -900,7 +1149,6 @@ fn read_in(
                     // It can also hold only what stands before the program.
                     unsure = true;
                 }
-                reading.starts.extend(inner);
             }
             Token::Word { text, quoted, .. } => {
                 let mut word = text;
@@ -915,15 +1163,6 @@ fn read_in(
                     }
                 }
                 let kind = kind(&word, quoted, dialect);
-                let split = cmd
-                    && matches!(kind, Kind::Program)
-                    && (word.starts_with('@') && marks > 0 || unquoted(raw, separates).is_some());
-                if cmd && mode == Mode::Listed && (split || matches!(kind, Kind::Unknown)) {
-                    // Read again, now only for `starts`.
-                    lexer.chars = rest.chars().peekable();
-                    mode = Mode::Unlisted;
-                    continue;
-                }
                 let starts_file = matches!(kind, Kind::Program | Kind::Unknown);
                 // In quotes, the name of a command of cmd starts a file with this name.
                 if cmd && !called && !starts_file && raw.contains('"') {
@@ -946,11 +1185,9 @@ fn read_in(
                     }
                     Kind::Unknown | Kind::Program if mode == Mode::Block => {
                         start = false;
-                        let inner = nested(&word);
                         if !called {
                             reading.starts.push(candidate(raw));
                         }
-                        reading.starts.extend(inner);
                     }
                     // It can also be the command of cmd with this name.
                     Kind::Unknown => {
@@ -981,33 +1218,30 @@ fn read_in(
                     Kind::Program => {
                         start = false;
                         previous = Previous::Program;
-                        if cmd {
-                            let inner = nested(&word);
-                            if !called {
-                                let slash = unquoted(raw, |c| c == '/').map(|end| &raw[..end]);
-                                if let Some(joined) = slash {
-                                    reading.starts.push(Start {
-                                        names: names(joined),
-                                        role: Role::Joined,
-                                        ..candidate(raw)
-                                    });
-                                }
-                                // cmd can end the name also at a separator behind `^`.
-                                let mut names = names(raw);
-                                names.truncate(1 + usize::from(raw.contains('^')));
+                        if cmd && !called {
+                            let slash = unquoted(raw, |c| c == '/').map(|end| &raw[..end]);
+                            if let Some(joined) = slash {
                                 reading.starts.push(Start {
-                                    names,
-                                    at,
-                                    role: Role::Program,
+                                    names: names(joined),
+                                    role: Role::Joined,
                                     ..candidate(raw)
                                 });
                             }
-                            reading.starts.extend(inner);
+                            // cmd can end the name also at a separator behind `^`.
+                            let mut names = names(raw);
+                            names.truncate(1 + usize::from(raw.contains('^')));
+                            reading.starts.push(Start {
+                                names,
+                                at,
+                                role: Role::Program,
+                                ..candidate(raw)
+                            });
                         }
                         if mode == Mode::Listed {
                             reading.programs.push(Found {
                                 word,
                                 dir: dir.clone(),
+                                before: before_argument(raw).filter(|_| cmd),
                             });
                         }
                     }
@@ -1019,6 +1253,19 @@ fn read_in(
         reading.partial = true;
     }
     reading
+}
+
+/// Whether the word `raw` of cmd, `text` without its quotes, has to be read again with everything
+/// that [`separates`] words, because the name of its program ends earlier or is not certain.
+fn needs_separators(text: &str, raw: &str, quoted: bool) -> bool {
+    let marks = raw.len() - raw.trim_start_matches('@').len();
+    let word = if quoted { text } else { &text[marks..] };
+    match kind(word, quoted, Dialect::Cmd) {
+        Kind::Unknown => true,
+        Kind::Program if word.is_empty() => false,
+        Kind::Program => marks > 0 && word.starts_with('@') || unquoted(raw, separates).is_some(),
+        _ => false,
+    }
 }
 
 /// The folder in a word such as `cd..`, `cd,sub` or `cd/dsub`, or the drive in `D:`.
@@ -1087,7 +1334,6 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
             }
         }
         Dialect::Cmd => {
-            const ENDINGS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
             let lower = word.to_ascii_lowercase();
             // `echo.`, `cd..` and `dir/b` need no space; `echo.exe` is a file.
             let glued = CMD_BUILTINS.iter().copied().find(|name| {
@@ -1181,7 +1427,7 @@ pub(super) fn place(found: &Found, root: &Path, dialect: Dialect) -> Place {
     }
     let is_file = path.is_file()
         || windows
-            && [".exe", ".cmd", ".bat", ".com"].iter().any(|ext| {
+            && ENDINGS.iter().any(|ext| {
                 let mut name = path.as_os_str().to_owned();
                 name.push(ext);
                 Path::new(&name).is_file()
@@ -1268,6 +1514,15 @@ pub(super) fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
     const MOST: usize = 256;
     let (mut places, mut known) = (Vec::new(), HashMap::new());
     for start in read_from(command, Dialect::Cmd, Some(root)).starts {
+        match start.role {
+            Role::Help => anyhow::bail!(
+                "the acceptance command has a `/?` without quotes behind `call`: cmd.exe then shows the help of `call` and starts nothing. Write the argument in quotes, as in `call check \"/?\"`"
+            ),
+            Role::Open => anyhow::bail!(
+                "the acceptance command starts `cmd /k`, which stays open and does not hand on the exit code of what it runs, so a failed check could count as passed. Write `cmd /c`, and `call` before a batch file, as in `cmd /c call check`"
+            ),
+            _ => {}
+        }
         if start.folders.is_empty() {
             anyhow::bail!(
                 "the acceptance command changes the folder too often, or starts `cmd` in `cmd` too often, for sb to find its batch files. {LOST}. Put the commands in a batch file and write `call` before each batch file in it and before its own name"
@@ -1307,10 +1562,10 @@ pub(super) fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
                 "the acceptance command names the batch file {name} behind `if` or `for`, where sb does not add `call`. {LOST}. Write `call {name}`{space} in the command"
             ),
             Role::Joined => anyhow::bail!(
-                "the acceptance command starts the batch file {name} with an argument right behind its name. cmd.exe then does not always keep its exit code, not even after `call`, so a failed check could count as passed. Write `call {name}`{space} in the command"
+                "the acceptance command starts the batch file {name} with an argument right behind its name. cmd.exe then does not always keep its exit code, not even after `call`, so a failed check could count as passed. Write `call {name}` and a space before the `/` in the command"
             ),
             Role::Nested | Role::Whole => anyhow::bail!(
-                "the acceptance command starts the batch file {name} through another `cmd`, where sb does not add `call`. {LOST}. Write `cmd /c call {name}`{space} in the command; `cmd /k` does not hand on the exit code"
+                "the acceptance command starts the batch file {name} through another `cmd`, where sb does not add `call`. {LOST}. Write `cmd /c call {name}`{space} in the command"
             ),
             Role::Unclear => anyhow::bail!(
                 "the acceptance command names the batch file {name} where sb cannot tell which word is the program, so it does not add `call`. {LOST}. Write `call` before the program, as in `call {name}`{space}"
@@ -1319,13 +1574,22 @@ pub(super) fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
                 "the acceptance command starts the batch file {0}, whose exit code cmd.exe keeps only after `call`; sb adds `call` by itself, but not to a command with `^` or `%`, which `call` reads a second time. Write `call {0}` in the command and check these characters",
                 start.word
             ),
+            Role::Program
+                if asks_for_help(&command_line(&command[start.at..], false).arguments) =>
+            {
+                anyhow::bail!(
+                    "the acceptance command starts the batch file {0} with a `/?` without quotes. cmd.exe keeps its exit code only after `call`, which shows its own help for a `/?` and starts nothing. Write the argument in quotes, as in `call {0} \"/?\"`",
+                    name
+                )
+            }
             Role::Program => places.push(start.at),
-            // Without folders, so refused above.
-            Role::Deep => {}
+            // Refused above.
+            Role::Help | Role::Open | Role::Deep => {}
         }
     }
     let mut text = command.to_string();
     places.sort_unstable();
+    places.dedup();
     for at in places.into_iter().rev() {
         text.insert_str(at, "call ");
     }
@@ -1641,6 +1905,28 @@ mod tests {
             ("cmd /c check & check", "cmd /c call check & call check"),
             ("cmd /c check 2>&1 | tool", "cmd /c call check 2>&1 | tool"),
             ("call cmd /c check", "call cmd /c call check"),
+            // The last word is an argument, whatever its name.
+            ("cmd,/c,check,x\\cmd", "cmd,/c,call check,x\\cmd"),
+            ("cmd/c,check,x/cmd", "cmd/c,call check,x/cmd"),
+            // The command ends right behind the file of a redirection.
+            ("cmd /c tool >nul&check", "cmd /c tool >nul&call check"),
+            (
+                "cmd /c \"tool\" >nul&check",
+                "cmd /c \"tool\" >nul&call check",
+            ),
+            (
+                "cmd /c tool >\"a b\"&cmd /c check",
+                "cmd /c tool >\"a b\"&cmd /c call check",
+            ),
+            ("cmd /c tool >>x&check", "cmd /c tool >>x&call check"),
+            ("cmd /c tool 2>nul&&check", "cmd /c tool 2>nul&&call check"),
+            ("cmd /c tool <nul&check", "cmd /c tool <nul&call check"),
+            ("cmd /c tool >nul|check", "cmd /c tool >nul|call check"),
+            ("(cmd /c tool >nul)&check", "(cmd /c tool >nul)&call check"),
+            (
+                "cmd /c tool >nul 2>&1&check",
+                "cmd /c tool >nul 2>&1&call check",
+            ),
         ] {
             assert_eq!(with_call(command, &root).expect(command), expected);
         }
@@ -1675,7 +1961,6 @@ mod tests {
             ("cmd /c \"check", "through another `cmd`"),
             ("cmd \"/c\" check", "through another `cmd`"),
             ("cmd >nul /c check", "through another `cmd`"),
-            ("cmd /k check", "through another `cmd`"),
             ("cmd /c \"if a==a check\"", "behind `if` or `for`"),
             ("if a==a cmd /c check", "behind `if` or `for`"),
             ("@ch^eck", "with `^` or `%`"),
@@ -1683,6 +1968,12 @@ mod tests {
             ("check^,1", "with `^` or `%`"),
             ("c^md /c check", "with `^` or `%`"),
             ("cmd /c tool ^& check", "with `^` or `%`"),
+            ("\"cmd /c check\"", "cannot tell which word"),
+            ("\"cmd /c check 1\"", "through another `cmd`"),
+            ("\"cmd /c tool & check\"", "cannot tell which word"),
+            ("\"cmd /c check,x\\cmd\"", "cannot tell which word"),
+            ("cmd <&3 /c check", "through another `cmd`"),
+            ("%A% cmd /c \"tool & check\"", "cannot tell which word"),
             ("%ComSpec% /c check", "with `^` or `%`"),
             (
                 "\"%SystemRoot%\\System32\\cmd.exe\" /c check",
@@ -1690,6 +1981,14 @@ mod tests {
             ),
             ("check%A%", "with `^` or `%`"),
             ("check,%A%", "with `^` or `%`"),
+            ("cmd,/c,check,%A%", "with `^` or `%`"),
+            ("cmd >logs/k.txt /c check", "through another `cmd`"),
+            (
+                "cmd /c \"tool\" >nul&cmd /c \"check\"",
+                "through another `cmd`",
+            ),
+            ("%A%;x\\cmd /c check", "with `^` or `%`"),
+            ("%A%;%B%,cmd /c check", "with `^` or `%`"),
             ("check.cmd;%A%", "with `^` or `%`"),
             ("check=%A:~0,1%", "with `^` or `%`"),
             ("%A%,check", "with `^` or `%`"),
@@ -1701,6 +2000,295 @@ mod tests {
                 error.contains(reason) && error.contains("call "),
                 "{command}: {error}"
             );
+        }
+    }
+
+    /// `call` keeps the exit code only when a space follows the name.
+    #[test]
+    fn a_joined_argument_is_refused_also_behind_call() {
+        let root = checkout("joined");
+        for command in [
+            "call check/x",
+            "call check/x y",
+            "call check/",
+            "call check.cmd/x",
+            "call \"check.cmd\"/x",
+            "call \"date\"/x",
+            "call date.cmd/x",
+            "call check/\"x y\"",
+            "call check/\"x",
+            "call check^/x",
+            "call check/%A%",
+            "call \"%A%check\"/x",
+            "call \"sub/in\"/x",
+            "call later.cmd/x",
+            "@call check/x",
+            "call @check/x",
+            "call,check/x",
+            "call ;check/x;y",
+            "call call check/x",
+            "CALL >nul check/x",
+            "call >nul;check/x",
+            "(call check/x)",
+            "tool && call check/x & tool",
+            "cd sub & call in/x",
+            "cmd /c call check/x",
+            "cmd /c \"call check/x\"",
+            "\"cmd /c call check/x\"",
+            "call cmd /c call check/x",
+            "%A% call check/x",
+            "if a==a call check/x",
+            "if a==b (tool) else call check/x",
+            "if %A% call check/x",
+            "for %i in (a) do @call check/x",
+            "for /f %i in ('call check/x') do echo %i",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(
+                error.contains("and a space before the `/`"),
+                "{command}: {error}"
+            );
+        }
+        // Elsewhere a `\` parts no folders, so the file is not found.
+        if cfg!(windows) {
+            for command in ["call .\\sub\\in/x", "cmd /c call sub\\in.cmd/x"] {
+                let error = with_call(command, &root).expect_err(command).to_string();
+                assert!(error.contains("and a space before the `/`"), "{error}");
+            }
+            // cmd starts a full path with `/` only in quotes.
+            let full = root.join("check.cmd").to_str().unwrap().replace('\\', "/");
+            let error = with_call(&format!("call \"{full}\"/x"), &root).unwrap_err();
+            assert!(error.to_string().contains("and a space before the `/`"));
+            let command = "call .\\sub\\in /x";
+            assert_eq!(with_call(command, &root).unwrap(), command);
+        }
+    }
+
+    #[test]
+    fn a_cmd_that_stays_open_is_refused() {
+        let root = checkout("open");
+        for command in [
+            "cmd /k tool",
+            "cmd /k check",
+            "cmd /k call check",
+            "cmd /K \"tool x\"",
+            "cmd /k",
+            // This one keeps the code, but what comes to its `exit` is not followed.
+            "cmd /k \"tool & exit\"",
+            "cmd/k tool",
+            "cmd /ktool",
+            "cmd /d /k tool",
+            "cmd /q/k tool",
+            "cmd x /k tool /c",
+            "cmd;/k;tool",
+            "cmd \"/k\" tool",
+            "cmd \"a/k\" /c tool",
+            "\"cmd\"/k tool",
+            "\"cmd /k tool\"",
+            "\"cmd /k\" tool",
+            "@\"cmd /c tool & cmd /k tool\"",
+            "\"CMD /k tool",
+            "c^md ^/k tool",
+            "cmd >nul /k tool",
+            "cmd 2>&1 /k tool",
+            "cmd >&2/k tool",
+            "cmd >logs/c.txt /k tool",
+            // Where the name of the file ends is not certain here.
+            "cmd >logs%A%/k /c tool",
+            "cmd,/k,check,x\\cmd",
+            "%ComSpec%,/k,tool",
+            "%A%\\cmd.exe;/k;tool,%A%",
+            "%A%,cmd /k tool",
+            "%A%;x\\cmd /k tool",
+            "\"%A%\";cmd /k tool",
+            "cmd /c \"tool\" >nul&cmd /k \"x\"",
+            "cmd /c tool 2>nul&&cmd /k tool",
+            ">nul;cmd /k tool",
+            "@cmd.exe /k tool",
+            "%ComSpec% /k tool",
+            "\"%SystemRoot%\\System32\\cmd.exe\" /k tool",
+            "C:\\Windows\\System32\\cmd /k tool",
+            "(tool & cmd /k tool)",
+            "cmd /k tool || tool",
+            "call cmd /k tool",
+            "cmd /c cmd /k tool",
+            "cmd /c \"tool & cmd /k tool\"",
+            "cmd /c rem & cmd /k tool",
+            "%A% cmd /k tool",
+            "%A% call cmd /k tool",
+            "if a==a cmd /k tool",
+            "if a==a %ComSpec% /k tool",
+            "if a==b (tool) else cmd /k tool",
+            "for %i in (a) do cmd /k tool %i",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains("starts `cmd /k`"), "{command}: {error}");
+        }
+        for command in [
+            "cmd /c tool /k",
+            "cmd /ctool/k",
+            "cmd /r tool /k",
+            "cmd /xk/c tool",
+            "cmd / k tool",
+            "cmd & tool /k",
+            "tool,x\\cmd /k",
+            "tool;x/cmd /k tool",
+            "tool,x\\cmd /c check",
+            "tool,%A%,x\\cmd /k",
+            // The name of a file is no switch.
+            "cmd >logs/k.txt /c tool",
+            "cmd > logs/k /q 2>>\"logs/k x\" /c tool",
+            "(cmd <logs/k.txt;/c tool)",
+            "tool cmd /k x",
+            "echo cmd /k x",
+            "tool \"cmd /k x\"",
+            "\"cmd.exe /k tool\"",
+            "cmd /c echo cmd /k x",
+            "rem x & cmd /k tool",
+            "if a==a echo cmd /k x",
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), command);
+        }
+    }
+
+    #[test]
+    fn a_question_that_call_answers_is_refused() {
+        let root = checkout("help");
+        for command in [
+            "check /?",
+            "check a /?",
+            "check \"a\" /?",
+            "check;/?",
+            "@check /?",
+            "(check /?)",
+            "tool & check /? & tool",
+            "cd sub & in /?",
+            "cmd /c check /?",
+            "cmd /c cmd /c check /?",
+            "call check /?",
+            "call check /?x",
+            "call check a/?b",
+            "call check/?",
+            "call check /x/?",
+            "call check a;/?",
+            "call check a/ ?.txt",
+            "call check /;=?",
+            "call check ///?",
+            "call check // /?",
+            "call check ^/?",
+            "call check /^?",
+            "call check ^\"a b^\" /?",
+            "call check a ^& /?",
+            "call check %A% /?",
+            "call check 2>&1 /?",
+            "call check 0<&1 /?",
+            "call check (/?)",
+            "call /? check",
+            "(call check /?)",
+            "@call,check,/?",
+            "call call check /?",
+            "call tool /?",
+            "call \"tool\" a/?",
+            "call %A% /?",
+            "call echo /?",
+            "call cmd /c check /?",
+            "cmd /c call check /?",
+            "cmd /c \"call check\" /?",
+            "%A% call check /?",
+            "if a==a call check /?",
+            "for %i in (a) do call check /? %i",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(
+                error.contains("help") && error.contains("\"/?\"`"),
+                "{command}: {error}"
+            );
+        }
+        for (command, expected) in [
+            ("check \"/?\"", "call check \"/?\""),
+            ("check \"a /? b\"", "call check \"a /? b\""),
+            ("check //?", "call check //?"),
+            ("check ?/", "call check ?/"),
+            ("check & tool /?", "call check & tool /?"),
+            ("check >nul&tool /?", "call check >nul&tool /?"),
+            ("call check >nul&echo /?", "call check >nul&echo /?"),
+            (
+                "call check <\"a b\"&&tool /?",
+                "call check <\"a b\"&&tool /?",
+            ),
+            ("(check) & tool /?", "(call check) & tool /?"),
+            ("tool /? | check", "tool /? | call check"),
+            ("cmd /c check \"/?\"", "cmd /c call check \"/?\""),
+            ("tool /?", "tool /?"),
+            ("tool/?", "tool/?"),
+            ("cmd /c tool /?", "cmd /c tool /?"),
+            ("echo /?", "echo /?"),
+            ("echo call check /?", "echo call check /?"),
+            ("call check \"/?\"", "call check \"/?\""),
+            ("call check a\"/?\"", "call check a\"/?\""),
+            ("call check \"/\"?", "call check \"/\"?"),
+            ("call check /\"?\"", "call check /\"?\""),
+            ("call check \"/?", "call check \"/?"),
+            ("call check a^\" /?", "call check a^\" /?"),
+            ("call check a//?", "call check a//?"),
+            ("call check / /?", "call check / /?"),
+            ("call check /a?", "call check /a?"),
+            ("call check & echo /?", "call check & echo /?"),
+            ("call check >logs/k.txt ?", "call check >logs/k.txt ?"),
+            ("call check | tool /?", "call check | tool /?"),
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), expected);
+        }
+    }
+
+    /// The tables above against the real `cmd.exe`, which here starts what sb would refuse.
+    #[cfg(windows)]
+    #[test]
+    fn cmd_loses_the_exit_code_where_a_line_is_refused() {
+        use std::os::windows::process::CommandExt as _;
+        let root = crate::temp::folder("shell", "real");
+        // It fails, but ends with a bare `exit /b`.
+        let batch = "@echo off\r\necho ran > \"%~dp0ran.txt\"\r\ncmd /c exit 3\r\nif errorlevel 1 exit /b\r\n";
+        std::fs::write(root.join("check.cmd"), batch).unwrap();
+        let ran = root.join("ran.txt");
+        let run = |line: &str| {
+            let _ = std::fs::remove_file(&ran);
+            let status = std::process::Command::new("cmd")
+                .raw_arg(format!("/D /S /C \"{line}\""))
+                .current_dir(&root)
+                .env_remove("NoDefaultCurrentDirectoryInExePath")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            (status.unwrap().code(), ran.exists())
+        };
+        for (line, result) in [
+            ("call check/x", (Some(0), true)),
+            ("@call \"check\"/x", (Some(0), true)),
+            ("cmd /c call check/x", (Some(0), true)),
+            ("cmd /k cmd /c exit 3", (Some(0), false)),
+            ("cmd/k call check", (Some(0), true)),
+            ("\"cmd /k call check\"", (Some(0), true)),
+            ("cmd /c cmd /k call check", (Some(0), true)),
+            ("call check /?", (Some(1), false)),
+            ("call check a/ ?b", (Some(1), false)),
+            ("call check ///?", (Some(1), false)),
+            ("cmd /c call check ^/?", (Some(1), false)),
+        ] {
+            assert_eq!(run(line), result, "{line}");
+            assert!(with_call(line, &root).is_err(), "{line}");
+        }
+        for line in [
+            "call check /x",
+            "call check;a/x",
+            "call check \"/?\"",
+            "call check a//?",
+            "call check / /?",
+            "cmd /c call check /k",
+        ] {
+            assert_eq!(run(line), (Some(3), true), "{line}");
+            assert_eq!(with_call(line, &root).unwrap(), line);
         }
     }
 
@@ -1745,6 +2333,13 @@ mod tests {
             ";call check;1",
             "@call \"check\"",
             "call check /x",
+            "call check;a/x",
+            "call check^;/x",
+            "call \"sub/in\" /x",
+            "call \"check/x\"",
+            "call tool/x",
+            "call date/x",
+            "call later/x",
             "call \"check",
             "cd sub & call in",
             ">nul;call check",
@@ -1807,6 +2402,27 @@ mod tests {
         refused(&format!("%A%{words}"));
         let words = format!("tool{words}");
         assert_eq!(with_call(&words, &root).unwrap(), words);
+        // Nothing is read again and again, also where every word could be another `cmd` or `call`.
+        for part in [
+            "cmd /c if a==a ",
+            "if a==a (x) cmd /c ",
+            "if a==b (x) else cmd /c ",
+            "%A% cmd /c if a==a ",
+            "%A% (x) cmd /c ",
+            "%A%;",
+            "if a==a %ComSpec% /c ",
+            "for %i in (a) do (x) cmd /c ",
+            "for /f %i in ('cmd /c if a==a ",
+            "if a==a (x) call ",
+            "if %A% call x (",
+            "for for %ComSpec% /c ",
+            "cmd,/c,",
+            "cmd /c \"",
+        ] {
+            let started = std::time::Instant::now();
+            let _ = with_call(&part.repeat(2_000 / part.len()), &root);
+            assert!(started.elapsed().as_secs() < 5, "{part}");
+        }
         // One word, however long.
         for word in ["/", " ", ";"] {
             let command = format!("\"x{}", word.repeat(8_000));

@@ -12,6 +12,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - `sb run` recognizes a batch file in a Windows acceptance command also in spellings such as `check,1`, `@"check"`, `cd sub & check`, `call rem x & check` or `cmd /c check`, and starts it with `call`. Where it is not certain which word is the program, or where `call` does not help, as in `check/x`, `"check` or `cmd /c "check"`, it refuses the line and says what to write. Before, these lines ran without `call`, so a failed check could count as passed.
+- `sb run` refuses a Windows acceptance command with `call check/x` or `cmd /k`, which lose the exit code, and one in which `call` meets a `/?` without quotes, as in `check /?`, because `call` then shows its help and does not start the file. Before, a failed check could count as passed in the first two, and the third never ran the check.
+- `sb run` on Windows no longer allows the agent to run `x` when the acceptance command, the **Commands** answer or `--allow-cmd` names `C:\bin\tool.exe/x`, where `x` is an argument. Before, it took the text behind the last `/` for the program.
 
 ## [3.2.0] - 2026-12-26
 
