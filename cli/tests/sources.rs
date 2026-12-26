@@ -97,6 +97,28 @@ fn a_database_of_an_older_version_is_refused_and_left_alone() {
 }
 
 #[test]
+fn a_failed_query_does_not_call_every_original_an_orphan() {
+    let (home, repo) = setup("stats");
+    let original = temp("stats-files").join("contract.pdf");
+    fs::write(&original, b"bytes").unwrap();
+    let origin = ["--origin", "https://example.invalid/page"];
+    let with_file = [&origin[..], &["--original", original.to_str().unwrap()]].concat();
+    add_text(&home, &repo, "Contract", "The first draft.", &with_file);
+    add_text(&home, &repo, "Contract", "The second draft.", &origin);
+    let out = sb(&home, &repo, &["kb", "stats"]);
+    assert!(!out.contains("without a source"), "{out}");
+    // A value that is not text, in the replaced revision: the list of sources leaves that row
+    // out, so only the query for the originals fails.
+    Connection::open(dossier(&home).join("kb.db"))
+        .unwrap()
+        .execute("UPDATE sources SET original_rel = x'00' WHERE id = 1", [])
+        .unwrap();
+    let error = sb_err(&home, &repo, &["kb", "stats"]);
+    assert!(error.contains("original_rel"), "{error}");
+    assert!(!error.contains("without a source"), "{error}");
+}
+
+#[test]
 fn an_existing_original_is_never_overwritten() {
     let (home, repo) = setup("originals");
     let files = temp("originals-files");

@@ -72,13 +72,18 @@ fn accept_in_snapshot(
         &["worktree", "remove", "--force", "--force", &path],
         hook_timeout,
     );
+    clear_leftover_snapshot(root, &dir, removed.is_err(), hook_timeout);
+    result
+}
+
+/// Removes what `git worktree remove` left of the folder `dir` of an isolated check.
+fn clear_leftover_snapshot(root: &Path, dir: &Path, failed: bool, hook_timeout: Duration) {
     // Git can also report success and leave a folder that a process still uses.
-    if removed.is_err() || dir.exists() {
+    if failed || dir.exists() {
         // A process the check left behind can hold files; drop what can go and the record.
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(dir);
         let _ = git_timed(root, &["worktree", "prune"], hook_timeout);
     }
-    result
 }
 
 pub(super) struct Cycle<'a> {
@@ -497,7 +502,7 @@ fn outcome(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cycle, Outcome, parse_review};
+    use super::{Cycle, Outcome, clear_leftover_snapshot, parse_review};
     use std::path::Path;
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -581,6 +586,24 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         assert_eq!(fixture_git(&root, &["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
+    fn a_snapshot_folder_that_git_left_is_removed() {
+        let root = crate::temp::folder("cycle", "leftover");
+        fixture_git(&root, &["init", "-q"]);
+        fixture_git(
+            &root,
+            &["commit", "-q", "--allow-empty", "-m", "Initial commit"],
+        );
+        let dir = root.join(".git/sb-accept-left");
+        let path = dir.to_str().unwrap();
+        fixture_git(&root, &["worktree", "add", "-q", "--detach", path]);
+        // As after a removal that Git reported as done.
+        clear_leftover_snapshot(&root, &dir, false, Duration::from_secs(30));
+        assert!(!dir.exists());
+        let list = fixture_git(&root, &["worktree", "list"]);
+        assert!(!list.contains("sb-accept-left"), "{list}");
     }
 
     #[test]

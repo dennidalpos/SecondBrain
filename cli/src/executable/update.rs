@@ -1481,6 +1481,68 @@ mod tests {
         assert!(consent::get(exe).unwrap().is_none());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn messages_show_paths_without_the_verbatim_prefix() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (dir, installed, checkout) = installation_and_checkout();
+        let exe = &installed.0;
+        // The canonical paths carry the prefix; the running one is given without it, as
+        // Windows reports it.
+        assert!(checkout.to_str().unwrap().starts_with(r"\\?\"));
+        let running = crate::portable::plain(exe);
+        let run = |requested: Option<&str>| {
+            start_installed(
+                exe,
+                &running,
+                &dir,
+                None,
+                false,
+                requested.map(Path::new),
+                false,
+            )
+        };
+        let plain = |text: String, part: &str| {
+            assert!(
+                text.contains(part) && !text.contains(r"\\?\"),
+                "{part}: {text}"
+            );
+        };
+        plain(failure(run(Some("bin"))), "no cli/Cargo.toml under");
+        write_executable(
+            &debug_build(&checkout),
+            &marker("99.0.0", 1, &"b".repeat(16)),
+        );
+        let screen = shown(run(Some("checkout")));
+        assert!(screen.starts_with("Trusted local builds from"), "{screen}");
+        plain(screen, "Git cannot confirm that");
+        commit_source(&checkout);
+        plain(note(run(None)), "no newer build in");
+        let changed = checkout.join("cli/new.rs");
+        fs::write(&changed, "").unwrap();
+        plain(note(run(None)), "has 1 uncommitted change(s)");
+        fs::remove_file(changed).unwrap();
+        // Git no longer looks at this file, so the checkout counts as clean without it.
+        let skill = ".claude/skills/demo/SKILL.md";
+        let status = crate::git::command()
+            .arg("-C")
+            .arg(&checkout)
+            .args(["update-index", "--assume-unchanged", skill])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_dir_all(checkout.join(".claude")).unwrap();
+        plain(note(run(None)), "cannot be read");
+        let _held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(exe)
+            .unwrap();
+        let error = format!("{:#}", installed_build(exe).err().unwrap());
+        plain(error, "reading ");
+    }
+
     /// The stamp is one of `SOURCE_DATE_EPOCH`, so the age of the source files does not matter.
     fn marker(version: &str, stamp: u8, source: &str) -> String {
         format!("SB_BUILD_V1|{version}|{stamp}000000000|{source}|END_SB_BUILD|debug|")

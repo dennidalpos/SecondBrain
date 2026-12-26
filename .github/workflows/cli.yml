@@ -56,6 +56,9 @@ jobs:
       - name: Check spelling
         if: ${{ !cancelled() }}
         run: typos
+      - name: Test the license notices of the release archives
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/test_third_party_licenses.py
 
   test:
     name: sb on ${{ matrix.os }}
