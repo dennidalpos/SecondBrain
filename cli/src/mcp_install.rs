@@ -951,7 +951,9 @@ mod tests {
             "claude.cmd",
             concat!(
                 "@echo off\r\n",
-                "cd /d \"%CLAUDE_CONFIG_DIR%\" || exit /b 9\r\n",
+                "set \"profile=%USERPROFILE%\"\r\n",
+                "if defined CLAUDE_CONFIG_DIR set \"profile=%CLAUDE_CONFIG_DIR%\"\r\n",
+                "cd /d \"%profile%\" || exit /b 9\r\n",
                 ">>calls echo %*\r\n",
                 "if \"%~2\"==\"add-json\" findstr \"^\" >restored\r\n",
                 "if exist \"%~2.out\" type \"%~2.out\"\r\n",
@@ -964,7 +966,7 @@ mod tests {
             "claude",
             concat!(
                 "#!/bin/sh\n",
-                "cd \"$CLAUDE_CONFIG_DIR\" || exit 9\n",
+                "cd \"${CLAUDE_CONFIG_DIR:-$HOME}\" || exit 9\n",
                 "printf '%s\\n' \"$*\" >>calls\n",
                 "if [ \"$2\" = add-json ]; then cat >restored; fi\n",
                 "if [ -e \"$2.out\" ]; then cat \"$2.out\"; fi\n",

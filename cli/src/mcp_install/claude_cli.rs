@@ -14,16 +14,19 @@ use std::process::Command;
 
 /// The `claude` process, pinned to the profile in `dirs` so an isolated profile
 /// (USERPROFILE, HOME or CLAUDE_CONFIG_DIR) never reaches the real user config.
+///
+/// CLAUDE_CONFIG_DIR is set only for a folder named in `dirs.overrides`. Without it Claude Code
+/// uses `.claude.json` and `.claude` of the home; set to the home, it writes its backups there.
 fn claude_command(program: impl AsRef<std::ffi::OsStr>, dirs: &Dirs, args: &[&str]) -> Command {
     let mut command = Command::new(program);
     command
         .args(args)
         .env("HOME", &dirs.home)
-        .env("USERPROFILE", &dirs.home)
-        .env(
-            "CLAUDE_CONFIG_DIR",
-            claude_user_config(dirs).parent().unwrap_or(&dirs.home),
-        );
+        .env("USERPROFILE", &dirs.home);
+    match &dirs.overrides.claude {
+        Some(folder) => command.env("CLAUDE_CONFIG_DIR", folder),
+        None => command.env_remove("CLAUDE_CONFIG_DIR"),
+    };
     command
 }
 
@@ -395,20 +398,27 @@ mod tests {
 
     #[test]
     fn claude_process_is_pinned_to_the_profile() {
-        let dirs = Dirs {
+        let mut dirs = Dirs {
             home: PathBuf::from("/tmp/iso"),
             config: PathBuf::from("/tmp/iso/cfg"),
             local: None,
             overrides: Overrides::default(),
         };
-        let command = claude_command("claude", &dirs, &["mcp", "list"]);
-        let envs: std::collections::HashMap<_, _> = command
-            .get_envs()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(PathBuf::from)))
-            .collect();
-        for key in ["HOME", "USERPROFILE"] {
-            assert_eq!(envs[key], Some(PathBuf::from("/tmp/iso")));
+        // `None` is a variable that is removed, one that is not listed is inherited.
+        let envs = |dirs: &Dirs| -> std::collections::HashMap<String, Option<PathBuf>> {
+            claude_command("claude", dirs, &["mcp", "list"])
+                .get_envs()
+                .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(PathBuf::from)))
+                .collect()
+        };
+        let profile = PathBuf::from("/tmp/iso/profile");
+        for folder in [None, Some(profile)] {
+            dirs.overrides.claude = folder.clone();
+            let envs = envs(&dirs);
+            for key in ["HOME", "USERPROFILE"] {
+                assert_eq!(envs[key], Some(PathBuf::from("/tmp/iso")));
+            }
+            assert_eq!(envs.get("CLAUDE_CONFIG_DIR"), Some(&folder));
         }
-        assert_eq!(envs["CLAUDE_CONFIG_DIR"], Some(PathBuf::from("/tmp/iso")));
     }
 }

@@ -21,6 +21,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb kb search --limit 0` is refused. Before, it showed one source.
 
 ### Fixed
+- `sb` starts Claude Code with `CLAUDE_CONFIG_DIR` only for a profile with a folder of its own. Before, it also set the variable to the home folder, so Claude Code wrote its backups, copies of `.claude.json`, to `backups` in the home instead of `~/.claude/backups`.
 - `sb sync` no longer drops work when one machine archives a task that the other one opens again or that another open task depends on: the task comes back from the archive. A new task of one machine is no longer moved into the archive when the other one archived all of its tasks.
 - `sb sync` holds the locks of the dossiers while it works, names the files of a conflict, says whether its attempt was undone, and accepts a remote whose address Git rewrites with `insteadOf`.
 - `sb sync` and `sb doctor` find a number that an archived task and one in `tasks/` share, and give the second one a new number. Before, they compared only the tasks in `tasks/`.
