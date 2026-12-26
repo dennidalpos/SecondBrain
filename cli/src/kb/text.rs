@@ -187,11 +187,9 @@ mod tests {
         assert!(chunks.len() >= 3);
         assert!(chunks.iter().all(|c| c.chars().count() <= CHUNK_CHARS));
         let one_line = "x".repeat(CHUNK_CHARS * 2 + 5);
-        assert!(
-            chunk_text(&one_line)
-                .iter()
-                .all(|c| c.chars().count() <= CHUNK_CHARS)
-        );
+        let chunks = chunk_text(&one_line);
+        assert_eq!(chunks.len(), 3);
+        assert!(chunks.iter().all(|c| c.chars().count() <= CHUNK_CHARS));
         assert!(chunk_text("   \n").is_empty());
     }
 }

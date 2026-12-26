@@ -254,7 +254,8 @@ mod tests {
             assert!(crate::mcp::tool_names().iter().any(|t| t == name), "{name}");
             assert!(!rules.iter().any(|r| r.ends_with(&format!("__{name}"))));
         }
-        assert!(!rules.contains(&SERVER.to_string()));
+        // A rule of the whole server would approve those tools too.
+        assert!(!rules.contains(&format!("mcp__{SERVER}")));
     }
 
     #[test]

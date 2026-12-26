@@ -1946,10 +1946,12 @@ mod tests {
         text_lines(&mut binary, |_| seen += 1).unwrap();
         assert_eq!(seen, 0);
         assert!(binary.is_empty(), "read to the end");
+        let mut read = Vec::new();
         text_lines(&b"bad \xff byte"[..], |piece| {
-            assert_eq!(piece.text, "bad \u{fffd} byte")
+            read.push(piece.text.to_string())
         })
         .unwrap();
+        assert_eq!(read, ["bad \u{fffd} byte"]);
     }
 
     #[test]

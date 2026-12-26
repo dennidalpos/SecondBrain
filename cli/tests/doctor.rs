@@ -1408,7 +1408,8 @@ fn profile_commands_keep_the_list_on_this_machine() {
     assert_eq!(code, Some(2), "{found}");
     assert!(found.contains("[manual] profile codex "), "{found}");
     // The start screen speaks only of the profile in use.
-    let (_, start) = sb(&["start", "--details"]);
+    let (code, start) = sb(&["start", "--details"]);
+    assert_eq!(code, Some(0), "{start}");
     assert!(!start.contains("profile codex"), "{start}");
 
     let ignored = Command::new("git")

@@ -208,17 +208,15 @@ echo mine
     assert_eq!(fs::read_to_string(&hook).unwrap(), mine);
 
     // A hook in another language is left alone.
-    fs::write(
-        &hook,
-        "#!/usr/bin/env node
+    let other = "#!/usr/bin/env node
 console.log('mine')
-",
-    )
-    .unwrap();
+";
+    fs::write(&hook, other).unwrap();
     let (code, err) = sb(&home, &repo, &["check", "--install-hook"]);
     assert_eq!(code, 1);
     assert!(err.contains("not a shell script"), "{err}");
     assert_eq!(sb(&home, &repo, &["check", "--uninstall-hook"]).0, 1);
+    assert_eq!(fs::read_to_string(&hook).unwrap(), other);
 }
 
 #[test]
@@ -494,6 +492,7 @@ fn json_check_reports_the_ignore_file_warning_on_stderr() {
     // Tracked and unchanged: no warning.
     git(&repo, &["add", ".sbcheck-ignore"]);
     let out = run(&["check", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
     assert!(
         !String::from_utf8_lossy(&out.stderr).contains("Warning:"),
         "{}",

@@ -1492,10 +1492,10 @@ fn mcp_can_onboard_a_checkout_and_preserve_initial_context_on_retries() {
         .unwrap()["result"]
             .clone()
     };
-    assert_eq!(
-        call("link_repo", json!({"path":"relative"}))["isError"],
-        true
-    );
+    let relative = call("link_repo", json!({"path":"relative"}));
+    assert_eq!(relative["isError"], true);
+    let text = relative["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("absolute path"), "{text}");
     assert!(!home.root.exists());
     let first = call("link_repo", json!({"path":repo}));
     assert_eq!(first["isError"], false, "{first}");
@@ -1721,20 +1721,8 @@ fn skills_and_repository_rules() {
     );
     assert!(sb(&home, &repo, &["skill", "list"]).contains("tidy  Tidies a diff"));
     assert!(sb(&home, &repo, &["skill", "show", "tidy"]).contains("Steps"));
-    assert!(
-        run(
-            Cli::parse_from([
-                "sb",
-                "--home",
-                home.to_str().unwrap(),
-                "skill",
-                "show",
-                "../x"
-            ]),
-            &repo
-        )
-        .is_err()
-    );
+    let error = sb_err(&home, &repo, &["skill", "show", "../x"]);
+    assert!(error.contains("invalid skill name"), "{error}");
 
     // Repository rules live in the dossier and reach the context, not the repository.
     let d = Home { root: home.clone() }
@@ -2880,8 +2868,13 @@ fn search_is_ranked_survives_edits_and_a_deleted_index() {
     // Prefixes and several words work; FTS syntax in the text does not break it.
     assert!(sb(&home, &repo, &["search", "redir"]).contains("login redirect"));
     assert!(sb(&home, &repo, &["search", "oauth loops"]).contains("login redirect"));
-    assert!(sb(&home, &repo, &["search", "\"login\" OR (x"]).contains("login"));
+    assert!(sb(&home, &repo, &["search", "\"login\" OR (x"]).contains("login redirect"));
     assert!(sb(&home, &repo, &["search", "zzzz"]).contains("Nothing found"));
+    // The line with the word most often comes first, though it is indexed last.
+    sb(&home, &repo, &["decide", "Login, login and login"]);
+    let ranked = sb(&home, &repo, &["search", "login"]);
+    let first = ranked.lines().next().unwrap();
+    assert!(first.contains("Login, login and login"), "{ranked}");
 
     // The index follows edits and is rebuilt when it is deleted.
     sb(
@@ -2954,6 +2947,10 @@ fn context_budget_trims_tasks_and_decisions_but_not_the_state() {
         "{small}"
     );
     // Highest priority first, newest decision kept.
+    assert!(
+        small.contains("Task number 4 with") && !small.contains("Task number 3 with"),
+        "{small}"
+    );
     assert!(small.contains("Decision 10") && !small.contains("Decision 1 "));
     // --budget 0 means no limit; a huge budget changes nothing.
     assert_eq!(sb(&home, &repo, &["context", "--budget", "0"]), full);
@@ -3472,12 +3469,14 @@ fn cli_and_mcp_reject_invalid_task_changes_without_writing() {
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": "update_task", "arguments": {
-                "id": 2, "title": "Changed title", "blocked_by": [4294967296_u64]
+                "id": 2, "title": "Changed title", "blocked_by": [4294967297_u64]
             } }
         }),
     )
     .unwrap();
     assert_eq!(response["result"]["isError"], true, "{response}");
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("invalid task id in blocked_by"), "{text}");
     assert_eq!(d.task(2).unwrap(), initial);
 }
 
@@ -4029,8 +4028,8 @@ fn pack_merge_remaps_dependencies_and_sources_and_validates_before_writing() {
     );
     assert!(sb(&target, &repo, &["kb", "list", "--task", "3"]).contains("Totals worksheet"));
     assert!(!sb(&target, &repo, &["kb", "list", "--task", "1"]).contains("Totals worksheet"));
-    assert!(!sb(&target, &repo, &["task", "ready"]).contains("Approve spreadsheet"));
     confirm_task(&target, &repo, 2);
+    assert!(!sb(&target, &repo, &["task", "ready"]).contains("Approve spreadsheet"));
     sb(&target, &repo, &["task", "done", "3"]);
     assert!(sb(&target, &repo, &["task", "ready"]).contains("Approve spreadsheet"));
 
@@ -4101,7 +4100,18 @@ fn pack_import_derives_chunk_order_and_tokens_instead_of_trusting_the_pack() {
     assert!(shown.contains("[chunk 1/1]"), "{shown}");
     let found = sb(&target, &repo, &["kb", "search", "meeting"]);
     assert!(found.contains("Meeting notes"), "{found}");
-    assert!(!found.contains("chunk 0"), "{found}");
+    // What is shown hides a negative order, so read what was stored.
+    let dossier = Home::resolve(Some(&target))
+        .unwrap()
+        .resolve_repo(None, &repo)
+        .unwrap();
+    let stored: (i64, i64) = rusqlite::Connection::open(dossier.dir.join("kb.db"))
+        .unwrap()
+        .query_row("SELECT ord, tokens FROM chunks", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(stored.0 == 0 && stored.1 > 0, "{stored:?}");
 }
 
 #[test]
@@ -5323,11 +5333,8 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
     );
     let held = dossier.task(3).unwrap();
     assert!(held.needs_user && held.body.contains("**Inputs**\nmissing logo"));
-    let (err, text) = tool(
-        "prepare_task",
-        json!({"id": 4, "scope": "a", "acceptance": "b", "decision": "ready"}),
-    );
-    assert!(err, "{text}");
+    let (err, text) = tool("prepare_task", support::interview_answers(&dossier, 4));
+    assert!(err && text.contains("is closed"), "{text}");
     assert!(sb(&home, &repo, &["prepare"]).contains("2 task(s) to prepare"));
     assert!(
         sb_err(&home, &repo, &["task", "claim", "1", "--by", "fixture"])

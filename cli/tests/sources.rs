@@ -165,7 +165,7 @@ fn a_pack_holds_no_original_name_in_any_page() {
         &["--original", original.to_str().unwrap()],
     );
     let pack = files.join("out.sbkb");
-    sb(
+    let out = sb(
         &home,
         &repo,
         &[
@@ -176,6 +176,7 @@ fn a_pack_holds_no_original_name_in_any_page() {
             pack.to_str().unwrap(),
         ],
     );
+    assert!(out.contains("(1 source(s)"), "{out}");
     let bytes = fs::read(&pack).unwrap();
     let needle = name.as_bytes();
     assert!(

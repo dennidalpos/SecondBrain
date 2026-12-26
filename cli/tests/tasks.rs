@@ -237,5 +237,9 @@ fn a_filtered_task_list_names_the_blocker_it_does_not_show() {
     assert!(text.contains("Second · waits for #1"), "{text}");
     assert!(!text.contains("First"), "{text}");
     sb(&home.root, &repo, &["task", "done", "1"]);
-    assert!(!list().contains("waits for"));
+    let text = list();
+    assert!(
+        text.contains("Second") && !text.contains("waits for"),
+        "{text}"
+    );
 }
