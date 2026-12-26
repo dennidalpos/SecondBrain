@@ -40,6 +40,35 @@ pub(crate) fn unique_token() -> String {
     format!("{high:016x}{low:016x}")
 }
 
+/// Lets a test act at the moment the code meets a held file or lock, instead of after a fixed
+/// time. It belongs to the thread, so tests that run side by side do not see each other's.
+#[cfg(test)]
+pub(crate) mod blocked {
+    use std::cell::RefCell;
+
+    type Act = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static NEXT: RefCell<Option<Act>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `act` once, after the next attempt of this thread that will be repeated.
+    pub(crate) fn then(act: impl FnOnce() + 'static) {
+        NEXT.set(Some(Box::new(act)));
+    }
+
+    /// True while no attempt has run what `then` was given.
+    pub(crate) fn pending() -> bool {
+        NEXT.with_borrow(Option::is_some)
+    }
+
+    pub(crate) fn met() {
+        if let Some(act) = NEXT.take() {
+            act();
+        }
+    }
+}
+
 /// How long a replacement or a deletion waits for a file that another process still has open.
 #[cfg(windows)]
 pub(crate) const IN_USE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -65,6 +94,8 @@ pub(crate) fn retry_in_use(
                     Some(SHARING_VIOLATION | LOCK_VIOLATION)
                 ) && std::time::Instant::now() < deadline =>
             {
+                #[cfg(test)]
+                blocked::met();
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             result => return result,

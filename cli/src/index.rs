@@ -108,6 +108,8 @@ fn lock(
         match attempt(&file) {
             Ok(()) => return Ok(Lock { _file: file }),
             Err(fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                #[cfg(test)]
+                crate::store::blocked::met();
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(fs::TryLockError::WouldBlock) => return Err(not_locked(None).into()),
@@ -351,6 +353,7 @@ pub(crate) fn reset_locked(home: &Home, _held: &Lock) -> Result<()> {
 mod tests {
     use super::*;
     use crate::ops;
+    use crate::store::blocked;
 
     const GONE: &str = "example.invalid/team/gone";
     const KEPT: &str = "example.invalid/team/kept";
@@ -459,13 +462,14 @@ mod tests {
             .unwrap();
         assert_eq!(sources, 1);
         assert!(dossier.dir.join("kb.db-shm").is_file());
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            drop(held);
-        });
+        // Released only once the deletion has failed on it; the forget gives up by itself.
+        blocked::then(move || drop(held));
 
         ops::forget(&home, GONE, &home.root, false).unwrap();
-        release.join().unwrap();
+        assert!(
+            !blocked::pending(),
+            "the forget never met the open database"
+        );
 
         assert!(!dossier.dir.exists());
         let backups: Vec<_> = fs::read_dir(home.root.join("backups"))
@@ -623,19 +627,22 @@ mod tests {
         let (folder, local) = checkout(&home, "proj");
         let added = home.root.join("checkouts").join("added");
         fs::create_dir(&added).unwrap();
-        let added = added.to_string_lossy();
+        let added = added.to_string_lossy().into_owned();
 
         let held = lock_shared(&home, NOW).unwrap();
-        std::thread::scope(|scope| {
-            let relink = scope.spawn(|| ops::relink(&home, GONE, &folder));
-            // Long enough for the relink to reach the lock.
-            std::thread::sleep(Duration::from_secs(1));
-            let mut dossier = home.find(GONE).unwrap().unwrap();
-            dossier.add_path(&added);
+        // The dossier changes and the lock is released only once the relink waits for it.
+        let other = Home {
+            root: home.root.clone(),
+        };
+        let path = added.clone();
+        blocked::then(move || {
+            let mut dossier = other.find(GONE).unwrap().unwrap();
+            dossier.add_path(&path);
             dossier.save_meta().unwrap();
             drop(held);
-            relink.join().unwrap().unwrap();
         });
+        ops::relink(&home, GONE, &folder).unwrap();
+        assert!(!blocked::pending(), "the relink never waited for the lock");
         assert!(home.find(&local).unwrap().unwrap().has_path(&added));
     }
 

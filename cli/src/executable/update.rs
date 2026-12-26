@@ -1271,12 +1271,13 @@ mod tests {
             .share_mode(1)
             .open(&exe)
             .unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            drop(held);
-        });
+        // Released only once the replacement has failed on it; it gives up by itself.
+        crate::store::blocked::then(move || drop(held));
         replace(&exe, &staged.path, &backup).unwrap();
-        release.join().unwrap();
+        assert!(
+            !crate::store::blocked::pending(),
+            "the replacement never met the held file"
+        );
         assert_eq!(fs::read(&exe).unwrap(), b"new");
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         drop(staged);
