@@ -11,7 +11,7 @@ Thank you for your interest in SecondBrain.
 ## Making a change
 
 1. Keep the change focused on a single topic.
-2. Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` and `cargo deny check` in `cli/`, and `typos` and `sb check` at the repository root before pushing. [AGENTS.md](AGENTS.md) tells how to install cargo-deny and typos.
+2. Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` and `cargo deny check` in `cli/`, and `typos` and `sb check` at the repository root before pushing. [AGENTS.md](AGENTS.md) tells how to install cargo-deny and typos. After a change in `.github/scripts/`, also run `python .github/scripts/test_third_party_licenses.py`.
 3. Update [COMMANDS.md](COMMANDS.md) for public CLI or MCP changes and the [user guide](cli/README.md) for workflow changes.
 4. Use synthetic or redacted data only: no secrets, credentials, personal data, host paths or raw logs in code, tests, screenshots or issues.
 5. Open a pull request and fill in the template.
