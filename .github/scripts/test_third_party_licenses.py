@@ -89,6 +89,14 @@ class Notices(unittest.TestCase):
         self.assert_stops(MUSL, FileNotFoundError, "musl-COPYRIGHT")
         self.assertEqual(self.run_script(GNU), 0)
 
+    def test_an_empty_musl_notice_stops_a_musl_target_only(self):
+        for notice in ("", " \n\n"):
+            with self.subTest(notice=notice):
+                self.musl.write_text(notice, encoding="utf-8")
+                self.assert_stops(MUSL, SystemExit, "no license text found in .*musl-COPYRIGHT")
+                self.assertEqual(self.run_script(GNU), 0)
+                self.out.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

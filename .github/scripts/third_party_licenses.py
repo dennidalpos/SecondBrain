@@ -8,7 +8,8 @@ LICENSE, COPYING, UNLICENSE and NOTICE files, the file named by its
 text file. The Rust standard library comes from the copyright file that the
 toolchain ships, and musl, for a musl target, from `musl-COPYRIGHT` beside
 this script (the COPYRIGHT file of musl 1.2.5, the version Rust links).
-Fails when one of these is missing, so that no archive goes out without them.
+Fails when one of these is missing or empty, so that no archive goes out
+without them.
 """
 
 import html.parser
@@ -118,7 +119,10 @@ def main() -> int:
     libraries = [("The Rust standard library", standard_library())]
     if "musl" in target:
         notice = pathlib.Path(__file__).with_name("musl-COPYRIGHT")
-        libraries.append(("musl", notice.read_text(encoding="utf-8")))
+        text = notice.read_text(encoding="utf-8")
+        if not text.strip():
+            raise SystemExit(f"no license text found in {notice}")
+        libraries.append(("musl", text))
     for name, text in libraries:
         parts += ["=" * 72, name, "-" * 72, text.rstrip() + "\n"]
     out.write_text("\n".join(parts) + "\n", encoding="utf-8", newline="\n")
