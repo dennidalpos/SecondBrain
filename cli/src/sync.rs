@@ -5,9 +5,10 @@
 //! A finding stops the sync before anything leaves the machine. Nothing is encrypted: the remote
 //! must be private.
 
-use crate::check::{self, Kind, Scope};
+use crate::check::{self, Content, Kind, Scope};
 use crate::store::{Home, read_optional, write_atomic};
 use anyhow::{Context as _, Result, anyhow, bail};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Lines every data folder keeps out of Git: temporary files, the rebuildable search index,
@@ -139,17 +140,24 @@ fn rebase_failed(dir: &Path, error: anyhow::Error) -> anyhow::Error {
     )
 }
 
-/// Secrets and personal data in the files that would be published (tracked or new, not ignored).
-pub fn scan(home: &Home) -> Result<Vec<check::Finding>> {
+/// Secrets and personal data in the files that would be published (tracked or new, not ignored),
+/// and the text files among them that are too large to be read here.
+pub fn scan(home: &Home) -> Result<(Vec<check::Finding>, Vec<String>)> {
     let list = git_bytes(&home.root, &["ls-files", "-co", "--exclude-standard", "-z"])?;
     let list = String::from_utf8_lossy(&list);
     let scope = Scope::default();
     let skip = check::ignored(&home.root);
     let mut out = Vec::new();
+    let mut too_large = Vec::new();
     for rel in list.split('\0').filter(|p| !p.is_empty()) {
         // The same reader as `sb check`: a file that is not valid UTF-8 is still scanned.
-        let Some(text) = check::read_text(&home.root.join(rel)) else {
-            continue;
+        let text = match check::read_file(&home.root.join(rel)) {
+            Content::Text(text) => text,
+            Content::TooLarge => {
+                too_large.push(rel.to_string());
+                continue;
+            }
+            Content::Skipped => continue,
         };
         for (i, line) in text.lines().enumerate() {
             for f in check::scan_line(rel, i + 1, line, "working", &scope) {
@@ -160,7 +168,32 @@ pub fn scan(home: &Home) -> Result<Vec<check::Finding>> {
             }
         }
     }
-    Ok(out)
+    // A file in conflict is listed once for each side.
+    too_large.dedup();
+    Ok((out, too_large))
+}
+
+/// The files that origin may not hold as they are here: new, or changed since the last commit
+/// that both have. All of them when there is no such commit or Git cannot tell.
+fn not_on_origin(dir: &Path, mut files: Vec<String>, upstream: Option<&str>) -> Vec<String> {
+    let Some(upstream) = upstream.filter(|_| !files.is_empty()) else {
+        return files;
+    };
+    let changed = git(dir, &["merge-base", "HEAD", upstream]).and_then(|base| {
+        let diff = ["diff", "--name-only", "--no-renames", "-z", &base, "--"];
+        let mut paths = git_bytes(dir, &diff)?;
+        paths.extend(git_bytes(
+            dir,
+            &["ls-files", "-o", "--exclude-standard", "-z"],
+        )?);
+        Ok(paths)
+    });
+    if let Ok(changed) = changed {
+        let changed = String::from_utf8_lossy(&changed);
+        let changed: HashSet<&str> = changed.split('\0').collect();
+        files.retain(|file| changed.contains(file.as_str()));
+    }
+    files
 }
 
 fn scan_outgoing(home: &Home, head: &str, upstream: Option<&str>) -> Result<Vec<check::Finding>> {
@@ -319,11 +352,29 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
     // Keep local-only files out, then scan what would be published.
     ensure_ignore(home)?;
     ensure_attributes(home)?;
-    let findings = scan(home)?;
+    let upstream = theirs
+        .as_ref()
+        .map(|branch| git(dir, &["rev-parse", &format!("origin/{branch}")]))
+        .transpose()?;
+    let fetch_url = git(dir, &["remote", "get-url", "origin"])?;
+    let push_url = git(dir, &["remote", "get-url", "--push", "--all", "origin"])?;
+    let scanned_base = if push_url == fetch_url {
+        upstream.as_deref()
+    } else {
+        // The fetch remote cannot establish what a different push destination already holds.
+        None
+    };
+    let (findings, too_large) = scan(home)?;
+    let large_note = check::name_too_large(
+        &not_on_origin(dir, too_large, scanned_base),
+        "It is checked in the scan of the outgoing commits, before it is pushed.",
+        "They are checked in the scan of the outgoing commits, before they are pushed.",
+    )
+    .unwrap_or_default();
     if !findings.is_empty() {
         return Err(crate::cli::Exit {
             code: 2,
-            text: findings_text(&findings, false),
+            text: findings_text(&findings, false) + &large_note,
         }
         .into());
     }
@@ -341,10 +392,6 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
     }
 
     // Bring in the remote.
-    let upstream = theirs
-        .as_ref()
-        .map(|branch| git(dir, &["rev-parse", &format!("origin/{branch}")]))
-        .transpose()?;
     if let Some(upstream) = upstream.as_deref() {
         if !git_ok(dir, &["merge-base", "HEAD", upstream]) {
             bail!(
@@ -402,20 +449,12 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
         out.push_str("Not pushed (--no-push)\n");
     } else if has_commits(dir) {
         let head = git(dir, &["rev-parse", "HEAD"])?;
-        let fetch_url = git(dir, &["remote", "get-url", "origin"])?;
-        let push_url = git(dir, &["remote", "get-url", "--push", "--all", "origin"])?;
-        let scanned_base = if push_url == fetch_url {
-            upstream.as_deref()
-        } else {
-            // The fetch remote cannot establish what a different push destination already holds.
-            None
-        };
         if scanned_base != Some(head.as_str()) {
             let findings = scan_outgoing(home, &head, scanned_base)?;
             if !findings.is_empty() {
                 return Err(crate::cli::Exit {
                     code: 2,
-                    text: findings_text(&findings, true),
+                    text: findings_text(&findings, true) + &large_note,
                 }
                 .into());
             }
@@ -444,5 +483,6 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
     if out.is_empty() {
         out.push_str("Already in sync\n");
     }
+    out.push_str(&large_note);
     Ok(out)
 }

@@ -9,6 +9,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Changed
 - `sb check` names the text files of the working tree that it does not read because they are over 2 MiB; the exit code is the same. Before, it left them out without a word until they were committed.
+- `sb sync` also names the text files over 2 MiB that are new or changed and that only its scan of the outgoing commits reads; the exit code is the same. Before, it did not mention them.
 
 ### Fixed
 - `sb run` recognizes a batch file in a Windows acceptance command also in spellings such as `check,1`, `@"check"`, `cd sub & check`, `call rem x & check` or `cmd /c check`, and starts it with `call`. Where it is not certain which word is the program, or where `call` does not help, as in `check/x`, `"check` or `cmd /c "check"`, it refuses the line and says what to write. Before, these lines ran without `call`, so a failed check could count as passed.

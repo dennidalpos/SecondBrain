@@ -265,3 +265,86 @@ fn a_sync_waits_for_a_program_that_is_writing_to_a_dossier() {
         "{files}"
     );
 }
+
+/// A text of more than the 2 MiB that the working scan reads.
+fn large_text(last_line: &str) -> String {
+    "plain text\n".repeat(200_000) + last_line
+}
+
+/// What the branch on the remote of `home` holds now.
+fn published(home: &Path) -> String {
+    git(home, &["ls-remote", "--heads", "origin", "main"])
+}
+
+#[test]
+fn a_sync_names_the_text_files_too_large_for_its_scan() {
+    let m = machines(|_, _| {});
+    let line = "It is checked in the scan of the outgoing commits, before it is pushed.\n";
+    let note = format!("Not checked in the working tree, over 2 MiB: big.txt. {line}");
+    fs::write(m.a.join("big.txt"), large_text("")).unwrap();
+    let out = sb(&m.a, &m.repo, &["sync"]);
+    assert!(out.contains(&note), "{out}");
+    assert!(out.contains("Pushed to origin"), "{out}");
+    let head = git(&m.a, &["rev-parse", "HEAD"]);
+    assert!(published(&m.a).starts_with(&head));
+
+    // Origin has it: nothing left to say.
+    let out = sb(&m.a, &m.repo, &["sync"]);
+    assert!(!out.contains("over 2 MiB"), "{out}");
+
+    // Changed, then committed but still only here.
+    fs::write(m.a.join("big.txt"), large_text("changed\n")).unwrap();
+    for _ in 0..2 {
+        let out = sb(&m.a, &m.repo, &["sync", "--no-push"]);
+        assert!(out.contains(&note), "{out}");
+    }
+    let out = sb(&m.a, &m.repo, &["sync"]);
+    assert!(out.contains(&note), "{out}");
+
+    // What another machine published is not named on the one that receives it.
+    for _ in 0..2 {
+        let out = sb(&m.b, &m.repo, &["sync"]);
+        assert!(!out.contains("over 2 MiB"), "{out}");
+    }
+}
+
+#[test]
+fn a_secret_in_a_file_too_large_for_the_working_scan_is_not_pushed() {
+    let m = machines(|_, _| {});
+    let before = published(&m.a);
+    let token = ["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)].concat();
+    fs::write(m.a.join("big.txt"), large_text(&format!("{token}\n"))).unwrap();
+    let sync = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_sb"))
+            .current_dir(&m.repo)
+            .args(["--home", m.a.to_str().unwrap(), "sync"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{error}");
+        assert_eq!(published(&m.a), before);
+        error
+    };
+
+    // A finding in a small file stops the sync before the commit, and the large one is named.
+    fs::write(m.a.join("small.txt"), format!("{token}\n")).unwrap();
+    let error = sync();
+    assert!(error.contains("Nothing was committed or pushed"), "{error}");
+    assert!(error.contains("over 2 MiB: big.txt."), "{error}");
+
+    // Alone, only the scan of the outgoing commits can find it.
+    fs::remove_file(m.a.join("small.txt")).unwrap();
+    let error = sync();
+    assert!(error.contains("big.txt:200001"), "{error}");
+    assert!(error.contains("Nothing was pushed."), "{error}");
+    assert!(error.contains("over 2 MiB: big.txt."), "{error}");
+}
+
+#[test]
+fn a_sync_of_small_files_names_none() {
+    let m = machines(|_, _| {});
+    fs::write(m.a.join("small.txt"), "plain text\n").unwrap();
+    let out = sb(&m.a, &m.repo, &["sync"]);
+    assert!(out.contains("Pushed to origin"), "{out}");
+    assert!(!out.contains("over 2 MiB"), "{out}");
+}

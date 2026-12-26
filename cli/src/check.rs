@@ -688,23 +688,16 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "sqlite", "db",
 ];
 
-/// A file's text as a scan reads it: not a known binary format, not a link, at most
-/// `MAX_FILE_BYTES`, no NUL in the first 8 KiB; invalid UTF-8 is replaced, not skipped.
-pub(crate) fn read_text(path: &Path) -> Option<String> {
-    match read_file(path) {
-        Content::Text(text) => Some(text),
-        Content::TooLarge | Content::Skipped => None,
-    }
-}
-
-enum Content {
+pub(crate) enum Content {
     Text(String),
     /// Left out only for its size: as far as its first 8 KiB tell, it is text.
     TooLarge,
     Skipped,
 }
 
-fn read_file(path: &Path) -> Content {
+/// A file's text as a scan reads it: not a known binary format, not a link, at most
+/// `MAX_FILE_BYTES`, no NUL in the first 8 KiB; invalid UTF-8 is replaced, not skipped.
+pub(crate) fn read_file(path: &Path) -> Content {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -1371,11 +1364,21 @@ pub fn report_text(r: &Report) -> String {
 
 /// The line that names the files left out for their size: the first ten, then a count.
 pub fn too_large_note(files: &[String]) -> Option<String> {
+    name_too_large(
+        files,
+        "It is checked in the commit that adds or changes it.",
+        "They are checked in the commits that add or change them.",
+    )
+}
+
+/// `too_large_note` with the caller's own words, for one file or several, on where they are
+/// checked instead.
+pub(crate) fn name_too_large(files: &[String], one: &str, several: &str) -> Option<String> {
     const NAMED: usize = 10;
     let checked = match files.len() {
         0 => return None,
-        1 => "It is checked in the commit that adds or changes it.",
-        _ => "They are checked in the commits that add or change them.",
+        1 => one,
+        _ => several,
     };
     let mut names = files[..files.len().min(NAMED)].join(", ");
     if files.len() > NAMED {
@@ -2330,7 +2333,7 @@ mod tests {
             assert_eq!(lines, expected);
             let file = dir.join("notes.txt");
             fs::write(&file, &bytes).unwrap();
-            assert_eq!(read_text(&file).as_deref(), Some(text.as_str()));
+            assert!(matches!(read_file(&file), Content::Text(read) if read == text));
         }
         // UTF-32 starts like UTF-16, and so can binary content.
         let mut seen = 0;
