@@ -780,3 +780,108 @@ fn archived_dossier_text_is_still_found() {
     assert_eq!(code, 2, "{report}");
     assert_eq!(report.matches("dossier-text").count(), 3, "{report}");
 }
+
+/// `len` bytes of short lines of text.
+fn lines_of(len: usize) -> Vec<u8> {
+    b"plain text\n".iter().copied().cycle().take(len).collect()
+}
+
+const OVER_THE_LIMIT: usize = 2 * 1024 * 1024 + 1;
+
+#[test]
+fn check_names_the_text_files_too_large_for_the_working_scan() {
+    let home = temp("large-home");
+    let repo = temp("large-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::create_dir(repo.join("data")).unwrap();
+    fs::write(repo.join("data/big.txt"), lines_of(OVER_THE_LIMIT)).unwrap();
+
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.starts_with("No findings in 0 files"), "{text}");
+    assert!(
+        text.contains(
+            "Not checked in the working tree, over 2 MiB: data/big.txt. It is checked in the commit that adds or changes it.\n"
+        ),
+        "{text}"
+    );
+
+    // UTF-16 with its mark is text, although half of its bytes are NUL.
+    let utf16: Vec<u8> = "\u{feff}"
+        .encode_utf16()
+        .chain("a\n".repeat(OVER_THE_LIMIT / 4 + 1).encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert!(utf16.len() > OVER_THE_LIMIT);
+    fs::write(repo.join("wide.txt"), utf16).unwrap();
+    // Binary by its name, by a NUL at the start, and UTF-32, which begins like UTF-16.
+    fs::write(repo.join("photo.png"), lines_of(OVER_THE_LIMIT)).unwrap();
+    let mut blob = lines_of(OVER_THE_LIMIT);
+    blob[100] = 0;
+    fs::write(repo.join("blob.dat"), &blob).unwrap();
+    blob[..4].copy_from_slice(b"\xff\xfe\0\0");
+    fs::write(repo.join("utf32.dat"), &blob).unwrap();
+
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains(
+            "over 2 MiB: data/big.txt, wide.txt. They are checked in the commits that add or change them.\n"
+        ),
+        "{text}"
+    );
+    for name in ["photo.png", "blob.dat", "utf32.dat"] {
+        assert!(!text.contains(name), "{text}");
+    }
+}
+
+#[test]
+fn check_reads_a_file_of_exactly_the_size_limit() {
+    let home = temp("limit-home");
+    let repo = temp("limit-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let addr = ["mario.rossi", "studio-legale.it"].join("@");
+    let mut content = format!("call {addr}\n").into_bytes();
+    let rest = 2 * 1024 * 1024 - content.len();
+    content.extend(lines_of(rest));
+    fs::write(repo.join("edge.txt"), content).unwrap();
+
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("edge.txt:1  email"), "{text}");
+    assert!(!text.contains("Not checked"), "{text}");
+}
+
+#[test]
+fn check_names_ten_large_files_and_counts_the_rest() {
+    let home = temp("many-home");
+    let repo = temp("many-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let content = lines_of(OVER_THE_LIMIT);
+    for i in 1..=13 {
+        fs::write(repo.join(format!("big{i:02}.txt")), &content).unwrap();
+    }
+
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("big09.txt, big10.txt and 3 more. They are"),
+        "{text}"
+    );
+    assert!(!text.contains("big11.txt"), "{text}");
+
+    // JSON: standard output stays the findings array, the note goes to standard error.
+    let out = Command::new(env!("CARGO_BIN_EXE_sb"))
+        .arg("--home")
+        .arg(&home)
+        .args(["check", "--json"])
+        .current_dir(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed, serde_json::json!([]));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("big10.txt and 3 more."), "{stderr}");
+}

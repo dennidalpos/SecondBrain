@@ -640,22 +640,55 @@ const BINARY_EXTENSIONS: &[&str] = &[
 /// A file's text as a scan reads it: not a known binary format, not a link, at most
 /// `MAX_FILE_BYTES`, no NUL in the first 8 KiB; invalid UTF-8 is replaced, not skipped.
 pub(crate) fn read_text(path: &Path) -> Option<String> {
+    match read_file(path) {
+        Content::Text(text) => Some(text),
+        Content::TooLarge | Content::Skipped => None,
+    }
+}
+
+enum Content {
+    Text(String),
+    /// Left out only for its size: as far as its first 8 KiB tell, it is text.
+    TooLarge,
+    Skipped,
+}
+
+fn read_file(path: &Path) -> Content {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_lowercase();
     if BINARY_EXTENSIONS.contains(&ext.as_str()) {
-        return None;
+        return Content::Skipped;
     }
     // A symlink is pushed as its target path, not the target's content, which may lie outside
     // the repository; the commit scan covers the link itself.
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return None;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Content::Skipped;
+    };
+    if !meta.is_file() {
+        return Content::Skipped;
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        let mut start = Vec::new();
+        // One that cannot be read is named too: nothing shows that it is binary.
+        let read = fs::File::open(path).and_then(|f| f.take(8192).read_to_end(&mut start));
+        return match read {
+            Ok(_) if decode(start).is_none() => Content::Skipped,
+            _ => Content::TooLarge,
+        };
     }
     let mut bytes = Vec::new();
-    fs::File::open(path).ok()?.read_to_end(&mut bytes).ok()?;
+    let read = fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes));
+    match read.ok().and_then(|_| decode(bytes)) {
+        Some(text) => Content::Text(text),
+        None => Content::Skipped,
+    }
+}
+
+/// The content as UTF-8, or `None` when it is binary.
+fn decode(mut bytes: Vec<u8>) -> Option<String> {
     if let Some(big_endian) = utf16_mark(&bytes) {
         let mut text = Vec::new();
         Utf16::new(&bytes[2..], big_endian)
@@ -739,7 +772,12 @@ impl<R: Read> Read for Utf16<R> {
     }
 }
 
-fn scan_working(root: &Path, scope: &Scope, out: &mut Vec<Finding>) -> Result<usize> {
+/// The number of files read, and those left out for their size.
+fn scan_working(
+    root: &Path,
+    scope: &Scope,
+    out: &mut Vec<Finding>,
+) -> Result<(usize, Vec<String>)> {
     let list = git(
         root,
         &[
@@ -754,14 +792,18 @@ fn scan_working(root: &Path, scope: &Scope, out: &mut Vec<Finding>) -> Result<us
     files.sort_unstable();
     files.dedup();
     let mut scanned = 0;
+    let mut too_large = Vec::new();
     for f in files {
-        let Some(text) = read_text(&root.join(f)) else {
-            continue;
-        };
-        scanned += 1;
-        scan_text(f, &text, "working", scope, out);
+        match read_file(&root.join(f)) {
+            Content::Text(text) => {
+                scanned += 1;
+                scan_text(f, &text, "working", scope, out);
+            }
+            Content::TooLarge => too_large.push(f.to_string()),
+            Content::Skipped => {}
+        }
     }
-    Ok(scanned)
+    Ok((scanned, too_large))
 }
 
 /// One `git cat-file --batch` process that answers blob requests in turn, so a scan does not
@@ -1117,6 +1159,8 @@ pub fn ignore_file_warning(root: &Path) -> Option<String> {
 pub struct Report {
     pub findings: Vec<Finding>,
     pub files: usize,
+    /// Text files of the working tree left out for their size.
+    pub too_large: Vec<String>,
     pub commits: usize,
     pub dossier_checked: bool,
     /// Set when the working-tree ignore file differs from the tracked one that was applied.
@@ -1147,7 +1191,7 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
             .unwrap_or_default(),
     };
     let mut raw = Vec::new();
-    let files = scan_working(root, &scope, &mut raw)?;
+    let (files, too_large) = scan_working(root, &scope, &mut raw)?;
     let revs: Vec<String> = match range {
         Range::Unpushed => {
             let has_head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
@@ -1219,6 +1263,7 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
     Ok(Report {
         findings,
         files,
+        too_large,
         commits,
         dossier_checked: dossier.is_some(),
         ignore_warning: ignore_file_warning(root),
@@ -1263,10 +1308,31 @@ pub fn report_text(r: &Report) -> String {
             r.commits
         ));
     }
+    if let Some(note) = too_large_note(&r.too_large) {
+        s.push_str(&note);
+    }
     if let Some(warning) = &r.ignore_warning {
         s.push_str(&format!("Warning: {warning}\n"));
     }
     s
+}
+
+/// The line that names the files left out for their size: the first ten, then a count.
+pub fn too_large_note(files: &[String]) -> Option<String> {
+    const NAMED: usize = 10;
+    let checked = match files.len() {
+        0 => return None,
+        1 => "It is checked in the commit that adds or changes it.",
+        _ => "They are checked in the commits that add or change them.",
+    };
+    let mut names = files[..files.len().min(NAMED)].join(", ");
+    if files.len() > NAMED {
+        names.push_str(&format!(" and {} more", files.len() - NAMED));
+    }
+    Some(format!(
+        "Not checked in the working tree, over {} MiB: {names}. {checked}\n",
+        MAX_FILE_BYTES / (1024 * 1024)
+    ))
 }
 
 fn is_zero_oid(oid: &str) -> bool {
