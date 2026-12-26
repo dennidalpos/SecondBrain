@@ -19,7 +19,7 @@ SecondBrain is distributed under the [MIT](LICENSE) license. These are its direc
 | [sha2](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0 | SHA-256 hashes of stored sources and skills |
 | [toml_edit](https://github.com/toml-rs/toml) | MIT OR Apache-2.0 | Editing TOML client configurations in place |
 
-The lockfile records the exact versions for all direct and transitive dependencies. Release archives include the applicable upstream notices in `THIRD-PARTY-LICENSES.txt`.
+The lockfile records the exact versions for all direct and transitive dependencies. Release archives include the applicable upstream notices in `THIRD-PARTY-LICENSES.txt`, with those of the [Rust standard library](https://github.com/rust-lang/rust) (MIT OR Apache-2.0) and, on Linux, of [musl](https://musl.libc.org/) (MIT), which are linked into `sb`.
 
 ## Tools and formats
 
