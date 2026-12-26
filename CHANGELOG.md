@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Fixed
+- `sb run` recognizes a batch file in a Windows acceptance command also in spellings such as `check,1`, `@"check"`, `cd sub & check`, `call rem x & check` or `cmd /c check`, and starts it with `call`. Where it is not certain which word is the program, or where `call` does not help, as in `check/x`, `"check` or `cmd /c "check"`, it refuses the line and says what to write. Before, these lines ran without `call`, so a failed check could count as passed.
+
 ## [3.2.0] - 2026-12-26
 
 ### Security

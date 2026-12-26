@@ -358,6 +358,82 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_failing_batch_file_never_passes_in_unusual_places() {
+        let dir = crate::temp::folder("run", "places");
+        for folder in ["sub", "a b"] {
+            std::fs::create_dir(dir.join(folder)).unwrap();
+        }
+        // They fail unless there is a file `good`, whatever their arguments.
+        let batch = "@echo off\r\necho ran > \"%~dp0ran.txt\"\r\nif exist \"%~dp0good\" exit /b 0\r\ncmd /c exit 3\r\nif errorlevel 1 exit /b\r\n";
+        for file in ["check.cmd", "date.cmd", "sub/in.cmd", "a b/in.cmd"] {
+            std::fs::write(dir.join(file), batch).unwrap();
+        }
+        let check = |line: &str| check_accept(&dir, line, Duration::from_secs(30));
+        let drive = dir.to_str().unwrap()[..2].to_string() + "check";
+        let lines = [
+            "check.cmd;1",
+            "check,1",
+            "check=1",
+            "check\u{a0}1",
+            ";check",
+            "@\"check\"",
+            "@ @check",
+            "call rem x & check.cmd",
+            "\"rem\" x & check",
+            "cd sub & in",
+            "cd.\\sub & in",
+            "cd /dsub && in",
+            "pushd sub && in",
+            ">nul;check",
+            ">&2check",
+            ">;nul check",
+            "> ; nul check",
+            "echo \u{e9} & >\u{e9}.txt;check",
+            "echo \u{e9} & cmd /c check",
+            "date.cmd;1",
+            "\"date\" x",
+            "cd,a b & in",
+            "cd.\\a b & in",
+            "cd /da b & in",
+            "cd ,sub & in",
+            "check(1).cmd x",
+            "cmd /c check.cmd",
+            "cmd.exe /d/s/c check",
+            "cmd /ccheck",
+            "(cmd /c cmd /c check)",
+            &drive,
+        ];
+        for line in lines {
+            let (passed, detail, _) = check(line).expect(line);
+            assert!(!passed && detail.starts_with("exit 3"), "{line}: {detail}");
+        }
+        for file in ["good", "sub/good", "a b/good"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        for line in lines {
+            assert!(check(line).unwrap().0, "{line}");
+        }
+        std::fs::remove_file(dir.join("ran.txt")).unwrap();
+        for line in [
+            "check/x",
+            "date.cmd/x",
+            "check,%TEMP%",
+            "\"check.cmd\"/x",
+            "@ch^eck",
+            "\"check",
+            "cmd /c \"check\"",
+            "cmd /k check",
+            "%ComSpec% /c check",
+            "%CD%\\check.cmd",
+        ] {
+            let error = check(line).expect_err(line).to_string();
+            assert!(error.contains("call "), "{line}: {error}");
+            assert!(!dir.join("ran.txt").exists(), "{line}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_batch_file_behind_if_or_for_is_refused_without_call() {
         let dir = crate::temp::folder("run", "behind");
         std::fs::write(
