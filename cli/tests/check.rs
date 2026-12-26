@@ -473,6 +473,24 @@ fn json_check_reports_the_ignore_file_warning_on_stderr() {
         "{stderr}"
     );
 
+    // Nobody reads standard error: the findings and the exit code stay.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_sb"))
+        .arg("--home")
+        .arg(&home)
+        .args(["check", "--json"])
+        .current_dir(&repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(writer)
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), stdout);
+
     // Tracked and unchanged: no warning.
     git(&repo, &["add", ".sbcheck-ignore"]);
     let out = run(&["check", "--json"]);
@@ -613,4 +631,153 @@ fn test_folders_are_removed_after_a_pass_and_kept_after_a_failure() {
     let kept = receive.recv().unwrap();
     assert!(kept.is_dir(), "{}", kept.display());
     fs::remove_dir(&kept).unwrap();
+}
+
+/// A tag can name a file or a tree instead of a commit; both leave with the push.
+#[test]
+fn a_pushed_tag_of_a_file_or_a_tree_has_its_content_checked() {
+    let home = temp("object-home");
+    let repo = temp("object-repo");
+    let remote = temp("object-remote");
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let token = ["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)].concat();
+    fs::write(repo.join("key.txt"), format!("one\n{token}\n")).unwrap();
+    git(&repo, &["add", "key.txt"]);
+    let tree = git(&repo, &["write-tree"]);
+    let blob = git(&repo, &["rev-parse", ":key.txt"]);
+    git(&repo, &["rm", "-q", "--cached", "key.txt"]);
+    fs::remove_file(repo.join("key.txt")).unwrap();
+    git(&repo, &["tag", "file", &blob]);
+    git(&repo, &["tag", "-a", "-m", "A folder", "folder", &tree]);
+    sb(&home, &repo, &["init"]);
+    for (name, place) in [
+        ("file", "<tag object>:2  github-token (tag "),
+        ("folder", "<tag object>/key.txt:2  github-token (tag "),
+    ] {
+        let tip = git(&repo, &["rev-parse", name]);
+        let line = format!("{name} {tip} refs/tags/{name} {}", "0".repeat(40));
+        let (code, text) = hook(&home, &repo, &line);
+        assert_eq!(code, Some(2), "{name}: {text}");
+        assert!(text.contains(place), "{name}: {text}");
+        assert!(!text.contains(&token), "{text}");
+    }
+    let (code, report) = sb(&home, &repo, &["check", "--history"]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report.matches("<tag object>").count(), 2, "{report}");
+}
+
+/// Runs the pre-push hook's check with one line of what Git is about to push.
+fn hook(home: &Path, repo: &Path, line: &str) -> (Option<i32>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sb"))
+        .current_dir(repo)
+        .args(["--home", home.to_str().unwrap(), "check", "--hook"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.code(), text)
+}
+
+/// Git passes the local ref as it was typed, spaces included, and a line that cannot be read
+/// must not let the push through.
+#[test]
+fn the_hook_checks_a_ref_typed_with_spaces_and_refuses_what_it_cannot_read() {
+    let home = temp("typed-home");
+    let repo = temp("typed-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    let token = ["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)].concat();
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", &token]);
+    sb(&home, &repo, &["init"]);
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+    let zero = "0".repeat(40);
+    for typed in ["HEAD", "main@{0 days ago}", ":/two words"] {
+        let (code, text) = hook(&home, &repo, &format!("{typed} {tip} refs/heads/x {zero}"));
+        assert_eq!(code, Some(2), "{typed}: {text}");
+    }
+    let (code, text) = hook(&home, &repo, &format!("(delete) {zero} refs/heads/x {tip}"));
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = hook(&home, &repo, "HEAD something else");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("was not checked"), "{text}");
+}
+
+/// What `sb task archive` moved away, and the earlier revisions of a source, stay private.
+#[test]
+fn archived_dossier_text_is_still_found() {
+    let home = temp("archived-home");
+    let repo = temp("archived-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    let title = "Renegotiate the hosting contract with the client";
+    let decision = "The hosting contract moves to the cheaper provider in March";
+    sb(&home, &repo, &["task", "add", title]);
+    sb(&home, &repo, &["task", "done", "1"]);
+    let dossier = fs::read_dir(home.join("repos"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let task = fs::read_dir(dossier.join("tasks"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "md"))
+        .unwrap();
+    let text = fs::read_to_string(&task).unwrap();
+    let old: Vec<&str> = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("updated: ") {
+                "updated: 2020-01-01"
+            } else {
+                l
+            }
+        })
+        .collect();
+    fs::write(&task, old.join("\n") + "\n").unwrap();
+    fs::write(
+        dossier.join("decisions.md"),
+        format!("# Decisions\n\n- 2020-01-01: {decision}\n"),
+    )
+    .unwrap();
+    let (code, out) = sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    assert_eq!(code, 0, "{out}");
+    for (name, text) in [
+        ("First draft of the hosting offer", "one"),
+        ("Signed copy of the hosting offer", "two"),
+    ] {
+        let file = home.join("text.md");
+        fs::write(&file, text).unwrap();
+        let file = file.to_str().unwrap();
+        let args = ["kb", "add", name, "--origin", "offer", "--text-file", file];
+        let (code, out) = sb(&home, &repo, &args);
+        assert_eq!(code, 0, "{out}");
+    }
+    fs::write(
+        repo.join("README.md"),
+        format!("{title}\n{decision}\nFirst draft of the hosting offer\n"),
+    )
+    .unwrap();
+    let (code, report) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report.matches("dossier-text").count(), 3, "{report}");
 }

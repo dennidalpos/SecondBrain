@@ -62,10 +62,16 @@ fn pointer_lines(text: &str) -> Vec<bool> {
         .collect()
 }
 
+/// `raw` without the UTF-8 byte order mark that some Windows editors write: with it the first
+/// line would be neither a pointer nor the start of a front matter.
+fn without_mark(raw: &str) -> &str {
+    raw.strip_prefix('\u{feff}').unwrap_or(raw)
+}
+
 /// The text worth importing: the file without the SecondBrain block, bare `@file` pointers and
 /// the front matter of a Cursor rule; empty when nothing but headings and blank lines is left.
 fn useful_text(raw: &str) -> String {
-    let text = raw.replace("\r\n", "\n");
+    let text = without_mark(raw).replace("\r\n", "\n");
     let text = block::remove(&text).unwrap_or(text);
     let kept: Vec<&str> = text
         .lines()
@@ -97,7 +103,7 @@ fn useful_text(raw: &str) -> String {
 /// (both skipped here) and the front matter at the top, so matching from the end assigns every
 /// kept line to its own place.
 fn original_line_numbers(raw: &str, text: &str) -> Vec<usize> {
-    let raw = raw.replace("\r\n", "\n");
+    let raw = without_mark(raw).replace("\r\n", "\n");
     let line_of = |at: usize| raw[..at].matches('\n').count();
     let block = raw.find(block::BEGIN).and_then(|start| {
         raw[start..]

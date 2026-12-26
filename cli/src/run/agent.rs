@@ -310,7 +310,8 @@ pub fn custom_agent(command: &str) -> Result<Agent> {
         .split_first()
         .ok_or_else(|| anyhow!("--agent-cmd is empty"))?;
     let program = if Path::new(first).is_file() {
-        PathBuf::from(first)
+        // The agent starts in the root of the checkout, which may be another folder.
+        std::path::absolute(first).with_context(|| format!("resolving {first}"))?
     } else {
         which(first).ok_or_else(|| anyhow!("{first} is not on the PATH"))?
     };
@@ -462,6 +463,14 @@ fn cut_note(dropped: u64) -> String {
 mod tests {
     use super::super::RunOptions;
     use super::*;
+
+    #[test]
+    fn an_agent_command_from_a_subfolder_is_found_from_the_checkout() {
+        // The tests run in `cli`, and an agent starts in the root of the checkout.
+        let agent = custom_agent("src/main.rs --flag").unwrap();
+        assert!(agent.program.is_absolute() && agent.program.is_file());
+        assert_eq!(agent.args, ["--flag"]);
+    }
 
     #[test]
     fn command_words() {

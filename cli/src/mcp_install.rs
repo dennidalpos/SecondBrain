@@ -11,7 +11,7 @@ mod codex;
 mod files;
 mod json;
 
-use crate::store::read_optional;
+use crate::store::{read_optional, same_path};
 use anyhow::{Context as _, Result, anyhow, bail};
 use claude_cli::{claude_install, claude_program, claude_registered, claude_uninstall};
 pub use claude_rules::{
@@ -31,7 +31,7 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use toml_edit::{DocumentMut, Item};
+use toml_edit::Item;
 
 pub const SERVER: &str = "secondbrain";
 
@@ -543,11 +543,16 @@ pub(crate) fn alignment(client: &Client, dirs: &Dirs, command: &str) -> Result<A
     };
     match align_text(&text, client.format, command) {
         Ok(new) if new == text => Ok(Alignment::Aligned),
-        Ok(_) => Ok(Alignment::Other(
-            registration(client, dirs, false)
-                .map(|found| found.command)
-                .unwrap_or_else(|| "another program".into()),
-        )),
+        Ok(_) => {
+            let found = registration(client, dirs, false)?
+                .map_or_else(|| "another program".into(), |found| found.command);
+            // The same file under another spelling, such as `C:/…` or a linked folder.
+            Ok(if same_path(&found, command) {
+                Alignment::Aligned
+            } else {
+                Alignment::Other(found)
+            })
+        }
         Err(error) if error.is::<NotRegistered>() => Ok(Alignment::Missing),
         Err(error) => Err(error).with_context(|| format!("{}", path.display())),
     }
@@ -604,7 +609,7 @@ fn align_path(client: &Client, path: &Path, command: &str, check: bool) -> Resul
 
 /// A configuration of Claude Code other than that of the user.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Scope {
+pub enum Scope {
     Project,
     Local,
     /// One that sb does not know by name.
@@ -613,8 +618,9 @@ pub(crate) enum Scope {
 
 /// What a client has for `secondbrain`.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Registration {
+pub struct Registration {
     pub command: String,
+    pub args: Vec<String>,
     /// `SB_HOME` of the entry.
     pub home: Option<String>,
     /// Where Claude Code has it, when that is not the user configuration, the only one sb
@@ -624,64 +630,62 @@ pub(crate) struct Registration {
     pub disabled: bool,
 }
 
-/// What a client currently runs for `secondbrain`: the command and `SB_HOME`, when registered.
-/// `external` also asks `claude mcp get` for Claude Code, which keeps its own configuration.
-pub fn registered(
-    client: &Client,
-    dirs: &Dirs,
-    external: bool,
-) -> Option<(String, Option<String>)> {
-    registration(client, dirs, external).map(|found| (found.command, found.home))
+impl Registration {
+    /// The folder that `--home` names in the arguments. It wins over `SB_HOME`.
+    pub fn home_argument(&self) -> Option<&str> {
+        let next = |i: usize| self.args.get(i + 1).map(String::as_str);
+        self.args.iter().enumerate().find_map(|(i, arg)| {
+            arg.strip_prefix("--home=")
+                .or_else(|| (arg == "--home").then(|| next(i)).flatten())
+        })
+    }
 }
 
-/// [`registered`] with everything sb knows about the entry.
-pub(crate) fn registration(client: &Client, dirs: &Dirs, external: bool) -> Option<Registration> {
-    match client.format {
-        Format::Json { key, .. } => json_registration(&config_path(client, dirs)?, key),
-        Format::VsCodeJsonc => {
-            let text = fs::read_to_string(config_path(client, dirs)?).ok()?;
-            let content = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            let document = CstRootNode::parse(content, &JSONC).ok()?;
-            let server = document
-                .object_value()?
-                .object_value(VSCODE_SERVERS)?
-                .object_value(SERVER)?;
-            let home = server
-                .object_value("env")
-                .and_then(|env| jsonc_string(&env, "SB_HOME"));
-            Some(Registration {
-                command: jsonc_string(&server, "command")?,
-                home,
-                ..Default::default()
-            })
-        }
-        Format::CodexToml => {
-            let text = fs::read_to_string(config_path(client, dirs)?).ok()?;
-            let document = text.parse::<DocumentMut>().ok()?;
-            let server = document.get(CODEX_SERVERS)?.get(SERVER)?;
-            let command = server.get("command")?.as_str()?.to_string();
-            let home = server
-                .get("env")
-                .and_then(|env| env.get("SB_HOME"))
-                .and_then(Item::as_str)
-                .map(String::from);
-            Some(Registration {
-                command,
-                home,
-                disabled: codex_disabled(&text),
-                ..Default::default()
-            })
-        }
-        Format::ClaudeCli => {
-            if let Some(entry) = json_registration(&claude_user_config(dirs), "mcpServers") {
-                return Some(entry);
-            }
-            if !external {
-                return None;
-            }
-            claude_registered(&claude_program().ok()?, dirs)
-        }
+/// What a client currently runs for `secondbrain`, when registered. A configuration that cannot
+/// be read is an error. `external` also asks `claude mcp get` for Claude Code, which keeps its
+/// own configuration.
+pub fn registration(client: &Client, dirs: &Dirs, external: bool) -> Result<Option<Registration>> {
+    if client.format == Format::ClaudeCli {
+        let entry = json_registration(&claude_user_config(dirs), "mcpServers")?;
+        return Ok(
+            entry.or_else(|| external.then(|| claude_registered(&claude_program().ok()?, dirs))?)
+        );
     }
+    let Some(path) = config_path(client, dirs) else {
+        return Ok(None);
+    };
+    if let Format::Json { key, .. } = client.format {
+        return json_registration(&path, key);
+    }
+    if client.format == Format::VsCodeJsonc {
+        return json_registration(&path, VSCODE_SERVERS);
+    }
+    let Some(text) = read_optional(&path)? else {
+        return Ok(None);
+    };
+    let document = codex_document(&text).with_context(|| format!("{}", path.display()))?;
+    let server = document
+        .get(CODEX_SERVERS)
+        .and_then(|servers| servers.get(SERVER));
+    let string = |item: Option<&Item>| item.and_then(Item::as_str).map(String::from);
+    let Some((server, command)) =
+        server.and_then(|server| Some((server, string(server.get("command"))?)))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Registration {
+        command,
+        args: server
+            .get("args")
+            .and_then(Item::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|arg| arg.as_str().map(String::from))
+            .collect(),
+        home: string(server.get("env").and_then(|env| env.get("SB_HOME"))),
+        disabled: codex_disabled(&text),
+        ..Default::default()
+    }))
 }
 
 const RESTART: &str = "Restart the client so it loads the change.";
@@ -864,6 +868,16 @@ mod tests {
         }
     }
 
+    fn registered(
+        client: &Client,
+        dirs: &Dirs,
+        external: bool,
+    ) -> Option<(String, Option<String>)> {
+        registration(client, dirs, external)
+            .unwrap()
+            .map(|found| (found.command, found.home))
+    }
+
     #[test]
     fn a_client_is_found_in_any_case() {
         for (typed, id) in [
@@ -888,7 +902,7 @@ mod tests {
             (true, format!("{entry}enabled = false\n")),
         ] {
             fs::write(&path, text).unwrap();
-            let found = registration(&client, &dirs, false).unwrap();
+            let found = registration(&client, &dirs, false).unwrap().unwrap();
             assert_eq!(found.disabled, disabled);
             let new = launch(None);
             for out in [
@@ -1108,6 +1122,7 @@ mod tests {
         );
         let mut found = Registration {
             command: "D:/bin/sb.exe".into(),
+            args: vec!["mcp".into()],
             home: Some("D:/brain".into()),
             ..Default::default()
         };
@@ -1128,12 +1143,18 @@ mod tests {
             set(
                 "get.out",
                 &format!(
-                    "secondbrain:\n  Scope: {scope}\n  Command: D:/bin/sb.exe\n  Environment:\n    SB_HOME=D:/brain\n"
+                    "secondbrain:\n  Scope: {scope}\n  Command: D:/bin/sb.exe\n  Args: mcp\n  Environment:\n    SB_HOME=D:/brain\n"
                 ),
             );
             found.scope = other;
             assert_eq!(claude_registered(&program, &dirs).as_ref(), Some(&found));
         }
+        set(
+            "get.out",
+            "secondbrain:\n  Command: D:/bin/sb.exe\n  Args: --home D:/my brain mcp\n",
+        );
+        let named = claude_registered(&program, &dirs).unwrap();
+        assert_eq!(named.home_argument(), Some("D:/my brain"));
         set("get.out", "secondbrain:\n  Type: http\n");
         assert_eq!(claude_registered(&program, &dirs), None);
         set("get.fail", "");

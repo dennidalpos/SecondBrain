@@ -2,12 +2,88 @@
 
 use super::files::split_bom;
 use super::{Change, Launch, REMOTE, Registration, SERVER};
+use crate::store::read_optional;
 use anyhow::{Context as _, Result, anyhow, bail};
 use jsonc_parser::ParseOptions;
-use jsonc_parser::cst::{CstInputValue, CstRootNode};
-use serde_json::{Value, json};
-use std::fs;
+use jsonc_parser::cst::{CstArray, CstInputValue, CstObject, CstRootNode};
+use serde_json::{Map, Value, json};
 use std::path::Path;
+
+fn cst_value(value: &Value) -> CstInputValue {
+    match value {
+        Value::Null => CstInputValue::Null,
+        Value::Bool(value) => CstInputValue::Bool(*value),
+        Value::Number(number) => CstInputValue::Number(number.to_string()),
+        Value::String(text) => CstInputValue::String(text.clone()),
+        Value::Array(items) => CstInputValue::Array(items.iter().map(cst_value).collect()),
+        Value::Object(map) => CstInputValue::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), cst_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn edit_object(object: &CstObject, old: &Map<String, Value>, new: &Map<String, Value>) {
+    for key in old.keys().filter(|key| !new.contains_key(*key)) {
+        if let Some(prop) = object.get(key) {
+            prop.remove();
+        }
+    }
+    for (key, value) in new {
+        let Some(prop) = object.get(key) else {
+            object.append(key, cst_value(value));
+            continue;
+        };
+        match (old.get(key), value) {
+            (Some(before), after) if before == after => {}
+            (Some(Value::Object(before)), Value::Object(after)) => match prop.object_value() {
+                Some(inner) => edit_object(&inner, before, after),
+                None => prop.set_value(cst_value(value)),
+            },
+            (Some(Value::Array(before)), Value::Array(after)) => match prop.array_value() {
+                Some(inner) => edit_array(&inner, before, after),
+                None => prop.set_value(cst_value(value)),
+            },
+            _ => prop.set_value(cst_value(value)),
+        }
+    }
+}
+
+/// Removes the items that `new` lacks and appends the ones it adds.
+fn edit_array(array: &CstArray, old: &[Value], new: &[Value]) {
+    let mut kept = 0;
+    for (item, node) in old.iter().zip(array.elements()) {
+        if new.get(kept) == Some(item) {
+            kept += 1;
+        } else {
+            node.remove();
+        }
+    }
+    for item in &new[kept..] {
+        array.append(cst_value(item));
+    }
+}
+
+/// `text`, which holds `old`, with only the parts written again in which `new` differs, so that
+/// the layout of the user and numbers that do not fit a float stay as they are.
+pub(super) fn rewritten(text: &str, old: &Value, new: &Value) -> Result<String> {
+    if text.trim().is_empty() {
+        return Ok(serde_json::to_string_pretty(new)? + "\n");
+    }
+    let document = CstRootNode::parse(text, &JSONC).context("parsing the file")?;
+    if let (Some(object), Some(old), Some(new)) =
+        (document.object_value(), old.as_object(), new.as_object())
+    {
+        edit_object(&object, old, new);
+    }
+    let edited = document.to_string();
+    // For example a name that is there twice: the reader takes the last one, the edit the first.
+    if serde_json::from_str::<Value>(&edited).ok().as_ref() != Some(new) {
+        bail!("the file cannot be changed without touching its other parts; edit it by hand");
+    }
+    Ok(edited)
+}
 
 /// Sets the server in a JSON config text to what `entry` makes of the present one; None when
 /// it is already identical. A UTF-8 byte order mark is accepted and kept.
@@ -24,6 +100,7 @@ pub(super) fn json_install(
             "the file is not plain JSON (comments or trailing commas?); add the entry by hand",
         )?
     };
+    let before = root.clone();
     let obj = root
         .as_object_mut()
         .ok_or_else(|| anyhow!("the file is not a JSON object"))?;
@@ -36,10 +113,7 @@ pub(super) fn json_install(
         return Ok(None);
     }
     servers.insert(SERVER.into(), value);
-    Ok(Some(format!(
-        "{bom}{}\n",
-        serde_json::to_string_pretty(&root)?
-    )))
+    Ok(Some(format!("{bom}{}", rewritten(text, &before, &root)?)))
 }
 
 /// Removes the server from a JSON config text; None when it is not there. A UTF-8 byte order
@@ -51,14 +125,15 @@ pub fn json_uninstall(text: &str, key: &str) -> Result<Option<String>> {
     }
     let mut root: Value = serde_json::from_str(text)
         .context("the file is not plain JSON; remove the entry by hand")?;
+    let before = root.clone();
     let removed = root
         .get_mut(key)
         .and_then(Value::as_object_mut)
         .and_then(|s| s.shift_remove(SERVER))
         .is_some();
-    Ok(removed
-        .then(|| serde_json::to_string_pretty(&root).map(|t| format!("{bom}{t}\n")))
-        .transpose()?)
+    removed
+        .then(|| rewritten(text, &before, &root).map(|t| format!("{bom}{t}")))
+        .transpose()
 }
 
 pub(super) const VSCODE_SERVERS: &str = "servers";
@@ -181,21 +256,35 @@ pub(super) fn vscode_edit(text: &str, launch: Option<(&Launch, Change)>) -> Resu
     )))
 }
 
-pub(super) fn json_registration(path: &Path, key: &str) -> Option<Registration> {
-    let text = fs::read_to_string(path).ok()?;
+/// The entry in the file at `path`. A file that cannot be read or is not valid is an error: it
+/// does not say that there is no entry.
+pub(super) fn json_registration(path: &Path, key: &str) -> Result<Option<Registration>> {
+    let Some(text) = read_optional(path)? else {
+        return Ok(None);
+    };
+    let text = split_bom(&text).0;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
     // Gemini CLI accepts comments in its settings.
-    let root: Value = jsonc_parser::parse_to_serde_value(split_bom(&text).0, &JSONC).ok()?;
-    let entry = root.get(key)?.get(SERVER)?;
-    let command = entry.get("command")?.as_str()?.to_string();
-    let home = entry
-        .get("env")
-        .and_then(|env| env.get("SB_HOME"))
-        .and_then(Value::as_str);
-    Some(Registration {
+    let root: Value = jsonc_parser::parse_to_serde_value(text, &JSONC)
+        .map_err(|error| anyhow!("{} is not valid JSON: {error}", path.display()))?;
+    let Some(entry) = root.get(key).and_then(|servers| servers.get(SERVER)) else {
+        return Ok(None);
+    };
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).map(String::from);
+    Ok(text(entry.get("command")).map(|command| Registration {
         command,
-        home: home.map(String::from),
+        args: entry
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|arg| text(Some(arg)))
+            .collect(),
+        home: text(entry.get("env").and_then(|env| env.get("SB_HOME"))),
         ..Default::default()
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -203,6 +292,7 @@ mod tests {
     use super::super::tests::launch;
     use super::super::{Change, SERVER, entry};
     use super::*;
+    use std::fs;
 
     #[test]
     fn json_keeps_other_servers_and_order() {
@@ -228,6 +318,44 @@ mod tests {
     }
 
     #[test]
+    fn json_edits_leave_the_rest_of_the_file_as_it_is() {
+        let text = concat!(
+            "{\n    \"id\": 123456789012345678901234567890,\n    \"list\": [1, 2,   3],\n",
+            "    \"mcpServers\": {\n        \"other\": {\"command\": \"x\", \"args\": []}\n    },\n",
+            "    \"last\": 1.50\n}",
+        );
+        let new = json_install(text, "mcpServers", |_| Ok(entry(&launch(None), false)))
+            .unwrap()
+            .unwrap();
+        for kept in [
+            "\n    \"id\": 123456789012345678901234567890,\n    \"list\": [1, 2,   3],\n",
+            "\n        \"other\": {\"command\": \"x\", \"args\": []}",
+            "\n    \"last\": 1.50\n}",
+        ] {
+            assert!(new.contains(kept), "{new}");
+        }
+        assert!(new.contains("\n        \"secondbrain\": {\n"), "{new}");
+        let removed = json_uninstall(&new, "mcpServers").unwrap().unwrap();
+        assert_eq!(removed, text);
+        // The reader takes the last of two equal names, and an edit could change the other one.
+        let twice = r#"{"mcpServers": {}, "mcpServers": {"other": {}}}"#;
+        assert!(json_install(twice, "mcpServers", |_| Ok(json!({}))).is_err());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_does_not_count_as_no_entry() {
+        let dir = crate::temp::folder("mcp", "unreadable");
+        let path = dir.join("mcp.json");
+        assert!(json_registration(&path, "mcpServers").unwrap().is_none());
+        fs::write(&path, "").unwrap();
+        assert!(json_registration(&path, "mcpServers").unwrap().is_none());
+        fs::write(&path, "{\"mcpServers\": ").unwrap();
+        let error = json_registration(&path, "mcpServers").unwrap_err();
+        assert!(error.to_string().contains("is not valid JSON"), "{error}");
+        assert!(json_registration(&dir, "mcpServers").is_err());
+    }
+
+    #[test]
     fn json_accepts_and_keeps_a_byte_order_mark() {
         let text = "\u{feff}{\"mcpServers\": {\"other\": {\"command\": \"x\"}}}\r\n";
         let new = json_install(text, "mcpServers", |_| Ok(entry(&launch(None), false)))
@@ -245,7 +373,7 @@ mod tests {
 
         let path = crate::temp::folder("mcp", "bom").join("bom.json");
         fs::write(&path, &new).unwrap();
-        let found = json_registration(&path, "mcpServers");
+        let found = json_registration(&path, "mcpServers").unwrap();
         assert_eq!(
             found.map(|f| (f.command, f.home)),
             Some((r"C:\Tools\sb.exe".to_string(), None))

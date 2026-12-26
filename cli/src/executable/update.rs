@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -297,13 +297,13 @@ fn uncommitted(root: &Path) -> Option<String> {
             (changes > 0).then(|| {
                 format!(
                     "{} has {changes} uncommitted change(s) under cli/ or .claude/skills/",
-                    root.display()
+                    crate::portable::plain(root).display()
                 )
             })
         }
         _ => Some(format!(
             "Git cannot confirm that {} has no uncommitted changes",
-            root.display()
+            crate::portable::plain(root).display()
         )),
     }
 }
@@ -443,9 +443,38 @@ fn replace(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
     fs::rename(staged, exe).context("replacing the installed executable")
 }
 
+/// The build at `exe`; None when no file is there. A file that cannot be read is an error, never
+/// the same as another build.
+fn installed_build(exe: &Path) -> Result<Option<Option<Build>>> {
+    let open = || match fs::File::open(exe) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        opened => opened.map(|_| true),
+    };
+    #[cfg(windows)]
+    let there = {
+        let mut there = false;
+        retry_in_use(IN_USE_WAIT, || {
+            there = open()?;
+            Ok(())
+        })
+        .map(|()| there)
+    };
+    #[cfg(not(windows))]
+    let there = open();
+    let there =
+        there.with_context(|| format!("reading {}", crate::portable::plain(exe).display()))?;
+    Ok(there.then(|| file_build(exe)))
+}
+
 fn restore(exe: &Path, backup: &Path) -> Result<()> {
     #[cfg(windows)]
     {
+        // ReplaceFileW needs a file to replace. A new one gets the permissions of its folder.
+        if !exe.try_exists()? {
+            return fs::copy(backup, exe)
+                .map(|_| ())
+                .context("restoring the previous executable");
+        }
         // The current process may still be mapped to the backup. ReplaceFileW
         // opens the replacement exclusively, so restore through a fresh copy.
         let token = unique_token();
@@ -595,7 +624,7 @@ fn start_installed(
         ensure!(
             root.join("cli/Cargo.toml").is_file(),
             "no cli/Cargo.toml under {}",
-            root.display()
+            crate::portable::plain(&root).display()
         );
         consent::set(exe, &root)?;
         root
@@ -612,7 +641,7 @@ fn start_installed(
         requested.map(|_| {
             format!(
                 "Trusted local builds from {} for {}. Run sb start to check for updates.\n",
-                root.display(),
+                crate::portable::plain(&root).display(),
                 running.display()
             )
         })
@@ -647,14 +676,14 @@ fn start_installed(
                     ),
                     None => format!(
                         "no newer build in {} was made from its committed source (source {})",
-                        root.display(),
+                        crate::portable::plain(&root).display(),
                         current.id
                     ),
                 },
             ),
             Err(error) => Some(format!(
                 "the source files of {} cannot be read ({error})",
-                root.display()
+                crate::portable::plain(&root).display()
             )),
         }
     };
@@ -874,7 +903,14 @@ fn launch(
         (Err(error), Some(Rollback { build, backup, .. })) => {
             lock.lock()
                 .context("locking the installation for rollback")?;
-            if file_build(exe).as_ref() != Some(build) {
+            let installed = installed_build(exe).with_context(|| {
+                format!(
+                    "startup failed ({error:#}), and the installation was not rolled back; restore it from {}",
+                    crate::portable::plain(backup).display()
+                )
+            })?;
+            // An antivirus can have taken the new build away: then the previous one goes back.
+            if installed.is_some_and(|found| found.as_ref() != Some(build)) {
                 // Another start changed the installation meanwhile: leave it, and stop here
                 // rather than install another build over it.
                 return Err(error);
@@ -1687,6 +1723,28 @@ mod tests {
             "{error:#}"
         );
         assert_ne!(fs::read(exe).unwrap(), b"previous");
+
+        // What the installation holds is unknown when it cannot be read, and missing is not
+        // another build.
+        assert!(installed_build(exe).unwrap().is_some());
+        assert!(installed_build(&dir.join("gone")).unwrap().is_none());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(exe)
+                .unwrap();
+            assert!(installed_build(exe).is_err());
+            drop(held);
+        }
+        let gone = dir.join(format!("gone{}", env::consts::EXE_SUFFIX));
+        fs::write(&backup, "previous").unwrap();
+        restore(&gone, &backup).unwrap();
+        assert_eq!(fs::read_to_string(&gone).unwrap(), "previous");
+        fs::write(&backup, "previous").unwrap();
+
         let error = run(Some((&own, &backup))).unwrap().unwrap_err();
         assert!(
             format!("{error:#}").contains("updated build exited"),

@@ -1,6 +1,7 @@
 //! Git and shell commands with a deadline, and the lock on the worktree of a run.
 
 use super::sandbox::without_credentials;
+use super::shell::with_call;
 use super::{interrupt, process, tail};
 use crate::task::acceptance_command;
 use anyhow::{Context as _, Result, bail};
@@ -16,7 +17,11 @@ pub(super) fn check_accept(
 ) -> Result<(bool, String, String)> {
     // The shell would not check every line of a longer command.
     acceptance_command(command)?;
-    let mut cmd = shell_command(command.trim());
+    let mut line = command.trim().to_string();
+    if cfg!(windows) {
+        line = with_call(&line, root)?;
+    }
+    let mut cmd = shell_command(&line);
     cmd.current_dir(root);
     without_credentials(&mut cmd);
     let capture = process::capture(cmd, None, timeout)
@@ -65,6 +70,9 @@ fn shell_command(command: &str) -> Command {
         use std::os::windows::process::CommandExt as _;
         let mut c = Command::new("cmd");
         c.raw_arg(format!("/D /S /C \"{command}\""));
+        // An agent client can set it, and `cmd` would then not find a script of the checkout by
+        // its bare name, which `shell::place` counts as there.
+        c.env_remove("NoDefaultCurrentDirectoryInExePath");
         c
     }
     #[cfg(not(windows))]
@@ -322,5 +330,29 @@ mod tests {
         )
         .unwrap();
         assert!(passed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_file_that_ends_with_a_bare_exit_reports_its_failure() {
+        let dir = crate::temp::folder("run", "batch");
+        std::fs::write(
+            dir.join("check.cmd"),
+            "@echo off\r\ncmd /c exit %1\r\nif errorlevel 1 exit /b\r\necho good\r\n",
+        )
+        .unwrap();
+        let check = |line: &str| check_accept(&dir, line, Duration::from_secs(30)).unwrap();
+        for line in [
+            "check.cmd 3",
+            "check 3",
+            "echo x && check 3",
+            ".\\check.cmd 3",
+        ] {
+            let (passed, detail, _) = check(line);
+            assert!(!passed && detail.starts_with("exit 3"), "{line}: {detail}");
+        }
+        assert!(check("check.cmd 0").0);
+        assert!(check("check.cmd 3 || echo fallback").0);
+        assert!(check_accept(&dir, "check.cmd ^3", Duration::from_secs(30)).is_err());
     }
 }

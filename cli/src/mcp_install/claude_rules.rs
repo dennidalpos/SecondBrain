@@ -1,6 +1,7 @@
 //! The allow rules of Claude Code for the tools of SecondBrain.
 
 use super::files::{ensure_regular_or_missing, split_bom, write_with_backup};
+use super::json::rewritten;
 use super::{Dirs, SERVER, claude_settings_path};
 use crate::store::read_optional;
 use anyhow::{Context as _, Result, anyhow};
@@ -43,6 +44,7 @@ pub fn claude_allow_edit(text: &str, rules: &[String], add: bool) -> Result<Opti
             "the file is not plain JSON (comments or trailing commas?); edit permissions.allow by hand",
         )?
     };
+    let old = root.clone();
     let obj = root
         .as_object_mut()
         .ok_or_else(|| anyhow!("the file is not a JSON object"))?;
@@ -76,10 +78,7 @@ pub fn claude_allow_edit(text: &str, rules: &[String], add: bool) -> Result<Opti
     if allow.len() == before {
         return Ok(None);
     }
-    Ok(Some(format!(
-        "{bom}{}\n",
-        serde_json::to_string_pretty(&root)?
-    )))
+    Ok(Some(format!("{bom}{}", rewritten(text, &old, &root)?)))
 }
 
 /// How many of `rules` a Claude Code settings text lacks in `permissions.allow`. An empty

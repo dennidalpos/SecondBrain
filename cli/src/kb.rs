@@ -265,7 +265,11 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(existing) = tx
         .query_row(
-            "SELECT id FROM sources WHERE text_hash IN (?1, ?2) ORDER BY id LIMIT 1",
+            // Text that a later revision replaced can come back: nothing lists or finds it now.
+            &format!(
+                "SELECT s.id FROM sources s WHERE s.text_hash IN (?1, ?2) AND {CURRENT}
+                 ORDER BY s.id LIMIT 1"
+            ),
             params![hash, imported_hash],
             |r| r.get::<_, i64>(0),
         )
@@ -594,7 +598,7 @@ pub fn hit_line(h: &Hit) -> String {
 }
 
 pub fn search_text(d: &Dossier, query: &str, para: Option<&str>, limit: usize) -> Result<String> {
-    let hits = search(d, query, para, limit.max(1))?;
+    let hits = search(d, query, para, limit)?;
     if hits.is_empty() {
         return Ok("No matching sources.\n".into());
     }
@@ -721,16 +725,14 @@ pub fn stats(home: &Home, d: &Dossier) -> Result<String> {
     let dir = originals_dir(home, d)?;
     s.push_str(&format!("- originals {}\n", dir.display()));
     if let Ok(entries) = fs::read_dir(&dir) {
-        let known: Vec<String> = connect(d, false)?
-            .map(|conn| {
-                conn.prepare("SELECT original_rel FROM sources WHERE original_rel IS NOT NULL")
-                    .and_then(|mut st| {
-                        st.query_map([], |r| r.get::<_, String>(0))?
-                            .collect::<rusqlite::Result<Vec<String>>>()
-                    })
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
+        // An error here is not an empty list, which would call every original an orphan.
+        let known: Vec<String> = match connect(d, false)? {
+            Some(conn) => conn
+                .prepare("SELECT original_rel FROM sources WHERE original_rel IS NOT NULL")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+            None => Vec::new(),
+        };
         let orphans: Vec<String> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
@@ -784,10 +786,11 @@ pub fn overview(d: &Dossier, budget_left: Option<usize>) -> Result<Option<String
     Ok(Some(s))
 }
 
-/// Titles and summaries of the sources, for `sb check` to keep out of repositories.
+/// Titles and summaries of the sources, earlier revisions included, for `sb check` to keep out of
+/// repositories.
 /// Sources that cannot be read are an error: without them the check would pass unseen text.
 pub fn needles(d: &Dossier) -> Result<Vec<String>> {
-    let sources = list(d, &Filter::default()).with_context(|| {
+    let sources = titles_and_summaries(d).with_context(|| {
         format!(
             "cannot read the sources of {}, so their titles and summaries cannot be checked; run `sb doctor`",
             d.meta.identity
@@ -795,10 +798,24 @@ pub fn needles(d: &Dossier) -> Result<Vec<String>> {
     })?;
     Ok(sources
         .into_iter()
-        .flat_map(|s| [s.title, s.summary])
+        .flat_map(|(title, summary)| [title, summary])
         .map(|t| t.trim().to_lowercase())
         .filter(|t| t.chars().count() >= 12)
         .collect())
+}
+
+fn titles_and_summaries(d: &Dossier) -> Result<Vec<(String, String)>> {
+    let Some(conn) = connect(d, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare("SELECT title, summary FROM sources")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[cfg(test)]

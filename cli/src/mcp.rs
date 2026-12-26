@@ -79,26 +79,31 @@ fn handle_batch(home: &Home, cwd: &Path, batch: &[Value]) -> Option<Value> {
     let replies: Vec<Value> = batch
         .iter()
         .filter_map(|msg| match msg.get("method").and_then(Value::as_str) {
-            None => Some(error(
-                Value::Null,
-                -32600,
-                "invalid request: a batch entry needs a method",
-            )),
             Some("initialize") => Some(error(
                 msg.get("id").cloned().unwrap_or(Value::Null),
                 -32600,
                 "invalid request: initialize cannot be part of a batch",
             )),
-            Some(_) => handle(home, cwd, msg),
+            _ => handle(home, cwd, msg),
         })
         .collect();
     (!replies.is_empty()).then_some(Value::Array(replies))
 }
 
-/// Answers one JSON-RPC message; notifications get no answer.
+/// Answers one JSON-RPC message; notifications and responses get no answer.
 pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
+    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+        if msg.get("result").is_some() || msg.get("error").is_some() {
+            return None;
+        }
+        let id = msg.get("id").filter(|id| id.is_string() || id.is_number());
+        return Some(error(
+            id.cloned().unwrap_or(Value::Null),
+            -32600,
+            "invalid request: a message needs a method",
+        ));
+    };
     let id = msg.get("id").cloned()?;
-    let method = msg["method"].as_str().unwrap_or_default();
     let params = &msg["params"];
     let result = match method {
         "initialize" => {
@@ -129,6 +134,11 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
                 .filter(|v| !v.is_null())
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            // https://modelcontextprotocol.io/specification/2025-11-25/server/tools (read
+            // 2026-12-26): an unknown tool is an error of the protocol, not a tool result.
+            if !tool_names().iter().any(|known| known == name) {
+                return Some(error(id, -32602, &format!("unknown tool: {name}")));
+            }
             match call(home, cwd, name, &args) {
                 Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
                 Err(e) => {
@@ -200,6 +210,62 @@ fn bad_lines_get_errors_and_the_server_keeps_serving() {
 }
 
 #[cfg(test)]
+#[test]
+fn an_example_of_a_ready_handoff_answers_every_question() {
+    let ready: Vec<Value> = EXAMPLES
+        .iter()
+        .filter(|(key, _)| key.starts_with("prepare_task"))
+        .map(|(_, text)| serde_json::from_str(text).unwrap())
+        .filter(|example: &Value| example["decision"] == "ready")
+        .collect();
+    assert!(!ready.is_empty());
+    for example in ready {
+        for key in [
+            "checks",
+            "commands",
+            "inputs",
+            "decisions",
+            "authorizations",
+        ] {
+            assert!(example[key].is_string(), "{key} in {example}");
+        }
+    }
+}
+
+#[test]
+fn what_is_not_a_request_gets_the_error_of_the_protocol() {
+    let home = Home {
+        root: PathBuf::from("nonexistent-mcp-fixture"),
+    };
+    let ask = |message: Value| handle(&home, Path::new("."), &message);
+    for (message, id) in [
+        (json!(5), Value::Null),
+        (json!({"foo": 1}), Value::Null),
+        (json!({"id": 1}), json!(1)),
+        (json!({"id": "a", "method": 5}), json!("a")),
+    ] {
+        let reply = ask(message.clone()).unwrap();
+        assert_eq!(reply["error"]["code"], -32600, "{message}");
+        assert_eq!(reply["id"], id, "{message}");
+    }
+    assert!(ask(json!({"id": 1, "result": {}})).is_none());
+    assert!(ask(json!({"method": "notifications/initialized"})).is_none());
+
+    let call = |name: &str, arguments: Value| {
+        ask(json!({"id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}))
+        .unwrap()
+    };
+    assert_eq!(call("nope", json!({}))["error"]["code"], -32602);
+    let refused = call("get_guide", json!({"topik": "chat"}));
+    assert_eq!(refused["result"]["isError"], true);
+    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("'topik'") && text.contains("it takes: topic"),
+        "{text}"
+    );
+}
+
 #[test]
 fn batches_get_one_array_of_replies() {
     let home = Home {
@@ -290,7 +356,7 @@ fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value
     json!({
         "name": name,
         "description": description,
-        "inputSchema": {"type": "object", "properties": props, "required": required}
+        "inputSchema": {"type": "object", "properties": props, "required": required, "additionalProperties": false}
     })
 }
 
@@ -631,15 +697,15 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "prepare_task.confirmed",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
     ),
     (
         "prepare_task.allow_commit",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}"#,
     ),
     (
         "prepare_task.revision",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
     ),
     (
         "add_decision",
@@ -854,8 +920,21 @@ pub fn reference_table() -> Result<String> {
 }
 
 fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
-    if !args.is_object() {
+    let Some(given) = args.as_object() else {
         bail!("arguments must be a JSON object");
+    };
+    // An ignored argument would let a mistyped one pass as if it had taken effect.
+    if let Some(tool) = tools().into_iter().find(|tool| tool["name"] == name)
+        && let Some(known) = tool["inputSchema"]["properties"].as_object()
+        && let Some(unknown) = given.keys().find(|key| !known.contains_key(*key))
+    {
+        let names: Vec<&str> = known.keys().map(String::as_str).collect();
+        let names = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        bail!("unknown argument '{unknown}' for {name}; it takes: {names}");
     }
     // A mistyped repository must not fall back to the checkout the server runs in.
     let repo = match &args["repo"] {
@@ -996,7 +1075,10 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 &d,
                 &str_arg("query")?,
                 para.as_deref(),
-                opt_u32("limit")?.map_or(20, |l| l as usize),
+                match opt_u32("limit")? {
+                    Some(0) => bail!("limit must be 1 or more"),
+                    limit => limit.map_or(20, |l| l as usize),
+                },
             )
         }
         "update_source" => {
@@ -1233,7 +1315,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             // a repo that was named but does not resolve is an error.
             let d = match repo {
                 Some(_) => Some(home.resolve_repo(repo, cwd)?),
-                None => home.resolve_repo(None, cwd).ok(),
+                None => home.checkout_dossier(cwd)?,
             };
             ops::rules_text(home, d.as_ref())
         }

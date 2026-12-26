@@ -89,7 +89,9 @@ fn finds_a_packaged_claude_desktop_registration() {
         Some(config)
     );
     assert_eq!(
-        secondbrain::mcp_install::registered(&client, &dirs, false),
+        secondbrain::mcp_install::registration(&client, &dirs, false)
+            .unwrap()
+            .map(|found| (found.command, found.home)),
         Some(("sb".into(), None))
     );
 }
@@ -476,7 +478,7 @@ title: {title}
             .any(|f| f.state == State::Manual && f.text.contains("dependency only by number")),
         "{fixed:?}"
     );
-    let error = d.renumber_duplicates().unwrap_err().to_string();
+    let error = d.reconcile().unwrap_err().to_string();
     assert!(error.contains("ambiguous blocker"), "{error}");
     for (path, text) in files {
         assert_eq!(fs::read_to_string(path).unwrap(), text);
@@ -836,6 +838,128 @@ fn reports_a_client_that_reads_another_data_folder() {
         "{found:?}"
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), config);
+}
+
+/// Copies the test program next to `data`, as `<data>/bin/<name>`: its default data folder.
+fn program_of(data: &Path) -> String {
+    let bin = data.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let name = if cfg!(windows) { "sb.exe" } else { "sb" };
+    fs::copy(std::env::current_exe().unwrap(), bin.join(name)).unwrap();
+    bin.join(name).display().to_string()
+}
+
+#[test]
+fn reports_the_data_folder_of_the_arguments_and_of_the_program() {
+    let home = temp("home");
+    let other = temp("other-home");
+    let repo = git_repo("https://github.com/acme/three-homes.git");
+    sb(&home, &repo, &["init"]);
+    sb(&other, &repo, &["init"]);
+    let d = dirs();
+    let file = d.home.join(".cursor").join("mcp.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let [ours, theirs] = [&home, &other].map(|root| root.display().to_string());
+    let missing = other.join("missing").display().to_string();
+    let command = program_of(&other);
+    let env = serde_json::json!({"SB_HOME": ours});
+    for (entry, expected) in [
+        // `--home` wins over a right SB_HOME.
+        (
+            serde_json::json!({"command": "sb", "args": ["--home", theirs, "mcp"], "env": env}),
+            Some("the client reads other data"),
+        ),
+        (
+            serde_json::json!({"command": "sb", "args": [format!("--home={missing}"), "mcp"]}),
+            Some("is not a SecondBrain folder"),
+        ),
+        (
+            serde_json::json!({"command": command, "args": ["mcp"]}),
+            Some("names no data folder"),
+        ),
+        (
+            serde_json::json!({"command": "sb", "args": ["--home", ours, "mcp"]}),
+            None,
+        ),
+        (
+            serde_json::json!({"command": command, "args": ["mcp"], "env": env}),
+            None,
+        ),
+    ] {
+        let config = serde_json::json!({"mcpServers": {"secondbrain": entry}}).to_string();
+        fs::write(&file, &config).unwrap();
+        let found = check(&home, &d, true);
+        assert_eq!(found.len(), expected.iter().len(), "{config}: {found:?}");
+        if let Some(text) = expected {
+            assert!(has(&found, State::Manual, text), "{found:?}");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), config);
+    }
+}
+
+#[test]
+fn reports_a_client_configuration_it_cannot_read_and_a_disabled_entry() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/client-files.git");
+    sb(&home, &repo, &["init"]);
+    let d = dirs();
+    let cursor = d.home.join(".cursor").join("mcp.json");
+    let codex = d.home.join(".codex");
+    fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(&cursor, "{ not json").unwrap();
+    let entry = format!(
+        "[mcp_servers.secondbrain]\ncommand = 'sb'\nargs = ['mcp']\nenabled = false\nenv = {{ SB_HOME = '{}' }}\n",
+        home.display()
+    );
+    fs::write(codex.join("config.toml"), &entry).unwrap();
+    let found = check(&home, &d, true);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(has(&found, State::Manual, "is not known"), "{found:?}");
+    assert!(has(&found, State::Manual, "enabled = false"), "{found:?}");
+    assert_eq!(fs::read_to_string(&cursor).unwrap(), "{ not json");
+
+    fs::remove_file(&cursor).unwrap();
+    let command = std::env::current_exe().unwrap().display().to_string();
+    fs::write(
+        codex.join("config.toml"),
+        entry.replace("'sb'", &format!("'{command}'")),
+    )
+    .unwrap();
+    let added = record(&home, "codex", &codex, &d).unwrap();
+    assert!(added.contains("enabled = false"), "{added}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_profile_or_program_under_another_spelling_is_the_same() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/spelling.git");
+    sb(&home, &repo, &["init"]);
+    let d = dirs();
+    let folder = temp("desktop");
+    let link = temp("links").join("desktop");
+    let made = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&folder)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let command = std::env::current_exe().unwrap().display().to_string();
+    let config = serde_json::json!({"mcpServers": {"secondbrain": {
+        "command": command.replace('\\', "/"), "args": ["mcp"],
+        "env": {"SB_HOME": home.display().to_string()}
+    }}});
+    fs::write(
+        folder.join("claude_desktop_config.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    let added = record(&home, "claude-desktop", &folder, &d).unwrap();
+    assert!(added.contains("No problems found"), "{added}");
+    let again = record(&home, "claude-desktop", &link, &d).unwrap();
+    assert!(again.starts_with("Already recorded"), "{again}");
 }
 
 #[test]
@@ -1322,5 +1446,22 @@ fn mcp_commands_take_a_client_in_any_case() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+}
+
+#[test]
+fn an_unreadable_dossier_does_not_hide_a_damaged_source_database() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/zeta.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add"]);
+    let data = Home { root: home.clone() };
+    let good = data.resolve_repo(None, &repo).unwrap();
+    fs::write(good.dir.join("kb.db"), "not a database\n".repeat(400)).unwrap();
+    let bad = data.create("github.com/acme/alpha").unwrap();
+    fs::write(bad.dir.join("repo.json"), "{").unwrap();
+    let found = check(&home, &dirs(), false);
+    for text in ["repo.json cannot be read", "kb.db does not answer"] {
+        assert!(found.iter().any(|f| f.text.contains(text)), "{found:?}");
     }
 }

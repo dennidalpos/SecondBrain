@@ -188,7 +188,7 @@ pub(crate) fn recover_import(dir: &Path) -> Result<Option<String>> {
         )
     };
     // Standard error, so MCP output on standard output stays clean.
-    eprintln!("sb: {note}");
+    crate::style::eprint(&format!("sb: {note}\n"));
     Ok(Some(note))
 }
 

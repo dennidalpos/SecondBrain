@@ -380,7 +380,7 @@ pub enum KbCmd {
         #[arg(long, value_parser = values::para(), ignore_case = true, hide_possible_values = true)]
         para: Option<String>,
         /// Show at most this many sources
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = 20, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: usize,
     },
     /// Move a source to another PARA group
@@ -706,7 +706,7 @@ fn check(
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
         check::Range::Push {
-            revs: check::hook_revs(&input),
+            revs: check::hook_revs(&input)?,
             remote: remote.clone(),
         }
     } else if history {
@@ -1170,7 +1170,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 // only; a repository that was named but does not resolve is an error.
                 let d = match &repo {
                     Some(_) => Some(home.resolve_repo(repo.as_deref(), cwd)?),
-                    None => home.resolve_repo(None, cwd).ok(),
+                    None => home.checkout_dossier(cwd)?,
                 };
                 ops::rules_text(&home, d.as_ref())
             }

@@ -19,13 +19,15 @@ use crate::git;
 use crate::task::{Status, Task, one_line};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 const RULES_TEMPLATE: &str = "# Shared rules\n\n<!-- Rules written here are copied into the SecondBrain block of every linked repository's AGENTS.md when you run `sb rules sync`. Keep them short. HTML comments like this one are not copied. -->\n";
-const ATTRIBUTES_TEMPLATE: &str = "* text eol=lf\n";
+const ATTRIBUTES_TEMPLATE: &str =
+    "* text eol=lf\ndecisions.md merge=union\ndecisions-archive.md merge=union\n";
 const DATA_FOLDER: &str = "repo_data";
 
 pub(crate) fn unique_token() -> String {
@@ -217,7 +219,11 @@ impl std::error::Error for Outdated {}
 
 pub const PATHS_FILE: &str = "paths.json";
 
-/// A reversible directory name. The `~` in front tells it from the names 1.0.0 gave.
+/// The longest file name that Windows, macOS and Linux accept.
+const MAX_NAME: usize = 255;
+
+/// A directory name for `identity`, reversible unless it had to be shortened. The `~` in front
+/// tells it from the names 1.0.0 gave.
 pub fn slug(identity: &str) -> String {
     use std::fmt::Write as _;
 
@@ -232,13 +238,20 @@ pub fn slug(identity: &str) -> String {
     }
     // Windows removes trailing dots from ordinary directory names.
     name.push('~');
+    if name.len() > MAX_NAME {
+        // File systems refuse a longer name. A `~` inside cannot come from an identity, where it
+        // is written `%7e`, so a shortened name never equals the name of another repository.
+        let hash = crate::kb::text_hash(identity);
+        name.truncate(180);
+        name = format!("{name}~{}~", &hash[..32]);
+    }
     name
 }
 
 /// The folder that holds all the data, next to `sb` itself and never in a user profile folder:
 /// `repo_data` in the SecondBrain checkout the executable lives in (ignored by Git, so a fresh
 /// clone starts empty), or beside the executable when it runs outside a checkout.
-fn data_dir(executable: &Path) -> PathBuf {
+pub(crate) fn data_dir(executable: &Path) -> PathBuf {
     let beside = executable.parent().unwrap_or_else(|| Path::new("."));
     executable
         .ancestors()
@@ -337,8 +350,9 @@ impl Home {
                 }
                 Some(".gitattributes")
                     if kind.is_file()
-                        && fs::read_to_string(&path)?.replace("\r\n", "\n")
-                            == ATTRIBUTES_TEMPLATE =>
+                        && fs::read_to_string(&path)?
+                            .lines()
+                            .all(|line| ATTRIBUTES_TEMPLATE.lines().any(|l| l == line)) =>
                 {
                     continue;
                 }
@@ -510,6 +524,16 @@ impl Home {
                 && d.has_path(&root.to_string_lossy())
                 && d.same_history(root)
         }))
+    }
+
+    /// The dossier of the checkout that `cwd` is in: None outside a repository and in one that
+    /// was not added. A dossier or a repository that cannot be read is an error.
+    pub fn checkout_dossier(&self, cwd: &Path) -> Result<Option<Dossier>> {
+        self.require()?;
+        let Some(root) = git::work_tree(cwd).with_context(|| crate::ops::unreadable(cwd))? else {
+            return Ok(None);
+        };
+        self.find_checkout(&git::identity(&root), &root)
     }
 
     /// A dossier from `spec` (a folder, an identity, or the last part of one), or from `cwd`.
@@ -959,15 +983,43 @@ impl Dossier {
         let file = self.dir.join("decisions.md");
         let text = read_optional(&file)?.unwrap_or_default();
         let (mut head, mut keep, mut old) = (Vec::new(), Vec::new(), Vec::new());
+        // Lines that continue an entry, as someone may write them by hand, go where it goes.
+        let mut entry: Option<bool> = None;
+        let mut blank = Vec::new();
         for line in text.lines() {
-            if line.starts_with("- ") {
-                match line.get(2..12) {
-                    Some(day) if date::is_date(day) && day < cutoff => old.push(line),
-                    _ => keep.push(line),
-                }
-            } else if !line.starts_with(POINTER) {
-                head.push(line);
+            if line.trim().is_empty() {
+                blank.push(line);
+                continue;
             }
+            let indented = line.starts_with([' ', '\t']);
+            let (moves, continues) = if line.starts_with("- ") {
+                let moves = line
+                    .get(2..12)
+                    .is_some_and(|day| date::is_date(day) && day < cutoff);
+                (Some(moves), false)
+            } else if indented || (blank.is_empty() && !line.starts_with(['#', '<'])) {
+                (entry, true)
+            } else {
+                (None, false)
+            };
+            let moves = if line.starts_with(POINTER) {
+                None
+            } else {
+                moves
+            };
+            let target = match moves {
+                Some(true) => &mut old,
+                Some(false) => &mut keep,
+                None => &mut head,
+            };
+            if continues || moves.is_none() {
+                target.append(&mut blank);
+            }
+            blank.clear();
+            if !line.starts_with(POINTER) {
+                target.push(line);
+            }
+            entry = moves;
         }
         if old.is_empty() {
             return Ok(0);
@@ -999,7 +1051,7 @@ impl Dossier {
             out.push('\n');
         }
         write_atomic(&file, &out)?;
-        Ok(old.len())
+        Ok(old.iter().filter(|line| line.starts_with("- ")).count())
     }
 
     pub fn tasks(&self) -> Result<Vec<Task>> {
@@ -1058,6 +1110,14 @@ impl Dossier {
         })
     }
 
+    /// The lock of `with_lock`, held until the result is dropped. Inside it only functions that
+    /// do not ask for the lock again may run.
+    pub(crate) fn lock(&self) -> Result<fs::File> {
+        let lock = lock_dossier(&self.tasks_dir())?;
+        crate::kb::recover_import(&self.dir)?;
+        Ok(lock)
+    }
+
     /// Writes a task to its existing file, or to a new `0012-title.md`.
     pub fn save_task(&self, task: &Task) -> Result<PathBuf> {
         self.with_lock(|| self.save_task_locked(task))
@@ -1078,60 +1138,112 @@ impl Dossier {
         Ok(path)
     }
 
-    /// Reassigns duplicate display numbers without moving files or guessing which task a
-    /// dependency recorded only by number referred to. Returns (old, new, title).
-    pub fn renumber_duplicates(&self) -> Result<Vec<(u32, u32, String)>> {
-        self.with_lock(|| {
-            let mut files = self.task_files()?;
-            files.sort_by(|(pa, a), (pb, b)| (a.id, &a.created, pa).cmp(&(b.id, &b.created, pb)));
-            let archived = self.archived_tasks()?;
-            let mut next = files
-                .iter()
-                .map(|(_, t)| t.id)
-                .chain(archived.iter().map(|t| t.id))
-                .max()
-                .unwrap_or(0);
-            let mut seen = std::collections::HashSet::new();
-            let mut duplicates = std::collections::HashSet::new();
-            for (_, task) in &files {
-                if !seen.insert(task.id) { duplicates.insert(task.id); }
-            }
-            if duplicates.is_empty() { return Ok(Vec::new()); }
-            for (_, task) in &files {
-                if task.blocker_keys.is_empty() && task.blocked_by.iter().any(|id| duplicates.contains(id)) {
-                    bail!("task #{} has an ambiguous blocker; resolve the dependency in its task file before renumbering", task.id);
-                }
-            }
-            seen.clear();
-            let mut moved = Vec::new();
-            let mut changed = std::collections::HashSet::new();
-            for (path, task) in &mut files {
-                if seen.insert(task.id) {
-                    continue;
-                }
-                let old = task.id;
-                next = next.checked_add(1).ok_or_else(|| anyhow!("task ids exhausted"))?;
-                task.id = next;
-                task.updated = date::today();
-                changed.insert(path.clone());
-                moved.push((old, task.id, task.title.clone()));
-            }
-            let tasks: Vec<_> = files.iter().map(|(_, task)| task.clone()).collect();
-            let keys = task_keys(&tasks)?;
-            for (path, task) in &mut files {
-                if !task.blocker_keys.is_empty() {
-                    let ids = resolve_blocker_keys(task, &keys).ok_or_else(|| anyhow!("task #{} has a missing blocker key", task.id))?;
-                    if task.blocked_by != ids {
-                        task.blocked_by = ids;
-                        changed.insert(path.clone());
-                    }
-                }
-            }
-            for (path, task) in files {
-                if changed.contains(&path) { write_atomic(&path, &task.to_markdown())?; }
-            }
-            Ok(moved)
+    /// Repairs what a sync of two machines can leave: an archived task that is needed again goes
+    /// back to `tasks/`, and tasks that share a number get their own.
+    pub fn reconcile(&self) -> Result<Reconciled> {
+        self.with_lock(|| self.reconcile_locked())
+    }
+
+    pub(crate) fn reconcile_locked(&self) -> Result<Reconciled> {
+        let restored = self.restore_needed_tasks()?;
+        let renumbered = self.renumber_duplicates()?;
+        Ok(Reconciled {
+            restored,
+            renumbered,
         })
+    }
+
+    /// Moves archived tasks back that `needed_from_archive` names. Returns (number, title).
+    fn restore_needed_tasks(&self) -> Result<Vec<(u32, String)>> {
+        let archived = self.archived_task_files()?;
+        let mut plan = Vec::new();
+        for i in needed_from_archive(&self.task_files()?, &archived) {
+            let (path, task) = &archived[i];
+            let name = path
+                .file_name()
+                .ok_or_else(|| anyhow!("task file has no name: {}", path.display()))?;
+            let dest = self.tasks_dir().join(name);
+            if dest.exists() {
+                bail!(
+                    "task #{} is needed again, but {} already exists; compare it with {}",
+                    task.id,
+                    dest.display(),
+                    path.display()
+                );
+            }
+            plan.push((path, dest, task));
+        }
+        let mut restored = Vec::new();
+        for (path, dest, task) in plan {
+            fs::rename(path, &dest)
+                .with_context(|| format!("moving {} out of the archive", path.display()))?;
+            restored.push((task.id, task.title.clone()));
+        }
+        Ok(restored)
+    }
+
+    /// Reassigns duplicate display numbers without moving files or guessing which task a
+    /// dependency recorded only by number referred to. An archived task keeps its number.
+    /// Returns (old, new, title).
+    fn renumber_duplicates(&self) -> Result<Vec<(u32, u32, String)>> {
+        let mut files = self.task_files()?;
+        files.sort_by(|(pa, a), (pb, b)| (a.id, &a.created, pa).cmp(&(b.id, &b.created, pb)));
+        let archived = self.archived_tasks()?;
+        let duplicates = duplicate_numbers(&files, &archived);
+        if duplicates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut next = files
+            .iter()
+            .map(|(_, t)| t.id)
+            .chain(archived.iter().map(|t| t.id))
+            .max()
+            .unwrap_or(0);
+        for (_, task) in &files {
+            if task.blocker_keys.is_empty()
+                && task.blocked_by.iter().any(|id| duplicates.contains(id))
+            {
+                bail!(
+                    "task #{} has an ambiguous blocker; resolve the dependency in its task file before renumbering",
+                    task.id
+                );
+            }
+        }
+        let mut seen: HashSet<u32> = archived.iter().map(|t| t.id).collect();
+        let mut moved = Vec::new();
+        let mut changed = HashSet::new();
+        for (path, task) in &mut files {
+            if seen.insert(task.id) {
+                continue;
+            }
+            let old = task.id;
+            next = next
+                .checked_add(1)
+                .ok_or_else(|| anyhow!("task ids exhausted"))?;
+            task.id = next;
+            task.updated = date::today();
+            changed.insert(path.clone());
+            moved.push((old, task.id, task.title.clone()));
+        }
+        let tasks: Vec<_> = files.iter().map(|(_, task)| task.clone()).collect();
+        let keys = task_keys(&tasks)?;
+        for (path, task) in &mut files {
+            // A key without a task is reported by `validate_graph`, for an open task only; it
+            // does not keep the other tasks from getting their numbers.
+            if !task.blocker_keys.is_empty()
+                && let Some(ids) = resolve_blocker_keys(task, &keys)
+                && task.blocked_by != ids
+            {
+                task.blocked_by = ids;
+                changed.insert(path.clone());
+            }
+        }
+        for (path, task) in files {
+            if changed.contains(&path) {
+                write_atomic(&path, &task.to_markdown())?;
+            }
+        }
+        Ok(moved)
     }
 
     pub fn add_task(
@@ -1260,6 +1372,8 @@ impl Dossier {
                     "waiting on a person".to_string()
                 } else if t.status != Status::Todo && t.status != Status::Doing {
                     format!("{}", t.status)
+                } else if t.status == Status::Doing && t.claimed_until.is_none() {
+                    STARTED_BY_HAND.to_string()
                 } else {
                     "waiting for its blockers".to_string()
                 };
@@ -1338,6 +1452,70 @@ impl Dossier {
     }
 }
 
+/// Why a `doing` task without a claim is not taken: it can be the work of a person.
+pub(crate) const STARTED_BY_HAND: &str = "it is in progress without a claim, so someone may be working on it; give it back with `sb task release`";
+
+/// Whether two paths name the same file or folder, also when one goes through a link.
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
+    path_key(a) == path_key(b)
+        || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// What `Dossier::reconcile` changed.
+#[derive(Debug, Default)]
+pub struct Reconciled {
+    /// (number, title)
+    pub restored: Vec<(u32, String)>,
+    /// (old number, new number, title)
+    pub renumbered: Vec<(u32, u32, String)>,
+}
+
+/// The archived tasks that belong in `tasks/`: one that a task there still depends on, and one
+/// that is open. `sb task archive` leaves neither behind, but a sync can bring them together
+/// when one machine archives a task that the other one reopens or uses as a blocker.
+pub(crate) fn needed_from_archive(
+    files: &[(PathBuf, Task)],
+    archived: &[(PathBuf, Task)],
+) -> Vec<usize> {
+    let present: HashSet<&str> = files.iter().filter_map(|(_, t)| t.key.as_deref()).collect();
+    let mut wanted: Vec<&str> = files
+        .iter()
+        .flat_map(|(_, t)| t.blocker_keys.iter().map(String::as_str))
+        .collect();
+    let mut needed: Vec<usize> = Vec::new();
+    for (i, (_, task)) in archived.iter().enumerate() {
+        if task.is_open() && task.key.as_deref().is_some_and(|k| !present.contains(k)) {
+            needed.push(i);
+            wanted.extend(task.blocker_keys.iter().map(String::as_str));
+        }
+    }
+    while let Some(key) = wanted.pop() {
+        if present.contains(key) {
+            continue;
+        }
+        if let Some(i) = archived
+            .iter()
+            .position(|(_, t)| t.key.as_deref() == Some(key))
+            && !needed.contains(&i)
+        {
+            needed.push(i);
+            wanted.extend(archived[i].1.blocker_keys.iter().map(String::as_str));
+        }
+    }
+    needed.sort_unstable();
+    needed
+}
+
+/// The numbers that more than one task has, archived ones included.
+pub(crate) fn duplicate_numbers(files: &[(PathBuf, Task)], archived: &[Task]) -> HashSet<u32> {
+    let mut seen: HashSet<u32> = archived.iter().map(|t| t.id).collect();
+    files
+        .iter()
+        .map(|(_, t)| t.id)
+        .filter(|id| !seen.insert(*id))
+        .collect()
+}
+
 /// Runs `f` under the dossier lock if it is free right now; None when another holder has it.
 fn try_with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
     fs::create_dir_all(tasks_dir)?;
@@ -1359,6 +1537,12 @@ fn try_with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<T>) -> 
 }
 
 pub(crate) fn with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _lock = lock_dossier(tasks_dir)?;
+    f()
+}
+
+/// Waits for the dossier lock; it is free again once the returned file is closed.
+fn lock_dossier(tasks_dir: &Path) -> Result<fs::File> {
     use std::fs::TryLockError;
     use std::time::{Duration, Instant};
 
@@ -1374,7 +1558,7 @@ pub(crate) fn with_dossier_lock<T>(tasks_dir: &Path, f: impl FnOnce() -> Result<
     let started = Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return f(),
+            Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) if started.elapsed() < Duration::from_secs(10) => {
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -1594,6 +1778,54 @@ mod tests {
 
         let stored = Dossier::load(&earlier.dir).unwrap();
         assert_eq!(stored.meta.paths, ["/work/second"]);
+    }
+
+    #[test]
+    fn a_long_identity_gets_a_short_folder_name_of_its_own() {
+        let long = |end: char| format!("local/{}{end}@0123456789abcdef", "\u{e9}".repeat(120));
+        let (a, b) = (slug(&long('a')), slug(&long('b')));
+        assert!(a.len() <= MAX_NAME && a.starts_with("~local!%c3%a9") && a.ends_with('~'));
+        assert_ne!(a, b);
+        assert_eq!(a, slug(&long('a')));
+        // A name that fits stays as it was, up to the limit.
+        let fits = "x".repeat(MAX_NAME - 2);
+        assert_eq!(slug(&fits), format!("~{fits}~"));
+    }
+
+    #[test]
+    fn archived_decisions_keep_the_lines_that_continue_them() {
+        let dir = crate::temp::folder("store", "decisions");
+        let d = Dossier {
+            dir: dir.to_path_buf(),
+            meta: RepoMeta {
+                identity: "example.invalid/a/b".into(),
+                paths: Vec::new(),
+                created: String::new(),
+                root: None,
+            },
+        };
+        fs::write(
+            dir.join("decisions.md"),
+            "# Decisions\n\nIntro text.\n\n- 2020-01-01: old\n  - its detail\n\n  its second paragraph\n- 2030-01-01: new\n  new detail\n\n## Notes\n\nA closing note.\n",
+        )
+        .unwrap();
+        assert_eq!(d.archive_decisions("2025-01-01").unwrap(), 1);
+        assert_eq!(
+            fs::read_to_string(dir.join("decisions-archive.md")).unwrap(),
+            "# Decisions archive\n\n- 2020-01-01: old\n  - its detail\n\n  its second paragraph\n"
+        );
+        let text = fs::read_to_string(dir.join("decisions.md")).unwrap();
+        assert!(
+            text.starts_with("# Decisions\n\nIntro text.\n\n## Notes\n\nA closing note.\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\n- 2030-01-01: new\n  new detail\n"),
+            "{text}"
+        );
+        // Nothing else is old, so a second run leaves both files alone.
+        assert_eq!(d.archive_decisions("2025-01-01").unwrap(), 0);
+        assert_eq!(fs::read_to_string(dir.join("decisions.md")).unwrap(), text);
     }
 
     #[test]

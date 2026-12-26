@@ -27,6 +27,9 @@ pub fn originals_dir(home: &Home, d: &Dossier) -> Result<PathBuf> {
     }
 }
 
+/// Linux limits a file name to 255 bytes, and one character can take four of them.
+const MAX_NAME_BYTES: usize = 160;
+
 pub(super) fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -39,7 +42,13 @@ pub(super) fn safe_name(name: &str) -> String {
         })
         .collect();
     let cleaned = cleaned.trim_matches('.').to_string();
-    let cleaned: String = cleaned.chars().take(80).collect();
+    let mut cleaned: String = cleaned.chars().take(80).collect();
+    // The id in front and the end of a temporary name still have to fit into 255 bytes.
+    let mut end = cleaned.len().min(MAX_NAME_BYTES);
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned.truncate(end);
     if cleaned.is_empty() {
         "original".into()
     } else {
@@ -128,5 +137,7 @@ mod tests {
             "_my_report__final_.pdf"
         );
         assert_eq!(safe_name("..."), "original");
+        let long = safe_name(&"\u{6587}".repeat(80));
+        assert_eq!(long, "\u{6587}".repeat(53));
     }
 }

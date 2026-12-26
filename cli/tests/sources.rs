@@ -192,6 +192,8 @@ fn search_filters_groups_and_picks_one_chunk_per_source_before_the_limit() {
     assert!(all.contains("src#1") && all.contains("src#2"), "{all}");
     assert_eq!(all.matches("src#2").count(), 1, "one hit per source: {all}");
     let one = sb(&home, &repo, &["kb", "search", "zebraword", "--limit", "1"]);
+    let none = ["sb", "kb", "search", "zebraword", "--limit", "0"];
+    assert!(<secondbrain::cli::Cli as clap::Parser>::try_parse_from(none).is_err());
     assert_eq!(one.matches("src#").count(), 1, "{one}");
 }
 
@@ -801,4 +803,157 @@ fn check_stops_when_the_sources_cannot_be_read() {
     let error = sb_err(&home, &repo, &["check"]);
     assert!(error.contains("cannot read the sources"), "{error}");
     assert!(error.contains("sb doctor"), "{error}");
+}
+
+/// The dossier of `repo` and the text file of its task `id`, with the date of its last change
+/// put back, so that `sb task archive` takes it.
+fn finish_long_ago(home: &Path, repo: &Path, id: u32) {
+    sb(home, repo, &["task", "done", &id.to_string()]);
+    let d = stored(home, repo);
+    let (path, task) = d
+        .task_files()
+        .unwrap()
+        .into_iter()
+        .find(|(_, task)| task.id == id)
+        .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let old = text.replace(&format!("updated: {}", task.updated), "updated: 2020-01-01");
+    assert_ne!(text, old);
+    fs::write(&path, old).unwrap();
+}
+
+fn stored(home: &Path, repo: &Path) -> secondbrain::store::Dossier {
+    Home {
+        root: home.to_path_buf(),
+    }
+    .resolve_repo(None, repo)
+    .unwrap()
+}
+
+fn export(home: &Path, repo: &Path, name: &str) -> (PathBuf, String) {
+    let pack = temp(name).join("dossier.sbkb");
+    let path = pack.to_str().unwrap();
+    let out = sb(home, repo, &["export", "--format", "sqlite", "--out", path]);
+    (pack, out)
+}
+
+#[test]
+fn a_merged_pack_does_not_bring_archived_items_back() {
+    let (home, repo) = setup("pack-archive");
+    sb(&home, &repo, &["task", "add", "Finished"]);
+    finish_long_ago(&home, &repo, 1);
+    let decisions = stored(&home, &repo).dir.join("decisions.md");
+    fs::write(
+        &decisions,
+        "# Decisions\n\n- 2020-01-01: old\n- 2020-01-02: too\n",
+    )
+    .unwrap();
+    let (pack, _) = export(&home, &repo, "pack-archive-out");
+    sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    let after = fs::read_to_string(&decisions).unwrap();
+
+    let out = sb(&home, &repo, &["import", "--pack", pack.to_str().unwrap()]);
+    assert!(out.contains("tasks: 0 added, 1 already present"), "{out}");
+    assert!(out.contains("decisions.md: nothing new"), "{out}");
+    let d = stored(&home, &repo);
+    assert!(d.tasks().unwrap().is_empty());
+    assert_eq!(d.archived_tasks().unwrap().len(), 1);
+    assert_eq!(fs::read_to_string(&decisions).unwrap(), after);
+
+    // A replace makes the dossier equal to the pack, with no second copy in the archive.
+    let args = ["import", "--replace", "--pack", pack.to_str().unwrap()];
+    sb(&home, &repo, &args);
+    let d = stored(&home, &repo);
+    assert_eq!(d.tasks().unwrap().len(), 1);
+    assert!(d.archived_tasks().unwrap().is_empty());
+    let out = sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    assert!(out.contains("Archived 1 done task(s)"), "{out}");
+}
+
+#[test]
+fn a_pack_task_that_depends_on_an_archived_one_takes_it_back() {
+    let (home, repo) = setup("pack-blocker");
+    sb(&home, &repo, &["task", "add", "Base"]);
+    finish_long_ago(&home, &repo, 1);
+    let (base, _) = export(&home, &repo, "pack-blocker-base");
+    let other = temp("pack-blocker-other");
+    sb(&other, &repo, &["init"]);
+    sb(&other, &repo, &["add", "--no-files"]);
+    sb(&other, &repo, &["import", "--pack", base.to_str().unwrap()]);
+    let next = ["task", "add", "Next", "--blocked-by", "1"];
+    sb(&other, &repo, &next);
+    let (pack, _) = export(&other, &repo, "pack-blocker-next");
+
+    sb(&home, &repo, &["task", "archive", "--older-than", "30"]);
+    assert!(stored(&home, &repo).tasks().unwrap().is_empty());
+    let out = sb(&home, &repo, &["import", "--pack", pack.to_str().unwrap()]);
+    assert!(out.contains("1 taken back from the archive"), "{out}");
+    let d = stored(&home, &repo);
+    let tasks = d.tasks().unwrap();
+    assert_eq!(tasks.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(tasks[1].blocked_by, [1]);
+    assert!(d.archived_tasks().unwrap().is_empty());
+}
+
+#[test]
+fn text_that_a_later_revision_replaced_can_come_back() {
+    let (home, repo) = setup("back");
+    let origin = ["--origin", "https://example.invalid/page"];
+    let (one, two) = ("The office opens at nine.", "The office opens at ten.");
+    add_text(&home, &repo, "Hours", one, &origin);
+    add_text(&home, &repo, "Hours", two, &origin);
+    let out = add_text(&home, &repo, "Hours", one, &origin);
+    assert!(out.contains("rev 3"), "{out}");
+    assert!(sb(&home, &repo, &["kb", "search", "nine"]).contains("src#3"));
+}
+
+#[test]
+fn an_export_says_when_no_import_accepts_the_pack() {
+    let (home, repo) = setup("refused-pack");
+    let (_, clean) = export(&home, &repo, "refused-pack-clean");
+    assert!(!clean.contains("will refuse"), "{clean}");
+    let key = j(&["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)]);
+    stored(&home, &repo)
+        .set_context(&format!("The key is {key}."))
+        .unwrap();
+    let (pack, out) = export(&home, &repo, "refused-pack-out");
+    assert!(
+        out.contains("will refuse this pack") && out.contains("- context.md: "),
+        "{out}"
+    );
+    assert!(!out.contains(&key), "{out}");
+    let error = sb_err(&home, &repo, &["import", "--pack", pack.to_str().unwrap()]);
+    assert!(error.contains("context.md"), "{error}");
+}
+
+#[test]
+fn a_search_says_which_sources_it_could_not_read() {
+    let (home, repo) = setup("damaged");
+    add_text(&home, &repo, "Llamas", "A note about llamas.", &[]);
+    fs::write(dossier(&home).join("kb.db"), "not a database\n".repeat(400)).unwrap();
+    let out = sb(&home, &repo, &["search", "llamas"]);
+    assert!(
+        out.contains("The sources of example.invalid/audit/damaged could not be searched"),
+        "{out}"
+    );
+}
+
+#[test]
+fn instructions_with_a_byte_order_mark_are_read_like_the_others() {
+    let (home, repo) = setup("mark");
+    fs::write(repo.join("CLAUDE.md"), "\u{feff}@AGENTS.md\n").unwrap();
+    fs::write(
+        repo.join("GEMINI.md"),
+        "\u{feff}---\nalwaysApply: true\n---\n\nRun the checks.\n",
+    )
+    .unwrap();
+    sb(&home, &repo, &["import"]);
+    let rules = stored(&home, &repo).rules().unwrap();
+    assert!(rules.contains("Run the checks."), "{rules}");
+    assert!(
+        !rules.contains("@AGENTS.md")
+            && !rules.contains("alwaysApply")
+            && !rules.contains('\u{feff}'),
+        "{rules}"
+    );
 }

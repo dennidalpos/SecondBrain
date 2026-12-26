@@ -81,6 +81,64 @@ pub fn ensure_ignore(home: &Home) -> Result<()> {
     write_atomic(&path, &text)
 }
 
+/// Two machines that both add a decision keep both lines: the lists are combined line by line.
+const UNION_FILES: &[&str] = &["decisions.md", "decisions-archive.md"];
+
+/// Adds the merge rules of `UNION_FILES` to a data folder made before they existed. A rule that
+/// the owner wrote for one of the files stays.
+fn ensure_attributes(home: &Home) -> Result<()> {
+    let path = home.root.join(".gitattributes");
+    let mut text = read_optional(&path)?.unwrap_or_default();
+    let missing: Vec<&&str> = UNION_FILES
+        .iter()
+        .filter(|file| {
+            !text.lines().any(|line| {
+                let mut words = line.split_whitespace();
+                words.next() == Some(*file) && words.any(|word| word.contains("merge"))
+            })
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for file in missing {
+        text.push_str(&format!("{file} merge=union\n"));
+    }
+    write_atomic(&path, &text)
+}
+
+/// Holds the lock of every dossier, so that no other program writes to one while Git reads or
+/// replaces its files.
+fn lock_dossiers(home: &Home) -> Result<Vec<std::fs::File>> {
+    home.dossiers()?.iter().map(|d| d.lock()).collect()
+}
+
+/// Why a rebase stopped, with the files that both machines changed. The rebase is undone.
+fn rebase_failed(dir: &Path, error: anyhow::Error) -> anyhow::Error {
+    let files = git(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+    let undone = match git(dir, &["rebase", "--abort"]) {
+        Ok(_) => "The rebase was undone and nothing was pushed; the local changes are committed in this folder.".to_string(),
+        // Git also refuses when the rebase never began.
+        Err(_) if !dir.join(".git/rebase-merge").exists() => "Nothing was pushed.".to_string(),
+        Err(abort) => format!("Nothing was pushed, but the rebase could not be undone ({abort:#}); run `git rebase --abort` there."),
+    };
+    if files.is_empty() {
+        return error.context(format!(
+            "could not rebase local SecondBrain changes in {}. {undone}",
+            dir.display()
+        ));
+    }
+    let files: Vec<&str> = files.lines().collect();
+    anyhow!(
+        "this machine and origin both changed {} in {}. {undone} Run `git pull --rebase` there, edit each file to the text you want, `git add` it, run `git rebase --continue`, then `sb sync` again",
+        files.join(", "),
+        dir.display()
+    )
+}
+
 /// Secrets and personal data in the files that would be published (tracked or new, not ignored).
 pub fn scan(home: &Home) -> Result<Vec<check::Finding>> {
     let list = git_bytes(&home.root, &["ls-files", "-co", "--exclude-standard", "-z"])?;
@@ -212,8 +270,10 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
         }
         (false, None) => bail!("no remote yet: run `sb sync --remote <private Git URL>`"),
         (true, Some(url)) => {
+            // `get-url` shows the address after the `insteadOf` rules of the Git configuration.
             let current = git(dir, &["remote", "get-url", "origin"])?;
-            if current != url {
+            let written = git(dir, &["config", "--get", "remote.origin.url"]);
+            if current != url && !written.is_ok_and(|written| written == url) {
                 bail!(
                     "origin is already {current}; change it with `git remote set-url origin <url>`"
                 );
@@ -258,6 +318,7 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
     home.dossiers()?;
     // Keep local-only files out, then scan what would be published.
     ensure_ignore(home)?;
+    ensure_attributes(home)?;
     let findings = scan(home)?;
     if !findings.is_empty() {
         return Err(crate::cli::Exit {
@@ -267,6 +328,7 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
         .into());
     }
 
+    let locks = lock_dossiers(home)?;
     // Commit local changes.
     git(dir, &["add", "-A"])?;
     let changed = !git(dir, &["status", "--porcelain"])?.is_empty();
@@ -289,25 +351,47 @@ pub fn run(home: &Home, remote: Option<&str>, no_push: bool) -> Result<String> {
                 "this folder and origin share no history; start from an empty folder or an empty remote"
             );
         }
-        if let Err(error) = git_with_identity(dir, &["rebase", upstream]) {
-            let _ = git(dir, &["rebase", "--abort"]);
-            return Err(error).with_context(|| {
-                format!(
-                    "could not rebase local SecondBrain changes in {}",
-                    dir.display()
-                )
-            });
+        // After an archive of every task Git takes `tasks` for renamed, and would put a task that
+        // was added here into the archive.
+        let rebase = ["-c", "merge.directoryRenames=false", "rebase", upstream];
+        if let Err(error) = git_with_identity(dir, &rebase) {
+            return Err(rebase_failed(dir, error));
         }
     }
 
-    let mut renumbered = 0;
+    // Again, because the rebase can bring dossiers that were not here before.
+    drop(locks);
+    let locks = lock_dossiers(home)?;
+    let (mut renumbered, mut restored) = (0, 0);
+    let mut problem = None;
     for dossier in home.dossiers()? {
-        renumbered += dossier.renumber_duplicates()?.len();
-        crate::store::validate_graph(&dossier.tasks()?)?;
+        let changed = dossier.reconcile_locked()?;
+        renumbered += changed.renumbered.len();
+        restored += changed.restored.len();
+        if let Err(error) = dossier
+            .tasks()
+            .and_then(|tasks| crate::store::validate_graph(&tasks))
+        {
+            problem.get_or_insert(error.context(format!(
+                "the tasks of {} need attention after the sync; nothing was pushed, review them with `sb doctor`",
+                dossier.meta.identity
+            )));
+        }
+    }
+    if renumbered + restored > 0 {
+        git(dir, &["add", "-A"])?;
+        commit(dir, "Reconcile SecondBrain tasks")?;
+    }
+    drop(locks);
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    if restored > 0 {
+        out.push_str(&format!(
+            "Took {restored} archived task(s) back that are open or that another task depends on\n"
+        ));
     }
     if renumbered > 0 {
-        git(dir, &["add", "-A"])?;
-        commit(dir, "Reconcile SecondBrain task numbers")?;
         out.push_str(&format!(
             "Reassigned {renumbered} duplicate task number(s)\n"
         ));

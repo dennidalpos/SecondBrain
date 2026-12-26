@@ -11,7 +11,7 @@ use crate::git;
 use crate::index;
 use crate::mcp_install::{self, Dirs, Launch};
 use crate::ops;
-use crate::store::{Dossier, Home, Outdated, path_key, slug};
+use crate::store::{Dossier, Home, Outdated, path_key, same_path, slug};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -77,10 +77,6 @@ impl Ctx {
             state: State::Manual,
         });
     }
-}
-
-fn norm(p: &str) -> String {
-    p.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
 pub fn run(home: &Home, opts: &Options) -> Result<Vec<Finding>> {
@@ -714,13 +710,7 @@ fn tasks(d: &Dossier, cx: &mut Ctx) {
         cx.manual(&identity, Outdated::new(text).to_string());
         return;
     }
-    let mut ids = HashSet::new();
     let mut keys = HashSet::new();
-    let duplicates: Vec<_> = files
-        .iter()
-        .filter(|(_, task)| !ids.insert(task.id))
-        .map(|(_, task)| task.id)
-        .collect();
     if files
         .iter()
         .any(|(_, task)| !keys.insert(task.key.as_deref()))
@@ -728,15 +718,24 @@ fn tasks(d: &Dossier, cx: &mut Ctx) {
         cx.manual(&identity, "multiple task files share the same task identity; compare the files and resolve the duplicate".into());
         return;
     }
-    if !duplicates.is_empty() {
-        cx.repairable(
-            &identity,
-            format!(
+    let needed = crate::store::needed_from_archive(&files, &archived);
+    let archived: Vec<_> = archived.into_iter().map(|(_, task)| task).collect();
+    let duplicates = crate::store::duplicate_numbers(&files, &archived);
+    if !needed.is_empty() || !duplicates.is_empty() {
+        let mut text = Vec::new();
+        if !needed.is_empty() {
+            text.push(format!(
+                "{} archived task(s) that are open or that another task depends on; run `sb doctor --fix` to take them out of the archive",
+                needed.len()
+            ));
+        }
+        if !duplicates.is_empty() {
+            text.push(format!(
                 "{} duplicate task number(s); run `sb doctor --fix` to reassign the numbers",
                 duplicates.len()
-            ),
-            || d.renumber_duplicates().map(|_| ()),
-        );
+            ));
+        }
+        cx.repairable(&identity, text.join("; "), || d.reconcile().map(|_| ()));
     } else if let Err(error) = d
         .tasks()
         .and_then(|tasks| crate::store::validate_graph(&tasks))
@@ -824,7 +823,14 @@ fn stored_identities(home: &Home) -> Option<HashSet<String>> {
 
 /// A source database holds the only copy of its extracts: a damaged one is reported, not removed.
 fn source_databases(home: &Home, cx: &mut Ctx) {
-    for d in home.dossiers().unwrap_or_default() {
+    let Ok(entries) = fs::read_dir(home.repos_dir()) else {
+        return;
+    };
+    let mut dirs: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    dirs.sort();
+    // One by one: a dossier that cannot be read is reported by `dossiers` and does not keep the
+    // others from being checked.
+    for d in dirs.iter().filter_map(|dir| Dossier::load(dir).ok()) {
         if let Err(e) = crate::kb::check(&d) {
             if let Some(outdated) = e.downcast_ref::<Outdated>() {
                 cx.manual(&d.meta.identity, outdated.to_string());
@@ -849,17 +855,28 @@ fn mcp(
 ) -> Vec<String> {
     let mut agents = Vec::new();
     for client in mcp_install::CLIENTS {
-        let Some(found) = mcp_install::registration(client, opts.dirs, opts.external) else {
-            continue;
+        let scope = format!("mcp {}", client.id);
+        let found = match mcp_install::registration(client, opts.dirs, opts.external) {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(error) => {
+                cx.manual(
+                    &scope,
+                    format!("whether SecondBrain is registered is not known: {error:#}"),
+                );
+                continue;
+            }
         };
-        let (command, sb_home) = (found.command, found.home);
+        let command = found.command.clone();
         let name = client.name.split(" (").next().unwrap_or(client.name);
         agents.push(if found.disabled {
             format!("{name} (disabled)")
         } else {
             name.to_string()
         });
-        let scope = format!("mcp {}", client.id);
+        if found.disabled {
+            cx.manual(&scope, DISABLED.into());
+        }
         let mut problems = Vec::new();
         let bare = !command.contains(['/', '\\']);
         let bad_command = !bare && !Path::new(&command).is_file();
@@ -873,15 +890,20 @@ fn mcp(
             cx.manual(&scope, format!("{command} points to an older SecondBrain build; run `sb mcp install --client {}` using the newer executable and restart the client", client.id));
         }
         let mut bad_home = false;
-        if let Some(h) = &sb_home {
-            match data_folder_problem(home, h) {
-                Some(problem) if problem.broken => {
-                    bad_home = true;
-                    problems.push(problem.text);
-                }
-                Some(problem) => cx.manual(&scope, problem.text),
-                None => {}
+        match data_folder_problem(home, &found) {
+            Some(problem) if problem.broken && problem.repairable => {
+                bad_home = true;
+                problems.push(problem.text);
             }
+            // Only the person knows which of two data folders the client should read.
+            Some(problem) => cx.manual(
+                &scope,
+                format!(
+                    "{}; if it should not, run `sb mcp install --client {}` and restart the client",
+                    problem.text, client.id
+                ),
+            ),
+            None => {}
         }
         if let Some(place) = found.scope
             && !problems.is_empty()
@@ -918,22 +940,52 @@ fn mcp(
 pub(crate) struct DataFolderProblem {
     /// No SecondBrain folder at all, rather than another one.
     pub broken: bool,
+    /// `sb doctor --fix` can put `SB_HOME` right; it does not change arguments that work.
+    pub repairable: bool,
     pub text: String,
 }
 
-/// What is wrong with the `SB_HOME` of a registration, compared with the folder in use.
-pub(crate) fn data_folder_problem(home: &Home, sb_home: &str) -> Option<DataFolderProblem> {
-    if !Path::new(sb_home).join("repos").is_dir() {
+/// Why a client with this entry does not use SecondBrain, although it is registered.
+pub(crate) const DISABLED: &str = "the entry has enabled = false, so the client does not start it; set it to true to use SecondBrain there";
+
+/// What is wrong with the data folder that a registration reads, compared with the one in use.
+/// As in `Home::resolve`, `--home` comes before `SB_HOME`, and that before the folder next to
+/// the program.
+pub(crate) fn data_folder_problem(
+    home: &Home,
+    found: &mcp_install::Registration,
+) -> Option<DataFolderProblem> {
+    let used = home.root.display().to_string();
+    let (folder, name) = match (found.home_argument(), &found.home) {
+        (Some(folder), _) => (folder.to_string(), format!("--home {folder}")),
+        (None, Some(folder)) => (folder.clone(), format!("SB_HOME={folder}")),
+        (None, None) => {
+            let command = Path::new(&found.command);
+            if !command.is_absolute() || !command.is_file() {
+                return None;
+            }
+            let folder = crate::store::data_dir(command).display().to_string();
+            return (!same_path(&folder, &used)).then(|| DataFolderProblem {
+                broken: false,
+                repairable: false,
+                text: format!(
+                    "the entry names no data folder, so the client reads {folder}, not the folder in use ({used})"
+                ),
+            });
+        }
+    };
+    if !Path::new(&folder).join("repos").is_dir() {
         return Some(DataFolderProblem {
             broken: true,
-            text: format!("SB_HOME={sb_home} is not a SecondBrain folder"),
+            repairable: found.home_argument().is_none(),
+            text: format!("{name} is not a SecondBrain folder"),
         });
     }
-    (norm(sb_home) != norm(&home.root.display().to_string())).then(|| DataFolderProblem {
+    (!same_path(&folder, &used)).then(|| DataFolderProblem {
         broken: false,
+        repairable: false,
         text: format!(
-            "SB_HOME={sb_home} differs from the folder in use ({}): the client reads other data",
-            home.root.display()
+            "{name} differs from the folder in use ({used}): the client reads other data"
         ),
     })
 }

@@ -20,6 +20,8 @@ use std::sync::OnceLock;
 pub const IGNORE_FILE: &str = ".sbcheck-ignore";
 pub const INLINE_IGNORE: &str = "sb-check: ignore";
 const TAG_MESSAGE: &str = "<tag message>";
+/// The path of a file, or the folder of a tree, that a tag names without a commit.
+const TAG_OBJECT: &str = "<tag object>";
 const HOOK_MARKER: &str = "# Installed by `sb check --install-hook`.";
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const ZERO_SHA: &str = "0000000000000000000000000000000000000000";
@@ -333,7 +335,15 @@ fn accepted(
             let before = line[..start].chars().next_back();
             let after = line[end..].chars().next();
             // git@github.com:owner/name and https://user:token@host are addresses, not emails.
-            if after == Some(':') || matches!(before, Some(':') | Some('/')) {
+            let remote = after == Some(':')
+                && line[end + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace());
+            let mailto = line[..start]
+                .get(start.saturating_sub("mailto:".len())..)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"));
+            if !mailto && (remote || matches!(before, Some(':') | Some('/'))) {
                 return false;
             }
             let domain = value.rsplit('@').next().unwrap_or_default().to_lowercase();
@@ -373,9 +383,10 @@ fn excerpt(kind: Kind, text: &str) -> String {
 }
 
 /// Text from the dossier that must not appear in the repository.
+/// What was archived is as private as the rest.
 pub fn dossier_needles(d: &Dossier) -> Result<Vec<String>> {
     let mut needles = Vec::new();
-    for (_, t) in d.task_files()? {
+    for (_, t) in d.task_files()?.into_iter().chain(d.archived_task_files()?) {
         if t.title.chars().count() >= 24 {
             needles.push(t.title.to_lowercase());
         }
@@ -387,7 +398,7 @@ pub fn dossier_needles(d: &Dossier) -> Result<Vec<String>> {
             needles.push(line.to_lowercase());
         }
     }
-    for line in d.decisions()? {
+    for line in d.decisions()?.into_iter().chain(d.archived_decisions()?) {
         let text = line.trim_start_matches("- ");
         let text = text.split_once(": ").map_or(text, |(_, t)| t);
         if text.chars().count() >= 30 {
@@ -492,7 +503,10 @@ impl LineScan {
                 if whole.start() >= until || whole.is_empty() {
                     break;
                 }
-                at = whole.end();
+                // What ends a value can also start the next name, as in `A_KEY=… B_KEY=…`.
+                at = caps
+                    .get(rule.group)
+                    .map_or(whole.end(), |value| value.end());
                 *covered = at.saturating_sub(until);
                 let Some(m) = caps.get(rule.group) else {
                     continue;
@@ -642,10 +656,87 @@ pub(crate) fn read_text(path: &Path) -> Option<String> {
     }
     let mut bytes = Vec::new();
     fs::File::open(path).ok()?.read_to_end(&mut bytes).ok()?;
+    if let Some(big_endian) = utf16_mark(&bytes) {
+        let mut text = Vec::new();
+        Utf16::new(&bytes[2..], big_endian)
+            .read_to_end(&mut text)
+            .ok()?;
+        bytes = text;
+    }
     if bytes.iter().take(8192).any(|b| *b == 0) {
         return None;
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether `content` starts with the mark of UTF-16 text, which Windows PowerShell 5 writes with
+/// `>`: true for big endian.
+fn utf16_mark(content: &[u8]) -> Option<bool> {
+    match content {
+        [0xFF, 0xFE, ..] => Some(false),
+        [0xFE, 0xFF, ..] => Some(true),
+        _ => None,
+    }
+}
+
+/// Reads UTF-16 without its mark as UTF-8; what is not valid is replaced.
+struct Utf16<R> {
+    inner: R,
+    big_endian: bool,
+    /// Bytes read that do not make a whole character yet.
+    rest: Vec<u8>,
+    text: std::io::Cursor<Vec<u8>>,
+}
+
+impl<R: Read> Utf16<R> {
+    fn new(inner: R, big_endian: bool) -> Self {
+        Self {
+            inner,
+            big_endian,
+            rest: Vec::new(),
+            text: std::io::Cursor::default(),
+        }
+    }
+}
+
+impl<R: Read> Read for Utf16<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let read = self.text.read(buf)?;
+            if read > 0 || buf.is_empty() {
+                return Ok(read);
+            }
+            let before = self.rest.len();
+            (&mut self.inner).take(8192).read_to_end(&mut self.rest)?;
+            let end = self.rest.len() == before;
+            if end && before == 0 {
+                return Ok(0);
+            }
+            let mut units: Vec<u16> = self
+                .rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| {
+                    if self.big_endian {
+                        u16::from_be_bytes(pair)
+                    } else {
+                        u16::from_le_bytes(pair)
+                    }
+                })
+                .collect();
+            // The second half of the last character can still come.
+            if !end && matches!(units.last(), Some(0xD800..=0xDBFF)) {
+                units.pop();
+            }
+            if end {
+                self.rest.clear();
+            } else {
+                self.rest.drain(..units.len() * 2);
+            }
+            self.text = std::io::Cursor::new(String::from_utf16_lossy(&units).into_bytes());
+        }
+    }
 }
 
 fn scan_working(root: &Path, scope: &Scope, out: &mut Vec<Finding>) -> Result<usize> {
@@ -754,10 +845,30 @@ fn text_lines_in(
     overlap: usize,
     mut each: impl FnMut(Piece),
 ) -> std::io::Result<()> {
-    use std::io::BufRead as _;
-    debug_assert!(overlap >= 8 && 2 * overlap <= chunk);
     let mut start = Vec::new();
     (&mut content).take(8192).read_to_end(&mut start)?;
+    match utf16_mark(&start) {
+        Some(big_endian) => {
+            let text = Utf16::new(start[2..].chain(content), big_endian);
+            let mut text = std::io::BufReader::new(text);
+            let mut start = Vec::new();
+            (&mut text).take(8192).read_to_end(&mut start)?;
+            utf8_lines_in(start, &mut text, chunk, overlap, &mut each)
+        }
+        None => utf8_lines_in(start, &mut content, chunk, overlap, &mut each),
+    }
+}
+
+/// [`text_lines_in`] for UTF-8, of which `start` holds the first 8 KiB.
+fn utf8_lines_in(
+    start: Vec<u8>,
+    mut content: &mut dyn std::io::BufRead,
+    chunk: usize,
+    overlap: usize,
+    each: &mut dyn FnMut(Piece),
+) -> std::io::Result<()> {
+    use std::io::BufRead as _;
+    debug_assert!(overlap >= 8 && 2 * overlap <= chunk);
     if start.contains(&0) {
         std::io::copy(&mut content, &mut std::io::sink())?;
         return Ok(());
@@ -824,9 +935,9 @@ impl Drop for BlobReader {
     }
 }
 
-/// Scans the messages of the annotated tag `object` and of the tags it points to; anything that
-/// is not a tag object has none. They are published with the tag, outside every commit.
-fn scan_tag_messages(
+/// Scans what the pushed `object` publishes outside every commit: the messages of an annotated
+/// tag and of the tags it points to, and the file or tree a tag names instead of a commit.
+fn scan_tag(
     root: &Path,
     object: &str,
     scope: &Scope,
@@ -835,9 +946,23 @@ fn scan_tag_messages(
 ) -> Result<()> {
     let mut next = Some(object.to_string());
     while let Some(object) = next.take() {
-        if git(root, &["cat-file", "-t", &object])?.trim() != "tag" || !seen.insert(object.clone())
-        {
+        if !seen.insert(object.clone()) {
             break;
+        }
+        match git(root, &["cat-file", "-t", &object])?.trim() {
+            "tag" => {}
+            "blob" => {
+                let mut scan = LineScan::default();
+                BlobReader::start(root)?.lines(&object, |piece| {
+                    scan_file_piece(&mut scan, TAG_OBJECT, piece, &object, scope, out);
+                })?;
+                break;
+            }
+            "tree" => {
+                scan_tree(root, &object, scope, out)?;
+                break;
+            }
+            _ => break,
         }
         let text = git(root, &["cat-file", "tag", &object])?;
         let (header, message) = text.split_once("\n\n").unwrap_or((&text, ""));
@@ -848,6 +973,29 @@ fn scan_tag_messages(
             .lines()
             .find_map(|line| line.strip_prefix("object "))
             .map(str::to_string);
+    }
+    Ok(())
+}
+
+/// Scans every file of a tree that belongs to no commit.
+fn scan_tree(root: &Path, tree: &str, scope: &Scope, out: &mut Vec<Finding>) -> Result<()> {
+    let list = git_bytes(root, &["ls-tree", "-r", "-z", tree])?;
+    let mut blobs = BlobReader::start(root)?;
+    for entry in list.split(|byte| *byte == 0).filter(|e| !e.is_empty()) {
+        let entry = String::from_utf8_lossy(entry);
+        let (header, name) = entry.split_once('\t').context("missing Git path")?;
+        let mut parts = header.split_ascii_whitespace();
+        let (Some(_), Some(kind), Some(object)) = (parts.next(), parts.next(), parts.next()) else {
+            bail!("unexpected entry in the tree {tree}");
+        };
+        if kind != "blob" {
+            continue;
+        }
+        let path = format!("{TAG_OBJECT}/{name}");
+        let mut scan = LineScan::default();
+        blobs.lines(object, |piece| {
+            scan_file_piece(&mut scan, &path, piece, tree, scope, out);
+        })?;
     }
     Ok(())
 }
@@ -1037,7 +1185,7 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
             };
             count += scan_git_commits(root, &args, &scope, &mut raw)?;
             let tip = rev.split_once("..").map_or(rev.as_str(), |(_, tip)| tip);
-            scan_tag_messages(root, tip, &scope, &mut tags, &mut raw)?;
+            scan_tag(root, tip, &scope, &mut tags, &mut raw)?;
         }
         count
     } else {
@@ -1053,8 +1201,10 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
         let mut tags = HashSet::new();
         let format = "--format=%(objecttype) %(objectname)";
         for line in git(root, &["for-each-ref", format, "refs/tags"])?.lines() {
-            if let Some(tag) = line.strip_prefix("tag ") {
-                scan_tag_messages(root, tag, &scope, &mut tags, &mut raw)?;
+            if let Some((kind, object)) = line.split_once(' ')
+                && kind != "commit"
+            {
+                scan_tag(root, object, &scope, &mut tags, &mut raw)?;
             }
         }
     }
@@ -1081,7 +1231,7 @@ pub fn report_text(r: &Report) -> String {
         let place = if f.surface == "working" {
             String::new()
         } else {
-            let object = if f.path == TAG_MESSAGE {
+            let object = if f.path == TAG_MESSAGE || f.path.starts_with(TAG_OBJECT) {
                 "tag"
             } else {
                 "commit"
@@ -1136,25 +1286,34 @@ fn destination_refs(root: &Path, remote: &str) -> Option<String> {
         .then(|| format!("--remotes={remote}/*"))
 }
 
-/// Revision arguments for the refs a pre-push hook receives on standard input.
-pub fn hook_revs(stdin: &str) -> Vec<String> {
+/// Revision arguments for the refs a pre-push hook receives on standard input. A line that is
+/// not understood is an error: skipped, its commits would leave without a scan.
+pub fn hook_revs(stdin: &str) -> Result<Vec<String>> {
     let mut revs = Vec::new();
-    for line in stdin.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        let oid = |value: &str| {
+    for line in stdin.lines().filter(|line| !line.trim().is_empty()) {
+        let oid = |value: &&str| {
             matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
         };
-        if parts.len() < 4 || !oid(parts[1]) || !oid(parts[3]) || is_zero_oid(parts[1]) {
+        // `<local ref> <local id> <remote ref> <remote id>`, read from the end: Git passes the
+        // local ref as it was typed, so `main@{1 day ago}` brings spaces of its own.
+        let mut parts = line.trim_end().rsplitn(4, ' ');
+        let (remote, _, local) = (parts.next(), parts.next(), parts.next());
+        let (Some(local), Some(remote), Some(_)) =
+            (local.filter(oid), remote.filter(oid), parts.next())
+        else {
+            bail!("cannot read what Git is about to push ({line}), so it was not checked");
+        };
+        // A deleted ref publishes nothing.
+        if is_zero_oid(local) {
             continue;
         }
-        let (local, remote) = (parts[1], parts[3]);
         if is_zero_oid(remote) {
             revs.push(local.to_string());
         } else {
             revs.push(format!("{remote}..{local}"));
         }
     }
-    revs
+    Ok(revs)
 }
 
 fn hook_path(root: &Path) -> Result<PathBuf> {
@@ -1947,12 +2106,98 @@ mod tests {
     }
 
     #[test]
+    fn a_line_with_several_credentials_reports_each() {
+        let (a, b) = (j(&["a1B2", "c3D4e5"]), j(&["Zy9x", "Wv8u7T"]));
+        for (line, found) in [
+            (format!("API_KEY={a} SECRET_KEY={b}"), 2),
+            (format!("DB_PASSWORD=placeholder-value1 API_KEY={b}"), 1),
+            (format!("Server=db;Password=changeme123;Pwd={b}"), 1),
+            (format!("api_key=\"{a}\",secret_key=\"{b}\""), 2),
+        ] {
+            assert_eq!(
+                rules_on(&line),
+                vec!["credential-assignment"; found],
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mail_link_is_an_address_and_a_remote_is_not() {
+        let email = j(&["mario.rossi", "@", "studio.it"]);
+        for line in [
+            format!("<a href=\"mailto:{email}\">"),
+            format!("[mail](MAILTO:{email})"),
+            format!("{email}: call first"),
+            format!("write to {email}:"),
+        ] {
+            assert_eq!(rules_on(&line), ["email"], "{line}");
+        }
+        for line in [
+            j(&["deploy", "@", "git.studio.it:team/tool.git"]),
+            j(&["ssh://deploy", "@", "git.studio.it/tool.git"]),
+        ] {
+            assert!(rules_on(&line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn utf16_text_is_read_and_other_content_with_nul_is_not() {
+        let text = format!(
+            "caff\u{e8} \u{1f980}\r\n{}\nlast",
+            "x\u{1f980}".repeat(9000)
+        );
+        let expected: Vec<String> = text.lines().map(str::to_string).collect();
+        let dir = crate::temp::folder("check", "utf16");
+        for big_endian in [false, true] {
+            let mut bytes = Vec::new();
+            for unit in "\u{feff}".encode_utf16().chain(text.encode_utf16()) {
+                bytes.extend(if big_endian {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                });
+            }
+            let mut lines = Vec::new();
+            text_lines(&bytes[..], |piece| lines.push(piece.text.to_string())).unwrap();
+            assert_eq!(lines, expected);
+            let file = dir.join("notes.txt");
+            fs::write(&file, &bytes).unwrap();
+            assert_eq!(read_text(&file).as_deref(), Some(text.as_str()));
+        }
+        // UTF-32 starts like UTF-16, and so can binary content.
+        let mut seen = 0;
+        text_lines(&b"\xff\xfe\0\0a\0\0\0"[..], |_| seen += 1).unwrap();
+        assert_eq!(seen, 0);
+        // An odd last byte is dropped.
+        let mut lines = Vec::new();
+        text_lines(&b"\xff\xfea\0b"[..], |piece| {
+            lines.push(piece.text.to_string())
+        })
+        .unwrap();
+        assert_eq!(lines, ["a"]);
+    }
+
+    #[test]
     fn pre_push_ranges() {
         let a = "a".repeat(40);
         let b = "b".repeat(40);
         let input = format!(
             "refs/heads/x {a} refs/heads/x {b}\nrefs/heads/new {a} refs/heads/new {ZERO_SHA}\nrefs/heads/gone {ZERO_SHA} refs/heads/gone {b}\n"
         );
-        assert_eq!(hook_revs(&input), vec![format!("{b}..{a}"), a]);
+        assert_eq!(hook_revs(&input).unwrap(), [format!("{b}..{a}"), a.clone()]);
+        // Git passes the local ref as it was typed.
+        for typed in ["main@{1 day ago}", ":/first words", "HEAD"] {
+            let line = format!("{typed} {a} refs/heads/x {ZERO_SHA}\n");
+            assert_eq!(hook_revs(&line).unwrap(), [a.as_str()], "{typed}");
+        }
+        assert!(hook_revs("\n").unwrap().is_empty());
+        for bad in [
+            format!("HEAD {a} refs/heads/x"),
+            format!("HEAD abc refs/heads/x {b}"),
+            "HEAD".into(),
+        ] {
+            assert!(hook_revs(&bad).is_err(), "{bad}");
+        }
     }
 }

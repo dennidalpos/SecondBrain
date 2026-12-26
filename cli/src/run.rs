@@ -113,6 +113,9 @@ pub fn runnable(d: &Dossier, only: Option<u32>, limit: Option<usize>) -> Result<
         if !t.interview_ready() {
             bail!("task #{id} needs a confirmed owner interview; run `sb task prepare {id}`");
         }
+        if t.status == Status::Doing && t.claimed_until.is_none() {
+            bail!("task #{id} is not ready: {}", crate::store::STARTED_BY_HAND);
+        }
         if !crate::store::is_ready(&t, &all, now) {
             bail!("task #{id} is waiting for its blockers");
         }
@@ -554,6 +557,12 @@ fn run_tasks(
                 && (scope_changed
                     || !claim.interview_allows_commit()
                     || !current.interview_allows_commit());
+            // `git status` also names edits inside a submodule, which no commit here can hold.
+            let unrecorded = changed
+                && !held_for_owner
+                && !held_for_review
+                && cycle.candidate_tree()?
+                    == git_timed(&root_path, &["rev-parse", "HEAD^{tree}"], hook_timeout)?;
             let mut reviewed_tree_changed = false;
             // Hooks and signing can take minutes: ask again right before the branch moves.
             let still_allowed = || -> Result<()> {
@@ -569,7 +578,7 @@ fn run_tasks(
                 }
                 Ok(())
             };
-            let commit = if changed && !held_for_owner && !held_for_review {
+            let commit = if changed && !held_for_owner && !held_for_review && !unrecorded {
                 let subject = if outcome == Outcome::Done {
                     format!("Complete sb task #{}", t.id)
                 } else {
@@ -647,6 +656,7 @@ fn run_tasks(
                 held_for_owner,
                 scope_changed,
                 reviewed_tree_changed,
+                unrecorded,
                 commit,
                 more_edits,
             })
@@ -698,10 +708,13 @@ fn run_tasks(
                 || !task.interview_ready()
                 || task.interview_revision() != claim.interview_revision();
             let held_with_edits =
-                staged.held_for_owner || staged.held_for_review || staged.reviewed_tree_changed;
+                staged.held_for_owner
+                    || staged.held_for_review
+                    || staged.reviewed_tree_changed
+                    || staged.unrecorded;
             task.status = if scope_changed
                 || staged.reviewed_tree_changed
-                || (staged.held_for_owner && status == Status::Done)
+                || ((staged.held_for_owner || staged.unrecorded) && status == Status::Done)
             {
                 Status::Todo
             } else {
@@ -721,8 +734,19 @@ fn run_tasks(
                     "needs you: the checkout or index changed after review; no commit was made"
                         .into()
                 }
-                None if staged.held_for_owner => {
+                None if staged.held_for_owner && outcome == Outcome::Done => {
                     "needs you: local commits were not authorized; changes left uncommitted".into()
+                }
+                None if staged.held_for_owner => format!(
+                    "{label}; local commits were not authorized, changes left uncommitted"
+                ),
+                None if staged.unrecorded => {
+                    let what = "the only changes are inside a submodule, where sb makes no commit; they are left there";
+                    if outcome == Outcome::Done {
+                        format!("needs you: {what}")
+                    } else {
+                        format!("{label}; {what}")
+                    }
                 }
                 None if staged.held_for_review => {
                     format!("{label}; changes left uncommitted pending review")
@@ -817,6 +841,8 @@ struct Staged {
     held_for_owner: bool,
     scope_changed: bool,
     reviewed_tree_changed: bool,
+    /// The worktree changed, but a commit would hold nothing of it.
+    unrecorded: bool,
     commit: Option<String>,
     more_edits: bool,
 }

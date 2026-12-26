@@ -4,6 +4,40 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Security
+- `sb check` compares files with all the private text of the dossier: archived tasks and decisions and earlier revisions of the sources are now part of it. Before, copied text from these was not reported.
+- The pre-push hook blocks the push when it gets a line from Git that it cannot read, and it reads refs with a space in their name. Before, it skipped such a ref without checking it.
+- `sb check` looks at the content of a tag that names a file or a folder instead of a commit, finds every credential in a line and not only the first, reports the address in a `mailto:` link, and reads UTF-16 files with a byte order mark.
+- `sb` drops the variables that point Git at another repository, such as `GIT_DIR` and `GIT_WORK_TREE`, before it calls Git. Before, a command started from a Git hook or alias could read or change another repository than the one of its folder.
+
+### Added
+- The release archives hold the notices of the Rust standard library and, on Linux, of musl, which are linked into `sb`.
+
+### Changed
+- `sb sync` keeps the decisions of both machines when both added some (`merge=union` in the `.gitattributes` of the data folder). Before, the second machine always got a conflict. A line that one machine removed can come back this way.
+- `sb run` starts the batch files it recognizes in a Windows acceptance command with `call`, and refuses a line in which `^` or `%` makes that unsafe. Before, a batch file that ends with a bare `exit /b` reported success also when it failed, so a failed check could mark the task done.
+- The MCP tools refuse an argument that they do not know and name the ones they take. An unknown tool is an error of the protocol (`-32602`), and a message that is not a request gets `-32600`. Before, a mistyped argument was ignored and such a message got no answer.
+- `sb mcp install`, `sb mcp uninstall` and `sb doctor --fix` change only the `secondbrain` entry, or the allow rules, in a JSON configuration. Before, they wrote the whole file again with another layout, and very large numbers lost digits.
+- `sb kb search --limit 0` is refused. Before, it showed one source.
+
+### Fixed
+- `sb sync` no longer drops work when one machine archives a task that the other one opens again or that another open task depends on: the task comes back from the archive. A new task of one machine is no longer moved into the archive when the other one archived all of its tasks.
+- `sb sync` holds the locks of the dossiers while it works, names the files of a conflict, says whether its attempt was undone, and accepts a remote whose address Git rewrites with `insteadOf`.
+- `sb sync` and `sb doctor` find a number that an archived task and one in `tasks/` share, and give the second one a new number. Before, they compared only the tasks in `tasks/`.
+- `sb task archive` keeps the lines that continue a decision with it.
+- A repository with a very long name gets a shortened folder name in the data folder, and a very long name of an original file is cut. Before, the file system refused them.
+- `sb import --pack --merge` does not add archived tasks and decisions a second time, `--replace` backs up the archive too, and the pack export names the sources that an import would refuse.
+- A text that was stored before can be stored again after it was replaced by a newer revision.
+- `sb search` says when the sources of a repository cannot be searched. Before, it left them out without a word.
+- `sb import` reads agent instructions with a byte order mark, and a checkpoint can be restored whatever the owner set for `git diff`.
+- `sb run` keeps the changes inside a submodule and holds the task for you, keeps the reason of a blocked task when it may not commit, tells a task that was started by hand from a blocked one, follows a program after a line continuation or a change of folder, and removes an isolated worktree that Git left behind.
+- `sb doctor` and `sb start` report a client configuration that cannot be read or is not valid. Before, it counted as not registered. `sb doctor` also reports an entry that reads another data folder because of `--home` or because it names none, and a Codex entry with `enabled = false`.
+- `sb doctor` and `sb mcp profile` take a folder or program under another spelling, for example through a link, for the same one, and look for `.claude.json` in `~/.claude` when `CLAUDE_CONFIG_DIR` names that folder.
+- `sb rules show` and the MCP tool `get_rules` stop with an error when the dossier of the checkout cannot be read. Before, they showed only the general rules.
+- When the dashboard of a new build fails, the previous build comes back also when the new file is gone, for example because an antivirus removed it. When the file cannot be read, the error names the backup.
+- A closed standard error no longer ends `sb` with exit code 101.
+- The value of a long option can start with `- `, such as an item of a list. The examples for `sb skill add` and `sb skill remove` in the help use a name that the commands accept.
+
 ## [3.1.0] - 2026-12-25
 
 ### Added

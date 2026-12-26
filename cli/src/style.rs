@@ -133,9 +133,11 @@ pub fn finish(
 }
 
 /// Writes `text` to standard error as it is, cleaned when that is a terminal. For messages
-/// that can quote stored text or file names.
+/// that can quote stored text or file names. A closed standard error loses the message only.
 pub fn eprint(text: &str) {
-    eprint!("{}", shown(text, std::io::stderr().is_terminal()));
+    let mut stderr = std::io::stderr();
+    let text = shown(text, stderr.is_terminal());
+    let _ = stderr.write_all(text.as_bytes());
 }
 
 /// A writer that cleans what it passes on when `terminal` is set. Each write must hold whole

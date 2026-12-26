@@ -2,7 +2,7 @@ use clap::{CommandFactory, FromArgMatches};
 use secondbrain::cli::{Cli, Cmd, Exit, run};
 use secondbrain::style;
 use std::ffi::OsString;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 
 /// Stack for the command thread. Building the full clap command tree (start menus,
 /// `sb commands`) needs more than the 1 MiB main-thread stack Windows gives a debug build.
@@ -23,7 +23,7 @@ fn main() {
 /// Parses the command line like `Cli::parse`, with clap's help and errors following
 /// `SB_COLOR` as sb's own output does.
 fn parse_cli() -> Cli {
-    let args: Vec<OsString> = std::env::args_os().collect();
+    let args = joined_items(std::env::args_os().collect());
     parse(&args).unwrap_or_else(|error| {
         let terminal = if error.use_stderr() {
             std::io::stderr().is_terminal()
@@ -32,6 +32,35 @@ fn parse_cli() -> Cli {
         };
         shown_error(&args, error, terminal).exit()
     })
+}
+
+/// `args` with a value that starts with "- ", such as an item of a Markdown list, joined to the
+/// long option before it: `--check "- item"` becomes `--check=- item`. clap would take it for an
+/// option, and no option has a space after its dash. What follows `--` stays.
+fn joined_items(args: Vec<OsString>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = Vec::with_capacity(args.len());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            out.push(arg);
+            out.extend(args);
+            break;
+        }
+        let item = arg.to_str().is_some_and(|text| text.starts_with("- "));
+        match out.last_mut() {
+            Some(option)
+                if item
+                    && option.to_str().is_some_and(|text| {
+                        text.starts_with("--") && !text.contains(['=', ' '])
+                    }) =>
+            {
+                option.push("=");
+                option.push(arg);
+            }
+            _ => out.push(arg),
+        }
+    }
+    out
 }
 
 fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
@@ -88,7 +117,9 @@ fn real_main() -> i32 {
                 let text = format!("sb: {e:#}");
                 let terminal = std::io::stderr().is_terminal();
                 let color = style::enabled(true);
-                eprintln!("{}", style::finish(&text, terminal, color, style::error));
+                let text = style::finish(&text, terminal, color, style::error);
+                // As in `print_out`: nobody reads a closed standard error.
+                let _ = writeln!(std::io::stderr(), "{text}");
                 1
             }
         },
@@ -103,7 +134,6 @@ fn print_out(out: &str, color: bool) {
     let out = style::finish(out, terminal, color, style::paint);
     // A reader that stops early (`sb commands | head`) closes the pipe: stop quietly instead
     // of panicking.
-    use std::io::Write;
     let mut stdout = std::io::stdout().lock();
     let newline = if out.ends_with('\n') { "" } else { "\n" };
     let _ = stdout
@@ -115,6 +145,23 @@ fn print_out(out: &str, color: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_that_starts_like_a_list_item_belongs_to_its_option() {
+        let joined = |args: &[&str]| joined_items(args.iter().map(OsString::from).collect());
+        let args = ["sb", "task", "add", "Title", "--body", "- one\n- two"];
+        let args = joined(&args);
+        assert_eq!(args.last().unwrap(), "--body=- one\n- two");
+        assert!(parse(&args).is_ok());
+        for same in [
+            &["sb", "decide", "- item"][..],
+            &["sb", "task", "add", "--", "--body", "- item"],
+            &["sb", "task", "add", "--body=x", "- item"],
+            &["sb", "task", "add", "T", "--body", "-x"],
+        ] {
+            assert_eq!(joined(same), same);
+        }
+    }
 
     #[test]
     fn an_argument_error_shows_control_characters_on_a_terminal_only() {

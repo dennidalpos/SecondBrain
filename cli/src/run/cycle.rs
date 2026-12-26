@@ -72,7 +72,8 @@ fn accept_in_snapshot(
         &["worktree", "remove", "--force", "--force", &path],
         hook_timeout,
     );
-    if removed.is_err() {
+    // Git can also report success and leave a folder that a process still uses.
+    if removed.is_err() || dir.exists() {
         // A process the check left behind can hold files; drop what can go and the record.
         let _ = fs::remove_dir_all(&dir);
         let _ = git_timed(root, &["worktree", "prune"], hook_timeout);
@@ -106,7 +107,7 @@ impl Cycle<'_> {
 
     /// The tree the worktree would commit, built in a temporary index. `add -A` can run a
     /// clean filter on every changed file, so each step has the hook deadline.
-    fn candidate_tree(&self) -> Result<String> {
+    pub fn candidate_tree(&self) -> Result<String> {
         let index = self.git_path("index")?;
         let temporary =
             index.with_file_name(format!("sb-review-index-{}", crate::store::unique_token()));

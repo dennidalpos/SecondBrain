@@ -77,11 +77,22 @@ pub(super) fn claude_registered(program: &Path, dirs: &Dirs) -> Option<Registrat
         return None;
     }
     let mut command = None;
+    let mut args = Vec::new();
     let mut home = None;
     let mut scope = None;
     for line in text.lines().map(str::trim) {
         if let Some(c) = line.strip_prefix("Command:") {
             command = Some(c.trim().to_string());
+        } else if let Some(a) = line.strip_prefix("Args:") {
+            // Printed without quotes, so a folder with spaces is what stands before `mcp`.
+            let a = a.trim();
+            args = match a
+                .strip_prefix("--home ")
+                .and_then(|rest| rest.strip_suffix(" mcp"))
+            {
+                Some(folder) => vec!["--home".into(), folder.into(), "mcp".into()],
+                None => a.split_whitespace().map(String::from).collect(),
+            };
         } else if let Some(h) = line.strip_prefix("SB_HOME=") {
             home = Some(h.trim().to_string());
         } else if let Some(s) = line.strip_prefix("Scope:") {
@@ -96,6 +107,7 @@ pub(super) fn claude_registered(program: &Path, dirs: &Dirs) -> Option<Registrat
     }
     Some(Registration {
         command: command?,
+        args,
         home,
         scope,
         ..Default::default()

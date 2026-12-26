@@ -230,13 +230,13 @@ Use `sb orchestrate` in a chat to let its agent coordinate all open tasks: it pr
 | `sb skill list` | List the skills | `sb skill list` |
 | `sb skill show` | Print a skill | `sb skill show review-checklist` |
 | ↳ `<NAME>` | Skill name (required) | `sb skill show review-checklist` |
-| `sb skill add` | Store or replace a skill (text from --file or standard input); the skills shipped with sb are refreshed by `sb skill update` and cannot be replaced | `sb skill add review-checklist --file ./SKILL.md` |
-| ↳ `<NAME>` | Skill name (required) | `sb skill add review-checklist --file ./SKILL.md` |
-| ↳ `--file <FILE>` | Source Markdown file (default: read standard input) | `sb skill add review-checklist --file ./SKILL.md` |
+| `sb skill add` | Store or replace a skill (text from --file or standard input); the skills shipped with sb are refreshed by `sb skill update` and cannot be replaced | `sb skill add my-checklist --file ./SKILL.md` |
+| ↳ `<NAME>` | Skill name (required) | `sb skill add my-checklist --file ./SKILL.md` |
+| ↳ `--file <FILE>` | Source Markdown file (default: read standard input) | `sb skill add my-checklist --file ./SKILL.md` |
 | `sb skill update` | Install or refresh the skills shipped with sb | `sb skill update` |
 | ↳ `--check` | Only report outdated skills, change nothing | `sb skill update --check` |
-| `sb skill remove` | Remove a skill you added; the skills shipped with sb are kept and cannot be removed | `sb skill remove review-checklist` |
-| ↳ `<NAME>` | Skill name (required) | `sb skill remove review-checklist` |
+| `sb skill remove` | Remove a skill you added; the skills shipped with sb are kept and cannot be removed | `sb skill remove my-checklist` |
+| ↳ `<NAME>` | Skill name (required) | `sb skill remove my-checklist` |
 
 <!-- sb:end -->
 
@@ -363,9 +363,9 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `inputs` | Inputs or access needed; note what is missing | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing"}` |
 | ↳ `decisions` | Decisions or constraints; note open ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "decisions": "keep the public API"}` |
 | ↳ `authorizations` | Approvals given before the run (push, installs, network, deletions, accounts); note missing ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "authorizations": "push approved"}` |
-| ↳ `confirmed` | Required for ready. True only after the owner has confirmed the scope, all answers and required authorizations | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
-| ↳ `allow_commit` | Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}` |
-| ↳ `revision` | Interview revision from get_task before asking the owner. Required for ready | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
+| ↳ `confirmed` | Required for ready. True only after the owner has confirmed the scope, all answers and required authorizations | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
+| ↳ `allow_commit` | Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}` |
+| ↳ `revision` | Interview revision from get_task before asking the owner. Required for ready | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
 | ↳ `decision` | ready if the agent has everything, hold if a person must still act (ready, hold) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
 | `add_decision` | Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |

@@ -7,7 +7,7 @@
 use crate::block;
 use crate::mcp_install::{self, Alignment, Client, Dirs, Overrides};
 use crate::ops::{native_path, sync_agent_rules};
-use crate::store::{Home, path_key, read_optional, with_dossier_lock, write_atomic};
+use crate::store::{Home, read_optional, same_path, with_dossier_lock, write_atomic};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -28,7 +28,7 @@ pub(crate) struct Profile {
 
 impl Profile {
     fn same(&self, other: &Profile) -> bool {
-        self.client == other.client && path_key(&self.folder) == path_key(&other.folder)
+        self.client == other.client && same_path(&self.folder, &other.folder)
     }
 
     fn variable(&self) -> &'static str {
@@ -39,10 +39,13 @@ impl Profile {
         }
     }
 
-    /// Without its variable Claude Code keeps `.claude.json` beside `~/.claude`, not in it.
+    /// Without its variable Claude Code keeps `.claude.json` beside `~/.claude`, not in it. When
+    /// the variable names `~/.claude` itself, the file is in the folder as in any other one.
     fn is_default_claude(&self, dirs: &Dirs) -> bool {
+        let named = |folder: &Path| same_path(&self.folder, &folder.to_string_lossy());
         self.client == "claude-code"
-            && path_key(&self.folder) == path_key(&dirs.home.join(".claude").to_string_lossy())
+            && named(&dirs.home.join(".claude"))
+            && !dirs.overrides.claude.as_deref().is_some_and(named)
     }
 
     /// The folders of the environment, with this profile in place of the one in use.
@@ -296,16 +299,23 @@ fn registration(
             "{path} starts {found}, not this sb ({command}); run `{}` with the sb to use and restart the client",
             profile.command("align", dirs)
         )),
-        Alignment::Aligned => mcp_install::registration(&client, &own, false)
-            .and_then(|entry| entry.home)
-            .and_then(|data| crate::doctor::data_folder_problem(home, &data))
-            .map(|problem| {
-                format!(
-                    "{} in {path}; run `{}` and restart the client",
-                    problem.text,
-                    profile.command("install", dirs)
-                )
-            }),
+        Alignment::Aligned => {
+            let entry = mcp_install::registration(&client, &own, false)?;
+            match entry {
+                Some(entry) if entry.disabled => {
+                    Some(format!("{} ({path})", crate::doctor::DISABLED))
+                }
+                entry => entry
+                    .and_then(|entry| crate::doctor::data_folder_problem(home, &entry))
+                    .map(|problem| {
+                        format!(
+                            "{} in {path}; run `{}` and restart the client",
+                            problem.text,
+                            profile.command("install", dirs)
+                        )
+                    }),
+            }
+        }
     })
 }
 
@@ -379,6 +389,23 @@ mod tests {
         assert_eq!(file(&default), home.join(".claude.json"));
         let unset = if cfg!(windows) { "= $null;" } else { "env -u" };
         assert!(default.command("align", &dirs).contains(unset));
+
+        // A variable that names the default folder keeps the file in it.
+        let named = Dirs {
+            config: dirs.config.clone(),
+            local: None,
+            overrides: Overrides {
+                claude: Some(home.join(".claude")),
+                ..Default::default()
+            },
+            home: home.clone(),
+        };
+        let client = mcp_install::find("claude-code").unwrap();
+        assert_eq!(
+            mcp_install::align_file(&client, &default.dirs(&named)).unwrap(),
+            home.join(".claude").join(".claude.json")
+        );
+        assert!(!default.command("align", &named).contains(unset));
 
         let work = of("claude-code", home.join("work"));
         assert_eq!(file(&work), home.join("work").join(".claude.json"));

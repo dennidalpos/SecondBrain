@@ -74,7 +74,7 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
         ),
         Err(e) => return Err(e).with_context(|| format!("creating {}", out.display())),
     }
-    let build = || -> Result<(i64, usize, usize)> {
+    let build = || -> Result<(i64, usize, usize, Vec<String>)> {
         let conn = connect(d, true)?.expect("created");
         conn.execute("VACUUM INTO ?1", params![out.to_string_lossy()])?;
         drop(conn);
@@ -112,17 +112,25 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
             [],
             |r| r.get(0),
         )?;
-        Ok((sources, files.len(), origins))
+        // What `import_pack_into` will say about this pack.
+        let refused = pack_findings(&pack, &files)?;
+        Ok((sources, files.len(), origins, refused))
     };
     match build() {
-        Ok((sources, files, origins)) => {
+        Ok((sources, files, origins, refused)) => {
             let mut message = format!(
-                "Wrote {} ({sources} source(s), {files} dossier file(s); no originals, no paths)\n",
+                "Wrote {} ({sources} source(s), {files} dossier file(s); no originals, no checkout folders)\n",
                 out.display()
             );
             if origins > 0 {
                 message.push_str(&format!(
                     "Left out {origins} origin(s) that are paths in a home folder.\n"
+                ));
+            }
+            if !refused.is_empty() {
+                message.push_str(&format!(
+                    "`sb import` will refuse this pack, because it looks like it holds secrets or personal data. Change these and export again:\n- {}\n",
+                    refused.join("\n- ")
                 ));
             }
             Ok(message)
@@ -264,7 +272,13 @@ fn backup_dossier(home: &Home, d: &Dossier, had_database: bool) -> Result<PathBu
         crate::store::unique_token()
     ));
     fs::create_dir_all(dest.join("tasks"))?;
-    for name in ["repo.json", "context.md", "decisions.md", "rules.md"] {
+    for name in [
+        "repo.json",
+        "context.md",
+        "decisions.md",
+        "decisions-archive.md",
+        "rules.md",
+    ] {
         if d.dir.join(name).is_file() {
             fs::copy(d.dir.join(name), dest.join(name))?;
         }
@@ -272,6 +286,13 @@ fn backup_dossier(home: &Home, d: &Dossier, had_database: bool) -> Result<PathBu
     for (path, _) in d.task_files()? {
         if let Some(name) = path.file_name() {
             fs::copy(&path, dest.join("tasks").join(name))?;
+        }
+    }
+    for (path, _) in d.archived_task_files()? {
+        if let Some(name) = path.file_name() {
+            let archive = dest.join("tasks-archive");
+            fs::create_dir_all(&archive)?;
+            fs::copy(&path, archive.join(name))?;
         }
     }
     if had_database {
@@ -334,8 +355,21 @@ fn plan_pack_tasks(
     if local_ids.len() != final_tasks.len() {
         bail!("local task numbers are ambiguous; review `sb doctor` before importing");
     }
-    if !replace {
-        local_ids.extend(d.archived_tasks()?.iter().map(|task| task.id));
+    // A task that is only in the archive is present too. A replace takes the one of the pack and
+    // drops the archived copy, so that no task is there twice.
+    let archived = d.archived_task_files()?;
+    let mut archived_keys = HashMap::new();
+    for (path, task) in &archived {
+        let Some(key) = &task.key else {
+            local_ids.insert(task.id);
+            continue;
+        };
+        if replace && pack_keys.contains_key(key) {
+            PackFileChange::plan(path.clone(), None, changes)?;
+            continue;
+        }
+        local_ids.insert(task.id);
+        archived_keys.insert(key.clone(), task.id);
     }
     let mut next = local_ids
         .union(&pack_ids)
@@ -348,7 +382,8 @@ fn plan_pack_tasks(
     let mut kept = 0;
     for (path, mut task) in pack_tasks {
         let original_id = task.id;
-        if let Some(&id) = task.key.as_ref().and_then(|key| local_keys.get(key)) {
+        let present = |key| local_keys.get(key).or_else(|| archived_keys.get(key));
+        if let Some(&id) = task.key.as_ref().and_then(present) {
             mapped.insert(original_id, id);
             kept += 1;
             continue;
@@ -378,6 +413,28 @@ fn plan_pack_tasks(
         pending.push((target, task));
     }
 
+    // An archived task that a new one depends on comes back, as `Dossier::reconcile` does it.
+    let mut active: Vec<_> = pending.clone();
+    if !replace {
+        active.extend(local.iter().cloned());
+    }
+    let mut restored = 0;
+    for i in crate::store::needed_from_archive(&active, &archived) {
+        let (path, task) = &archived[i];
+        if replace && task.key.as_ref().is_some_and(|k| pack_keys.contains_key(k)) {
+            continue;
+        }
+        let name = path.file_name().unwrap_or_default();
+        let target = d.tasks_dir().join(name);
+        if target.exists() || !pending_paths.insert(task_path_key(&target)) {
+            bail!("task filename {} is already in use", target.display());
+        }
+        PackFileChange::plan(path.clone(), None, changes)?;
+        PackFileChange::plan(target, Some(task.to_markdown()), changes)?;
+        final_tasks.push(task.clone());
+        restored += 1;
+    }
+
     let added = pending.len();
     let removed = if replace { paths.len() } else { 0 };
     if replace {
@@ -393,6 +450,7 @@ fn plan_pack_tasks(
         for key in &task.blocker_keys {
             let blocker = local_keys
                 .get(key)
+                .or_else(|| archived_keys.get(key))
                 .copied()
                 .or_else(|| pack_keys.get(key).and_then(|id| mapped.get(id)).copied());
             match blocker {
@@ -417,10 +475,15 @@ fn plan_pack_tasks(
     }
     crate::store::validate_graph(&final_tasks)?;
     notes.push(format!(
-        "tasks: {added} {}, {kept} already present{}",
+        "tasks: {added} {}, {kept} already present{}{}",
         if replace { "written" } else { "added" },
         if replace {
             format!(", {removed} removed")
+        } else {
+            String::new()
+        },
+        if restored > 0 {
+            format!(", {restored} taken back from the archive")
         } else {
             String::new()
         },
@@ -451,7 +514,12 @@ fn plan_pack_notes(
             None if before.is_some() => (None, "removed (not in the pack)".to_owned()),
             None => continue,
             Some(text) if name == "decisions.md" => {
-                let have: HashSet<&str> = local.lines().collect();
+                // A decision that was archived here is not new.
+                let archived = d.archived_decisions()?;
+                let have: HashSet<&str> = local
+                    .lines()
+                    .chain(archived.iter().map(String::as_str))
+                    .collect();
                 let new: Vec<_> = text
                     .lines()
                     .filter(|l| l.starts_with("- ") && !have.contains(l))

@@ -130,6 +130,7 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "older_than") => "90",
         (_, "status") => "blocked",
         (_, "needs_user") => "true",
+        ("sb skill add" | "sb skill remove", "name") => "my-checklist",
         (_, "name") => "review-checklist",
         (_, "sandbox_allow_domain") => "crates.io",
         _ => "example",

@@ -477,22 +477,29 @@ fn plain_hits(dossiers: &[Dossier], query: &str) -> Result<Vec<String>> {
 }
 
 /// The best sources of each dossier. They have an index of their own, in the dossier's `kb.db`,
-/// so this needs no index lock.
-fn source_hits(dossiers: &[Dossier], query: &str) -> Vec<String> {
-    let mut hits = Vec::new();
+/// so this needs no index lock. The second value is a line for each dossier whose sources cannot
+/// be searched: without it the answer would look complete.
+fn source_hits(dossiers: &[Dossier], query: &str) -> (Vec<String>, String) {
+    let (mut hits, mut notice) = (Vec::new(), String::new());
     for d in dossiers.iter().filter(|d| d.is_stored()) {
-        if let Ok(found) = crate::kb::search(d, query, None, 3)
-            // Forgotten by another process while it was searched.
-            && d.is_stored()
-        {
-            hits.extend(
+        let found = crate::kb::search(d, query, None, 3);
+        // Forgotten by another process while it was searched.
+        if !d.is_stored() {
+            continue;
+        }
+        let id = &d.meta.identity;
+        match found {
+            Ok(found) => hits.extend(
                 found
                     .iter()
-                    .map(|h| format!("{} {}", d.meta.identity, crate::kb::hit_line(h))),
-            );
+                    .map(|h| format!("{id} {}", crate::kb::hit_line(h))),
+            ),
+            Err(error) => notice.push_str(&format!(
+                "The sources of {id} could not be searched ({error:#}); run `sb doctor`.\n"
+            )),
         }
     }
-    hits
+    (hits, notice)
 }
 
 /// The lines of one dossier that contain `q`, which is in lower case.
@@ -582,8 +589,9 @@ pub(crate) fn search_within(
     for attempt in 0..2 {
         match index::search_within(home, dossiers, query, wait) {
             Ok(mut hits) => {
-                hits.extend(source_hits(dossiers, query));
-                return Ok(format_hits(hits, query));
+                let (sources, notice) = source_hits(dossiers, query);
+                hits.extend(sources);
+                return Ok(notice + &format_hits(hits, query));
             }
             Err(error) if attempt == 0 && !index::is_not_locked(&error) => {
                 if let Err(error) = index::reset_within(home, wait)
@@ -600,9 +608,13 @@ pub(crate) fn search_within(
         }
     }
     let mut hits = plain_hits(dossiers, query)?;
-    hits.extend(source_hits(dossiers, query));
+    let (sources, unsearched) = source_hits(dossiers, query);
+    hits.extend(sources);
     let notice = if busy { INDEX_BUSY } else { INDEX_UNUSABLE };
-    Ok(format!("{notice}\n{}", format_hits(hits, query)))
+    Ok(format!(
+        "{notice}\n{unsearched}{}",
+        format_hits(hits, query)
+    ))
 }
 
 pub(crate) fn read_link_file(path: &Path) -> Result<Option<String>> {

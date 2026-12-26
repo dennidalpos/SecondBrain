@@ -94,7 +94,7 @@ fn renumbering_skips_archived_numbers() {
         root: home.to_path_buf(),
     };
     let d = store.resolve_repo(None, &repo).unwrap();
-    let moved = d.renumber_duplicates().unwrap();
+    let moved = d.reconcile().unwrap().renumbered;
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert_eq!(moved[0].1, 4, "{moved:?}");
 }

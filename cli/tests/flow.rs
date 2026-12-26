@@ -1436,12 +1436,14 @@ fn mcp_round_trip() {
         json!({"repo":"mcp","id":2,"by":"in-chat","minutes":0}),
     );
     assert!(!err && text.contains("for 1 min"), "{text}");
-    for name in ["update_task", "release_task"] {
-        let (err, text) = tool(
-            12,
-            name,
+    for (name, arguments) in [
+        (
+            "update_task",
             json!({"repo":"mcp","id":2,"by":"other","status":"done"}),
-        );
+        ),
+        ("release_task", json!({"repo":"mcp","id":2,"by":"other"})),
+    ] {
+        let (err, text) = tool(12, name, arguments);
         assert!(
             err && text.contains("no active claim held by other"),
             "{text}"
@@ -1639,7 +1641,10 @@ fn init_writes_gitattributes_once() {
     let home = Home { root };
     home.init().unwrap();
     let attrs = home.root.join(".gitattributes");
-    assert_eq!(fs::read_to_string(&attrs).unwrap(), "* text eol=lf\n");
+    assert_eq!(
+        fs::read_to_string(&attrs).unwrap(),
+        "* text eol=lf\ndecisions.md merge=union\ndecisions-archive.md merge=union\n"
+    );
     fs::write(&attrs, "custom\n").unwrap();
     home.init().unwrap();
     assert_eq!(fs::read_to_string(&attrs).unwrap(), "custom\n");

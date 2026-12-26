@@ -171,7 +171,12 @@ fn programs_in(command: &str, root: Option<&Path>) -> Vec<String> {
 /// `name` as a file of the repository when cmd would start one of the checkout `root` for it:
 /// `./check.cmd` for `check.cmd`.
 fn located(name: String, dir: Option<PathBuf>, root: Option<&Path>) -> String {
-    let found = shell::Found { word: name, dir };
+    let found = shell::Found {
+        word: name,
+        dir,
+        at: 0,
+        called: false,
+    };
     match root {
         Some(root) if shell::is_local_script(&found, root, shell::Dialect::SYSTEM) => {
             format!("./{}", found.word)
@@ -414,6 +419,12 @@ pub(super) fn preflight(t: &Task, extra: &[String], root: &Path) -> Preflight {
         }
         if reading.partial {
             result.notes.push(PARTLY_READ.into());
+        }
+        if cfg!(windows)
+            && let Err(error) = shell::with_call(command, root)
+        {
+            result.skip = Some(error.to_string());
+            return result;
         }
     }
     if !missing.is_empty() {

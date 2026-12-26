@@ -1354,6 +1354,84 @@ fn a_result_on_error_output_does_not_count() {
     assert!(task.body.contains("blocked: no key"), "{}", task.body);
 }
 
+/// The agent changes only a file of a submodule. The commit would be empty, and the task done.
+#[test]
+fn changes_inside_a_submodule_wait_for_the_owner() {
+    for reviewed in [false, true] {
+        let (repo, home_dir, dossier) = one_ready_task("submodule");
+        let module = repo.join("module");
+        fs::create_dir(&module).unwrap();
+        git(&module, &["init", "-q", "-b", "main"]);
+        git(&module, &["config", "user.name", "Test"]);
+        git(&module, &["config", "user.email", "test@example.invalid"]);
+        git(&module, &["commit", "-q", "--allow-empty", "-m", "One"]);
+        git(&repo, &["add", "module"]);
+        git(&repo, &["commit", "-q", "-m", "Add the module"]);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        let dir = temp("submodule-agent");
+        let agent = if cfg!(windows) {
+            let script = dir.join("agent.cmd");
+            let text = "@echo off\r\nmore >nul\r\necho x> module\\inside.txt\r\necho SB-REVIEW: pass\r\necho SB-RESULT: done\r\n";
+            fs::write(&script, text).unwrap();
+            format!("\"{}\"", script.display())
+        } else {
+            let script = dir.join("agent.sh");
+            let text = "cat >/dev/null\necho x > module/inside.txt\necho 'SB-REVIEW: pass'\necho 'SB-RESULT: done'\n";
+            fs::write(&script, text).unwrap();
+            format!("sh \"{}\"", script.display())
+        };
+        let options = RunOptions {
+            rounds: Some(u8::from(reviewed)),
+            ..opts(Some(agent))
+        };
+        let home = Home::resolve(Some(&home_dir)).unwrap();
+        let out = run::run(&home, &repo, options, &mut |_| {}).unwrap();
+        assert!(out.contains("inside a submodule"), "{out}");
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+        assert!(module.join("inside.txt").is_file());
+        let task = dossier.task(1).unwrap();
+        assert_eq!(task.status, Status::Todo, "{}", task.body);
+        assert!(task.needs_user && task.claimed_by.is_none());
+    }
+}
+
+#[test]
+fn the_reason_of_a_blocked_task_stays_when_commits_are_not_allowed() {
+    let (repo, home_dir, dossier) = one_ready_task("reason");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    support::confirm_with_commit(&home, &dossier, 1, false);
+    let agent = format!(
+        "\"{}\" write blocked no license",
+        fake_agent(&temp("reason")).display()
+    );
+    run::run(&home, &repo, opts(Some(agent)), &mut |_| {}).unwrap();
+    let task = dossier.task(1).unwrap();
+    assert_eq!(task.status, Status::Blocked);
+    assert!(
+        task.body
+            .contains("blocked: no license; local commits were not authorized"),
+        "{}",
+        task.body
+    );
+}
+
+#[test]
+fn a_task_in_progress_without_a_claim_is_not_called_blocked() {
+    let (_, _, dossier) = one_ready_task("by-hand");
+    dossier.set_status(1, Status::Doing).unwrap();
+    let errors = [
+        run::runnable(&dossier, Some(1), None).unwrap_err(),
+        dossier.claim_task(1, "someone", 5).unwrap_err(),
+    ];
+    for error in errors {
+        let error = error.to_string();
+        assert!(
+            error.contains("in progress without a claim") && !error.contains("blockers"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn done_with_a_reservation_waits_for_the_owner() {
     let (repo, home_dir, dossier) = one_ready_task("reservation");

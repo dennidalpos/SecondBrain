@@ -30,6 +30,10 @@ pub(super) struct Found {
     pub word: String,
     /// The folder it is started in, relative to the checkout; None when it is not known.
     pub dir: Option<PathBuf>,
+    /// Where the word starts in the command, in bytes, with its quote.
+    pub at: usize,
+    /// `call` stands before it.
+    pub called: bool,
 }
 
 /// Commands built into `sh`. The ones that run another command are not here, because a task
@@ -59,7 +63,10 @@ enum Token {
         variable: bool,
     },
     /// `&&`, `||`, `|`, `;` and `&`: a command follows.
-    Next,
+    Next {
+        /// `&&`: only when the one before succeeded.
+        and: bool,
+    },
     Open,
     Close,
     /// The next word is the file or stream of a redirection.
@@ -71,6 +78,8 @@ enum Token {
 struct Lexer<'a> {
     chars: Peekable<Chars<'a>>,
     dialect: Dialect,
+    /// How many bytes were left at the start of the last token.
+    left: usize,
 }
 
 impl Lexer<'_> {
@@ -84,18 +93,15 @@ impl Lexer<'_> {
                 self.chars.next();
                 self.redirection('>')
             }
-            '&' => {
-                self.eat('&');
-                Token::Next
-            }
+            '&' => Token::Next { and: self.eat('&') },
             '|' => {
                 let _ = self.eat('|') || (self.dialect == Dialect::Sh && self.eat('&'));
-                Token::Next
+                Token::Next { and: false }
             }
             '(' => Token::Open,
             ')' => Token::Close,
             '<' | '>' => self.redirection(first),
-            _ => Token::Next,
+            _ => Token::Next { and: false },
         }
     }
 
@@ -120,6 +126,7 @@ impl Lexer<'_> {
     /// The next token; None at the end.
     fn next(&mut self) -> Option<Token> {
         while self.chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+        self.left = self.chars.clone().map(char::len_utf8).sum();
         let first = *self.chars.peek()?;
         let operators: &[char] = match self.dialect {
             Dialect::Sh => &['&', '|', ';', '\n', '(', ')', '<', '>'],
@@ -250,6 +257,7 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
     let mut lexer = Lexer {
         chars: command.chars().peekable(),
         dialect,
+        left: 0,
     };
     let mut reading = Reading::default();
     let mut dir = Some(PathBuf::new());
@@ -258,6 +266,9 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
     let (mut start, mut target, mut changing, mut condition) = (true, false, false, false);
     // The words belong to a `cd` whose folder was read: cmd takes `cd my folder` as one name.
     let mut changed = false;
+    // A `cd` was read, which can fail: only behind `&&` is its folder the current one.
+    let mut moved = false;
+    let mut called = false;
     let mut depth = 0u32;
     // What the word right before the token was.
     let mut previous = Previous::Other;
@@ -274,6 +285,7 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
             continue;
         }
         let before = std::mem::replace(&mut previous, Previous::Other);
+        let lexer_left = lexer.left;
         match token {
             Token::Unknown => {
                 reading.partial = true;
@@ -285,7 +297,13 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                 break;
             }
             Token::Redirect => target = true,
-            Token::Next => (start, target, changing, changed) = (true, false, false, false),
+            Token::Next { and } => {
+                if moved && !and && dialect == Dialect::Cmd {
+                    dir = None;
+                }
+                (start, target, changing, changed) = (true, false, false, false);
+                called = false;
+            }
             Token::Open if start => depth += 1,
             Token::Open if dialect == Dialect::Sh => {
                 // `name()` defines a function; the word before it is no program.
@@ -334,14 +352,17 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
             }
             Token::Word { text, quoted, .. } => {
                 let mut word = text;
+                let mut at = command.len() - lexer_left;
                 if dialect == Dialect::Cmd && !quoted {
+                    let length = word.len();
                     word = word.trim_start_matches('@').to_string();
+                    at += length - word.len();
                     if word.is_empty() {
                         continue;
                     }
                 }
                 match kind(&word, quoted, dialect) {
-                    Kind::Prefix => {}
+                    Kind::Prefix => called = dialect == Dialect::Cmd,
                     Kind::Assignment => previous = Previous::Assignment,
                     Kind::Unknown => {
                         reading.partial = true;
@@ -349,15 +370,17 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                     }
                     Kind::Comment => break,
                     Kind::Condition => condition = true,
-                    Kind::ChangeFolder => (start, changing) = (false, true),
+                    Kind::ChangeFolder => (start, changing, moved) = (false, true, true),
                     Kind::Builtin => start = false,
-                    Kind::Elsewhere => (start, dir) = (false, None),
+                    Kind::Elsewhere => (start, dir, moved) = (false, None, true),
                     Kind::Program => {
                         start = false;
                         previous = Previous::Program;
                         reading.programs.push(Found {
                             word,
                             dir: dir.clone(),
+                            at,
+                            called,
                         });
                     }
                 }
@@ -434,6 +457,10 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
                 // `D:` changes the drive.
                 name if name.len() == 2 && name.ends_with(':') => Kind::Elsewhere,
                 _ if matches!(glued, Some("cd" | "chdir" | "pushd" | "popd")) => Kind::Elsewhere,
+                // `color\check.cmd` can be a file of a folder with the name of a command.
+                _ if glued.is_some_and(|name| lower[name.len()..].starts_with('\\')) => {
+                    Kind::Unknown
+                }
                 name if glued.is_some() || CMD_BUILTINS.contains(&name) => Kind::Builtin,
                 // Not how cmd sets a variable: it would look for a program of this name.
                 _ if super::programs::is_assignment(word) => Kind::Unknown,
@@ -513,6 +540,71 @@ pub(super) fn place(found: &Found, root: &Path, dialect: Dialect) -> Place {
     } else {
         Place::NotYet
     }
+}
+
+/// Whether cmd would start a batch file for `found`. Where the file cannot be looked up, its
+/// written ending tells.
+fn is_batch(found: &Found, root: &Path) -> bool {
+    const RUN: [&str; 4] = ["com", "exe", "bat", "cmd"];
+    let ending = |path: &Path| {
+        let ending = path.extension().unwrap_or_default().to_string_lossy();
+        ending.to_ascii_lowercase()
+    };
+    let batch = |ending: &str| matches!(ending, "bat" | "cmd");
+    let written = Path::new(&found.word);
+    let mut folders = Vec::new();
+    if written.is_absolute() {
+        folders.push(PathBuf::new());
+    } else {
+        folders.extend(found.dir.as_ref().map(|dir| root.join(dir)));
+        if !found.word.contains(['/', '\\'])
+            && let Some(path) = std::env::var_os("PATH")
+        {
+            folders.extend(std::env::split_paths(&path).filter(|dir| dir.is_absolute()));
+        }
+    }
+    for folder in folders {
+        let path = folder.join(written);
+        if is_network(&path) && !path.starts_with(root) {
+            continue;
+        }
+        if written.extension().is_some() && path.is_file() {
+            return batch(&ending(&path));
+        }
+        for run in RUN {
+            let mut name = path.as_os_str().to_owned();
+            name.push(format!(".{run}"));
+            if Path::new(&name).is_file() {
+                return batch(run);
+            }
+        }
+    }
+    batch(&ending(written))
+}
+
+/// `command` for `cmd.exe` with `call` before each batch file. Without it cmd does not keep the
+/// exit code of a file that ends with a bare `exit /b`, and a failed check would count as passed.
+/// `call` reads `^` and `%` a second time, so a command that holds one of them is refused: only
+/// its author can tell what it should become.
+pub(super) fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
+    let mut text = command.to_string();
+    let batches: Vec<Found> = read(command, Dialect::Cmd)
+        .programs
+        .into_iter()
+        .filter(|found| !found.called && is_batch(found, root))
+        .collect();
+    if let Some(found) = batches.first()
+        && command.contains(['^', '%'])
+    {
+        anyhow::bail!(
+            "the acceptance command starts the batch file {0}, whose exit code cmd.exe keeps only after `call`; sb adds `call` by itself, but not to a command with `^` or `%`, which `call` reads a second time. Write `call {0}` in the command and check these characters",
+            found.word
+        );
+    }
+    for found in batches.iter().rev() {
+        text.insert_str(found.at, "call ");
+    }
+    Ok(text)
 }
 
 /// Whether a name without a folder starts a file of the checkout, as `check.cmd` does in cmd.
@@ -663,10 +755,67 @@ mod tests {
                 ("echo (a) & cargo test", &["cargo"], false),
                 ("A=1 cargo test", &[], true),
                 ("dir/b & cargo test", &["cargo"], false),
+                ("cargo test & color\\check.cmd", &["cargo"], true),
+                ("cd\\ & cargo test", &["cargo"], false),
                 ("cargo,test", &[], true),
                 ("echo %A% & cargo test", &["cargo"], false),
             ],
         );
+    }
+
+    #[test]
+    fn the_folder_of_a_cd_that_can_fail_is_not_taken_for_granted() {
+        let dirs = |command: &str, dialect| -> Vec<Option<PathBuf>> {
+            let programs = read(command, dialect).programs;
+            programs.into_iter().map(|found| found.dir).collect()
+        };
+        let sub = || Some(PathBuf::from("sub"));
+        assert_eq!(dirs("cd sub && a && b", Cmd), [sub(), sub()]);
+        for command in ["cd sub & a", "cd sub || a", "cd sub | a"] {
+            assert_eq!(dirs(command, Cmd), [None], "{command}");
+        }
+        assert_eq!(dirs("cd sub && a & b", Cmd), [sub(), None]);
+        assert_eq!(
+            dirs("a & b", Cmd),
+            [Some(PathBuf::new()), Some(PathBuf::new())]
+        );
+    }
+
+    #[test]
+    fn batch_files_are_called() {
+        let root = crate::temp::folder("shell", "call");
+        std::fs::create_dir(root.join("a b")).unwrap();
+        for file in ["check.cmd", "tool.exe", "a b/in.bat", "\u{e9}t\u{e9}.cmd"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        for (command, expected) in [
+            ("check.cmd", "call check.cmd"),
+            ("check", "call check"),
+            ("tool x", "tool x"),
+            ("tool.exe x", "tool.exe x"),
+            ("call check.cmd", "call check.cmd"),
+            ("@call check.cmd & @check", "@call check.cmd & @call check"),
+            (
+                "\u{e9}t\u{e9} && (check x)",
+                "call \u{e9}t\u{e9} && (call check x)",
+            ),
+            ("cd \"a b\" && in", "cd \"a b\" && call in"),
+            (
+                "\"a b/in.bat\" y > \"o &.txt\"",
+                "call \"a b/in.bat\" y > \"o &.txt\"",
+            ),
+            // The task can still make this one.
+            ("tool && later.cmd", "tool && call later.cmd"),
+            ("tool \"50%\" ^& x", "tool \"50%\" ^& x"),
+            ("call check.cmd %TEMP%", "call check.cmd %TEMP%"),
+            ("echo check.cmd", "echo check.cmd"),
+        ] {
+            assert_eq!(with_call(command, &root).unwrap(), expected);
+        }
+        for command in ["check %TEMP%", "check.cmd \"a^b\"", "tool ^& x && check"] {
+            let error = with_call(command, &root).unwrap_err().to_string();
+            assert!(error.contains("Write `call check"), "{error}");
+        }
     }
 
     #[test]

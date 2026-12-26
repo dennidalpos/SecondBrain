@@ -26,6 +26,8 @@ const DIFF: &[&str] = &[
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--no-relative",
+    "--unified=3",
+    "--submodule=short",
     "--ignore-submodules=none",
 ];
 
@@ -774,6 +776,60 @@ mod tests {
         let temp = format!("state.json.{}.tmp", unique_token());
         fs::write(pending.join(temp), "partial").unwrap();
         pending
+    }
+
+    #[test]
+    fn a_patch_applies_whatever_the_owner_set_for_git_diff() {
+        let (_, checkout) = fixture("settings");
+        let run = |args: &[&str]| {
+            let out = git(&checkout).args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let numbers = |changed: &str| -> String {
+            (1..=9)
+                .map(|n| {
+                    if n == 5 {
+                        format!("{changed}\n")
+                    } else {
+                        format!("{n}\n")
+                    }
+                })
+                .collect()
+        };
+        run(&["config", "core.autocrlf", "false"]);
+        run(&["config", "diff.context", "0"]);
+        run(&["config", "diff.submodule", "log"]);
+        let gitlink = |id: &str| format!("160000,{},module", id.repeat(40));
+        fs::write(checkout.join("text.txt"), numbers("5")).unwrap();
+        run(&["add", "text.txt"]);
+        run(&["update-index", "--add", "--cacheinfo", &gitlink("1")]);
+        run(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        fs::write(checkout.join("text.txt"), numbers("five")).unwrap();
+        run(&["add", "text.txt"]);
+        run(&["update-index", "--cacheinfo", &gitlink("2")]);
+        let saved = checkout.parent().unwrap().join("staged.patch");
+        tracked_patch(&checkout, &saved, true).unwrap();
+        run(&["reset", "-q", "HEAD"]);
+        run(&["apply", "--cached", saved.to_str().unwrap()]);
+        let index = bytes(&checkout, &["ls-files", "-s", "module"]).unwrap();
+        assert!(String::from_utf8_lossy(&index).contains(&"2".repeat(40)));
+        assert!(
+            fs::read_to_string(&saved)
+                .unwrap()
+                .contains("\n 4\n-5\n+five\n 6\n")
+        );
     }
 
     #[test]

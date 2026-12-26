@@ -5,12 +5,34 @@ use anyhow::{Context as _, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Variables with which Git selects a repository for its own child processes, such as hooks and
+/// `!` aliases. They win over `-C`.
+const REPOSITORY_VARIABLES: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+];
+
 /// A `git` command that never runs a file-system monitor configured in the repository. sb runs
 /// Git on checkouts an agent has edited, and `core.fsmonitor` in `.git/config` would otherwise
 /// run any program as sb on `git status`. Diffs pass `--no-ext-diff --no-textconv` for the same
 /// reason.
+///
+/// It works on the folder it is given, also when a Git hook started sb: with an inherited
+/// `GIT_DIR`, `sb sync` would commit the private data folder to the repository of the hook.
 pub fn command() -> Command {
     let mut cmd = Command::new("git");
+    for name in REPOSITORY_VARIABLES {
+        cmd.env_remove(name);
+    }
     cmd.args(["-c", "core.fsmonitor=false"]);
     cmd
 }
