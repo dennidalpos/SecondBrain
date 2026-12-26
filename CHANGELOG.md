@@ -4,8 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-26
+
 ### Security
-- `sb check` compares files with all the private text of the dossier: archived tasks and decisions and earlier revisions of the sources are now part of it. Before, copied text from these was not reported.
+- `sb check` also compares files with the titles of archived tasks, with archived decisions and with the titles and summaries of earlier revisions of the sources. Before, text copied from these was not reported. Task bodies, private rules and the text of the sources are still not compared.
 - The pre-push hook blocks the push when it gets a line from Git that it cannot read, and it reads refs with a space in their name. Before, it skipped such a ref without checking it.
 - `sb check` looks at the content of a tag that names a file or a folder instead of a commit, finds every credential in a line and not only the first, reports the address in a `mailto:` link, and reads UTF-16 files with a byte order mark.
 - `sb` drops the variables that point Git at another repository, such as `GIT_DIR` and `GIT_WORK_TREE`, before it calls Git. Before, a command started from a Git hook or alias could read or change another repository than the one of its folder.
