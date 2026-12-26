@@ -1312,6 +1312,68 @@ fn only_a_missing_program_skips_a_task_and_skipped_tasks_do_not_use_the_limit() 
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn a_batch_file_that_cannot_get_call_skips_the_task_before_the_agent() {
+    let (repo, home_dir) = repo_with_home("https://example.invalid/owner/behind.git");
+    let home = Home::resolve(Some(&home_dir)).unwrap();
+    home.init().unwrap();
+    let dossier = home.create("example.invalid/owner/behind").unwrap();
+    fs::write(
+        repo.join("check.cmd"),
+        "@cmd /c exit %1\r\n@if errorlevel 1 exit /b\r\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    let user = [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+    ];
+    git(
+        &repo,
+        &[&user[..], &["commit", "-qm", "Add the check"]].concat(),
+    );
+    for command in [
+        "if exist check.cmd check.cmd 3",
+        "check.cmd 3 ^& x",
+        "if exist check.cmd call check.cmd 0",
+        "if exist check.cmd call check.cmd 3",
+    ] {
+        let t = dossier
+            .add_task_with(command, |t| {
+                t.accept = Some(command.into());
+                Ok(())
+            })
+            .unwrap();
+        support::confirm(&home, &dossier, t.id);
+    }
+    let agent = format!("\"{}\" write done", fake_agent(&temp("behind")).display());
+    let options = |dry_run| RunOptions {
+        dry_run,
+        ..opts(Some(agent.clone()))
+    };
+    let plan = run::run(&home, &repo, options(true), &mut |_| {}).unwrap();
+    assert!(plan.starts_with("2 task(s) would run now"), "{plan}");
+    for id in [1, 2] {
+        let reason = format!("#{id} would be skipped: the acceptance command");
+        assert!(plan.contains(&reason), "{plan}");
+    }
+    let out = run::run(&home, &repo, options(false), &mut |_| {}).unwrap();
+    assert!(
+        out.contains("#1 skipped: the acceptance command names the batch file check.cmd")
+            && out.contains("Write `call check.cmd`"),
+        "{out}"
+    );
+    let status = |id| dossier.task(id).unwrap().status;
+    assert_eq!(
+        [1, 2, 3, 4].map(status),
+        [Status::Todo, Status::Todo, Status::Done, Status::Blocked],
+        "{out}"
+    );
+}
+
 /// A repository with one ready task, for the option refusals.
 fn one_ready_task(remote: &str) -> (PathBuf, PathBuf, secondbrain::store::Dossier) {
     let (repo, home_dir) = repo_with_home(&format!("https://example.invalid/owner/{remote}.git"));

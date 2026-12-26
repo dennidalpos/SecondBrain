@@ -22,6 +22,9 @@ pub(super) struct Reading {
     pub programs: Vec<Found>,
     /// Part of the command was not read: it can run programs that are not listed.
     pub partial: bool,
+    /// cmd only: what an `if` or a `for` can start, and what follows it. `programs` never lists
+    /// these. A word that may also be an argument is here too.
+    pub behind: Vec<Found>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,6 +83,8 @@ struct Lexer<'a> {
     dialect: Dialect,
     /// How many bytes were left at the start of the last token.
     left: usize,
+    /// Behind an `if` or a `for` of cmd, where `,`, `;` and `=` part words as a space does.
+    behind: bool,
 }
 
 impl Lexer<'_> {
@@ -123,9 +128,17 @@ impl Lexer<'_> {
         Token::Redirect
     }
 
+    fn is_blank(&self, c: char) -> bool {
+        matches!(c, ' ' | '\t') || self.behind && matches!(c, ',' | ';' | '=')
+    }
+
     /// The next token; None at the end.
     fn next(&mut self) -> Option<Token> {
-        while self.chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+        while let Some(&c) = self.chars.peek()
+            && self.is_blank(c)
+        {
+            self.chars.next();
+        }
         self.left = self.chars.clone().map(char::len_utf8).sum();
         let first = *self.chars.peek()?;
         let operators: &[char] = match self.dialect {
@@ -141,7 +154,7 @@ impl Lexer<'_> {
         }
         let (mut text, mut quoted, mut variable) = (String::new(), false, false);
         while let Some(&c) = self.chars.peek() {
-            if matches!(c, ' ' | '\t') || operators.contains(&c) {
+            if self.is_blank(c) || operators.contains(&c) {
                 break;
             }
             self.chars.next();
@@ -250,17 +263,130 @@ impl Lexer<'_> {
             _ => true,
         }
     }
+
+    /// A word of the condition of an `if` or the head of a `for`, in lower case and with its
+    /// quotes. Parentheses are text there, as in `if (%1)==()`.
+    fn operand(&mut self) -> Option<String> {
+        let (mut text, mut quoted) = (String::new(), false);
+        while let Some(&c) = self.chars.peek() {
+            let blank = !quoted && matches!(c, ' ' | '\t' | ',' | ';' | '=');
+            if blank && text.is_empty() {
+                self.chars.next();
+                continue;
+            }
+            if blank || !quoted && matches!(c, '&' | '|' | '<' | '>' | '\n') {
+                break;
+            }
+            self.chars.next();
+            match c {
+                '^' if !quoted => text.extend(self.chars.next()),
+                _ => text.push(c),
+            }
+            quoted ^= c == '"';
+        }
+        (!text.is_empty() && !quoted).then(|| text.to_ascii_lowercase())
+    }
+
+    /// Reads the condition after an `if`, up to its command; None when it has another form.
+    fn condition(&mut self) -> Option<()> {
+        let mut word = self.operand()?;
+        for option in ["/i", "not"] {
+            if word == option {
+                word = self.operand()?;
+            }
+        }
+        if !["exist", "errorlevel", "defined", "cmdextversion"].contains(&word.as_str()) {
+            while self
+                .chars
+                .next_if(|c| matches!(c, ' ' | '\t' | ',' | ';'))
+                .is_some()
+            {}
+            let compared = if self.eat('=') {
+                self.eat('=')
+            } else {
+                let word = self.operand()?;
+                ["equ", "neq", "lss", "leq", "gtr", "geq"].contains(&word.as_str())
+            };
+            if !compared {
+                return None;
+            }
+        }
+        self.operand().map(drop)
+    }
+
+    /// Reads the head of a loop after `for`, up to its command, and gives the command that a
+    /// `for /f` runs to get its text; None when the head has another form.
+    fn loop_head(&mut self) -> Option<Option<String>> {
+        let (mut runs, mut mark) = (false, '\'');
+        loop {
+            let word = self.operand()?;
+            match word.as_str() {
+                "in" => break,
+                "/f" => runs = true,
+                _ if word.contains("usebackq") => mark = '`',
+                _ => {}
+            }
+        }
+        while self
+            .chars
+            .next_if(|c| matches!(c, ' ' | '\t' | ',' | ';' | '='))
+            .is_some()
+        {}
+        if !self.eat('(') {
+            return None;
+        }
+        let (mut set, mut quoted) = (String::new(), false);
+        loop {
+            match self.chars.next()? {
+                ')' if !quoted => break,
+                '^' if !quoted => set.extend(self.chars.next()),
+                c => {
+                    quoted ^= c == '"';
+                    set.push(c);
+                }
+            }
+        }
+        let inner = set.trim().strip_prefix(mark).filter(|_| runs);
+        let inner = inner.map(|text| text.strip_suffix(mark).unwrap_or(text).to_string());
+        (self.operand()? == "do").then_some(inner)
+    }
+}
+
+/// The `if` or `for` of cmd that `rest` starts with, in lower case, and what follows it.
+fn block(rest: &str) -> Option<(String, &str)> {
+    let rest = rest.trim_start_matches(['@', ' ', '\t', ',', ';', '=']);
+    let end = |c: char| " \t\n,;=()&|<>".contains(c);
+    let (word, after) = rest.split_at(rest.find(end).unwrap_or(rest.len()));
+    let word = word.replace('^', "");
+    let word = word.to_ascii_lowercase();
+    matches!(word.as_str(), "if" | "for").then_some((word, after))
 }
 
 /// Reads `command` as `dialect` does.
 pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
+    let start = PathBuf::new();
+    read_in(command, dialect, Some(start.clone()), vec![start], false)
+}
+
+/// [`read`] for a command that starts in the folder `dir`, or in one of `folders` when that is not
+/// known, and that can itself be `behind` a `for`.
+fn read_in(
+    command: &str,
+    dialect: Dialect,
+    mut dir: Option<PathBuf>,
+    mut folders: Vec<PathBuf>,
+    behind: bool,
+) -> Reading {
     let mut lexer = Lexer {
         chars: command.chars().peekable(),
         dialect,
         left: 0,
+        behind,
     };
     let mut reading = Reading::default();
-    let mut dir = Some(PathBuf::new());
+    // Behind an `if` or `for`: this command was not understood, so each of its words can be the
+    // program.
+    let mut unsure = false;
     // Whether the next word names a command, is the target of a redirection, belongs to a
     // `cd`, or lies in `[[ … ]]`, where `&&` and `<` do not mean what they mean elsewhere.
     let (mut start, mut target, mut changing, mut condition) = (true, false, false, false);
@@ -286,8 +412,61 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
         }
         let before = std::mem::replace(&mut previous, Previous::Other);
         let lexer_left = lexer.left;
+        let rest = &command[command.len() - lexer_left..];
+        let glued = !command[..command.len() - lexer_left].ends_with([' ', '\t']);
+        if dialect == Dialect::Cmd
+            && start
+            && !target
+            && matches!(token, Token::Word { .. })
+            && let Some((word, after)) = block(rest)
+        {
+            reading.partial = true;
+            lexer.behind = true;
+            lexer.chars = after.chars().peekable();
+            let head = if word == "if" {
+                lexer.condition().map(|()| None)
+            } else {
+                lexer.loop_head()
+            };
+            (called, unsure) = (false, head.is_none());
+            match head {
+                None => lexer.chars = after.chars().peekable(),
+                Some(None) => {}
+                Some(Some(inner)) => {
+                    let inner = read_in(&inner, dialect, dir.clone(), folders.clone(), true);
+                    reading.behind.extend(inner.behind);
+                }
+            }
+            continue;
+        }
+        // A word behind an `if` or `for` that can be the program.
+        let candidate = |word: &str, called| {
+            // cmd can end the name of a program at one of these.
+            let ends = word.match_indices(['/', ' ', ',', ';', '=']);
+            let ends = ends.map(|(at, _)| at).chain([word.len()]);
+            let dirs = dir
+                .as_ref()
+                .map_or(folders.as_slice(), std::slice::from_ref);
+            let mut found = Vec::new();
+            for end in ends.filter(|end| *end > 0) {
+                found.extend(dirs.iter().map(|dir| Found {
+                    word: word[..end].to_string(),
+                    dir: Some(dir.clone()),
+                    at: command.len() - lexer_left,
+                    called,
+                }));
+            }
+            found
+        };
         match token {
             Token::Unknown => {
+                // cmd takes a missing closing quote as one at the end.
+                if lexer.behind && start && !target {
+                    reading.behind.extend(candidate(
+                        rest.replace(['"', '^'], "").trim_start_matches('@'),
+                        called,
+                    ));
+                }
                 reading.partial = true;
                 break;
             }
@@ -302,9 +481,16 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                     dir = None;
                 }
                 (start, target, changing, changed) = (true, false, false, false);
-                called = false;
+                (called, unsure) = (false, false);
             }
-            Token::Open if start => depth += 1,
+            // `>out(1).txt`: the parenthesis is part of the name.
+            Token::Open if lexer.behind && start && before == Previous::Target && glued => {
+                unsure = true;
+            }
+            Token::Open if start => {
+                depth += 1;
+                unsure = false;
+            }
             Token::Open if dialect == Dialect::Sh => {
                 // `name()` defines a function; the word before it is no program.
                 if before == Previous::Program {
@@ -315,20 +501,27 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
             }
             // Outside a group, cmd takes parentheses as text.
             Token::Open => {}
+            // So is `)` there; at the start it can only be part of a name, as in `>out).txt`.
+            Token::Close if lexer.behind && depth == 0 => unsure |= start,
             Token::Close => {
                 // A `cd` in a subshell ends with it.
                 if dir != Some(PathBuf::new()) {
                     dir = None;
                 }
                 depth = depth.saturating_sub(1);
-                (start, target, changing, changed) = (false, false, false, false);
+                // Only the `else` of an `if` can follow, or the parentheses were text.
+                (start, target, changing, changed) = (lexer.behind, false, false, false);
+                (called, unsure) = (false, lexer.behind);
             }
-            Token::Word { .. } if target => target = false,
+            Token::Word { .. } if target => (target, previous) = (false, Previous::Target),
             Token::Word { text, variable, .. } if changing => {
                 if dialect == Dialect::Cmd && text.eq_ignore_ascii_case("/d") {
                     continue;
                 }
                 (changing, changed) = (false, true);
+                if !variable && let Some(last) = folders.last() {
+                    folders.push(last.join(&text));
+                }
                 dir = dir
                     .filter(|_| !variable && !text.starts_with(['-', '~']) && !text.is_empty())
                     .map(|dir| dir.join(text));
@@ -337,6 +530,23 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                 if changed && dialect == Dialect::Cmd {
                     dir = None;
                 }
+            }
+            Token::Word { text, .. }
+                if lexer.behind && start && text.eq_ignore_ascii_case("else") =>
+            {
+                unsure = false;
+            }
+            Token::Word { text, variable, .. } if unsure => {
+                let calls = !called && text.eq_ignore_ascii_case("call");
+                if !calls && !variable {
+                    let word = text.trim_start_matches('@');
+                    reading.behind.extend(candidate(word, called));
+                }
+                called = calls;
+            }
+            // The variable can hold the program, or only what stands before it.
+            Token::Word { variable: true, .. } if lexer.behind => {
+                (start, unsure) = (!called, !called);
             }
             Token::Word {
                 text,
@@ -353,7 +563,7 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
             Token::Word { text, quoted, .. } => {
                 let mut word = text;
                 let mut at = command.len() - lexer_left;
-                if dialect == Dialect::Cmd && !quoted {
+                if dialect == Dialect::Cmd && (!quoted || lexer.behind && rest.starts_with('@')) {
                     let length = word.len();
                     word = word.trim_start_matches('@').to_string();
                     at += length - word.len();
@@ -364,15 +574,22 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
                 match kind(&word, quoted, dialect) {
                     Kind::Prefix => called = dialect == Dialect::Cmd,
                     Kind::Assignment => previous = Previous::Assignment,
+                    Kind::Unknown | Kind::Program if lexer.behind => {
+                        start = false;
+                        reading.behind.extend(candidate(&word, called));
+                    }
                     Kind::Unknown => {
                         reading.partial = true;
                         break;
                     }
+                    // Behind `call`, a comment ends with its command.
+                    Kind::Comment if lexer.behind && called => start = false,
                     Kind::Comment => break,
                     Kind::Condition => condition = true,
                     Kind::ChangeFolder => (start, changing, moved) = (false, true, true),
                     Kind::Builtin => start = false,
-                    Kind::Elsewhere => (start, dir, moved) = (false, None, true),
+                    // Its folder is read, but only for `folders`.
+                    Kind::Elsewhere => (start, changing, dir, moved) = (false, true, None, true),
                     Kind::Program => {
                         start = false;
                         previous = Previous::Program;
@@ -397,6 +614,8 @@ pub(super) fn read(command: &str, dialect: Dialect) -> Reading {
 enum Previous {
     Program,
     Assignment,
+    /// The target of a redirection.
+    Target,
     Other,
 }
 
@@ -448,7 +667,7 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
                 })
             });
             match lower.as_str() {
-                // What follows depends on the condition or the loop.
+                // In quotes; see `block` for the others.
                 "if" | "for" => Kind::Unknown,
                 "rem" => Kind::Comment,
                 "call" => Kind::Prefix,
@@ -585,14 +804,19 @@ fn is_batch(found: &Found, root: &Path) -> bool {
 /// `command` for `cmd.exe` with `call` before each batch file. Without it cmd does not keep the
 /// exit code of a file that ends with a bare `exit /b`, and a failed check would count as passed.
 /// `call` reads `^` and `%` a second time, so a command that holds one of them is refused: only
-/// its author can tell what it should become.
+/// its author can tell what it should become. Behind an `if` or `for` it is not always clear
+/// which word is the program, so a command with a batch file there is refused as well.
 pub(super) fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
     let mut text = command.to_string();
-    let batches: Vec<Found> = read(command, Dialect::Cmd)
-        .programs
-        .into_iter()
-        .filter(|found| !found.called && is_batch(found, root))
-        .collect();
+    let reading = read(command, Dialect::Cmd);
+    let batch = |found: &Found| !found.called && is_batch(found, root);
+    if let Some(found) = reading.behind.iter().find(|found| batch(found)) {
+        anyhow::bail!(
+            "the acceptance command names the batch file {0} behind `if` or `for`, where sb does not add `call`. Without it cmd.exe does not always keep the exit code of a batch file, so a failed check could count as passed. Write `call {0}` in the command",
+            found.word
+        );
+    }
+    let batches: Vec<Found> = reading.programs.into_iter().filter(batch).collect();
     if let Some(found) = batches.first()
         && command.contains(['^', '%'])
     {
@@ -816,6 +1040,154 @@ mod tests {
             let error = with_call(command, &root).unwrap_err().to_string();
             assert!(error.contains("Write `call check"), "{error}");
         }
+    }
+
+    /// What the real `cmd.exe` does with these lines was compared by hand.
+    #[test]
+    fn a_batch_file_behind_if_or_for_needs_call() {
+        let root = crate::temp::folder("shell", "behind");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for file in ["check.cmd", "x.txt", "sub/in.bat", "sub/tool.exe"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        for command in [
+            "if exist x.txt check.cmd",
+            "if not exist y check 1",
+            "IF /I NOT a==b check",
+            "@if a==a @check",
+            "@i^f a==a ch^eck",
+            "(if a==a check)",
+            "tool && if errorlevel 1 check",
+            "if errorlevel==0 check",
+            "if defined TEMP check",
+            "if cmdextversion 1 check",
+            "if \"a b\" == \"a b\" check",
+            "if a EQU a check",
+            "if (a)==(a) check",
+            "if(a)==(a) check",
+            "if exist a(1).txt check",
+            "if,exist x.txt;check",
+            ";@ if a==a check",
+            // The operand is no command here.
+            "if a==echo check",
+            "if echo==echo check",
+            "if call==call check",
+            "if exist rem check",
+            "if %TEMP%==x check",
+            "if a==a if exist x.txt check",
+            "if a==a (check)",
+            "if a==a (echo x & check)",
+            "if a==b (echo x) else check",
+            "if a==b (echo x)else (check)",
+            "if a==b (echo x) >nul else check",
+            "if a==b (echo x) else if a==a check",
+            "if a==a echo x & check",
+            "if a==a echo x&&check",
+            "if a==b echo x || check",
+            "if a==b (echo x) || check",
+            "if a==a echo x | check",
+            "if a==a call check & check",
+            "if a==a call rem x & check",
+            "if a==a >nul 2>&1 check",
+            "if a==a ;check",
+            "if a==a check;x",
+            "if a==a check/x",
+            "if a==a \"check\"/x",
+            "if a==a .\\check.cmd/x",
+            "if a==a check.cmd^ x",
+            "if a==a \"sub/in\"",
+            "if a==a \"check",
+            "if a==a @ch\"eck",
+            "if a==a >out(1).txt check",
+            "if a==a >out).txt check",
+            "if a==a >nul (check)",
+            "if (a)=^=(a) check",
+            "if a==a later.cmd",
+            "if a==a \"sub\\later.bat\" x",
+            // The current folder can be `sub`.
+            "cd sub & if a==a in",
+            "cd sub && if a==b (echo x) else in",
+            "if a==a pushd sub && in",
+            "if a==a (cd sub) & in",
+            "for %i in (a b) do check %i",
+            "FOR %i IN (a) DO @check",
+            "for,%i,in,(a),do,check",
+            "for /l %i in (1,1,2) do (check)",
+            "for /r sub %i in (*.txt) do check",
+            "for /f \"tokens=1 delims=)\" %i in (\"a)\") do check",
+            "for %i in (a \"b)\" ^) c) do check",
+            "for %i in (a) do if a==a check",
+            "for %i in (a) do for %j in (b) do check",
+            "for %i in (a) do echo %i & check",
+            "for /f %i in ('check') do echo %i",
+            "for /f %i in ( 'echo x ^| check' ) do echo %i",
+            "for /f \"usebackq\" %i in (`check x`) do echo %i",
+            "cd sub & for /f %i in ('in') do echo %i",
+            // Which word is the program cannot be told.
+            "if a==a %TOOL% check",
+            "if %C% check",
+            "for %C% check",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(
+                error.contains("behind `if` or `for`") && error.contains("Write `call "),
+                "{command}: {error}"
+            );
+        }
+        for command in [
+            "if exist x.txt call check.cmd 1",
+            "if not exist check.cmd exit 1",
+            "if exist check (echo x) else exit 1",
+            "if check==check echo x",
+            "if a==a (call check) else call check",
+            "if a==a call,check",
+            "if a==a call >nul check",
+            "if a==a call call check",
+            "if a==a call \"check",
+            "if %C% call check",
+            "if a==a echo check & echo.check",
+            "if a==a echo;check",
+            "if a==a echo x) check",
+            "if a==b echo x else check",
+            "if a==a rem check & check",
+            "if a==a echo x > check.cmd",
+            "if a==a >check.cmd echo x",
+            "if %C% >check.cmd echo x",
+            "if a==a >nul (echo check)",
+            "if a==a set x=check",
+            "if a==a tool check",
+            "if a==a sub\\tool check",
+            "if a==a %TOOL%",
+            "for %i in (check.cmd) do type %i",
+            "for %i in (check.cmd) do call %i",
+            "for %i in (a) do call check %i",
+            "for /f %i in ('call check') do echo %i",
+            "for /f %i in ('type check.cmd') do echo %i",
+            "for /f %i in (check.cmd) do echo %i",
+            "for /f \"usebackq\" %i in ('check') do echo %i",
+            "echo if exist x.txt check",
+            // The variable is the program here, which stays unseen.
+            "for %i in (check.cmd) do %i",
+        ] {
+            assert_eq!(with_call(command, &root).unwrap(), command);
+        }
+        // On another computer the written ending tells; nothing is looked up.
+        let network = "if a==a \\\\sb-no-such-host\\share\\x";
+        assert!(with_call(network, &root).is_ok());
+        assert!(with_call(&format!("{network}.cmd"), &root).is_err());
+
+        // None of them is a program that the agent may run.
+        check(
+            Cmd,
+            &[
+                ("tool & if a==a check & cargo test", &["tool"], true),
+                ("if a==a (curl x) else curl y", &[], true),
+                ("if,exist x curl y & make", &[], true),
+                ("for /f %i in ('curl x') do curl %i", &[], true),
+            ],
+        );
+        let shell = read("if check; then check; fi; for x in a; do check; done", Sh);
+        assert!(shell.behind.is_empty() && shell.programs.len() == 3 && !shell.partial);
     }
 
     #[test]

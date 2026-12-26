@@ -15,7 +15,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Changed
 - `sb sync` keeps the decisions of both machines when both added some (`merge=union` in the `.gitattributes` of the data folder). Before, the second machine always got a conflict. A line that one machine removed can come back this way.
-- `sb run` starts the batch files it recognizes in a Windows acceptance command with `call`, and refuses a line in which `^` or `%` makes that unsafe. Before, a batch file that ends with a bare `exit /b` reported success also when it failed, so a failed check could mark the task done.
+- `sb run` starts the batch files it recognizes in a Windows acceptance command with `call`, and refuses a line in which `^` or `%` makes that unsafe, or which names a batch file behind `if` or `for` without `call`. Before, a batch file that ends with a bare `exit /b` reported success also when it failed, so a failed check could mark the task done.
 - The MCP tools refuse an argument that they do not know and name the ones they take. An unknown tool is an error of the protocol (`-32602`), and a message that is not a request gets `-32600`. Before, a mistyped argument was ignored and such a message got no answer.
 - `sb mcp install`, `sb mcp uninstall` and `sb doctor --fix` change only the `secondbrain` entry, or the allow rules, in a JSON configuration. Before, they wrote the whole file again with another layout, and very large numbers lost digits.
 - `sb kb search --limit 0` is refused. Before, it showed one source.

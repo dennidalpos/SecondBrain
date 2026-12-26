@@ -355,4 +355,34 @@ mod tests {
         assert!(check("check.cmd 3 || echo fallback").0);
         assert!(check_accept(&dir, "check.cmd ^3", Duration::from_secs(30)).is_err());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_file_behind_if_or_for_is_refused_without_call() {
+        let dir = crate::temp::folder("run", "behind");
+        std::fs::write(
+            dir.join("check.cmd"),
+            "@echo off\r\necho ran > ran.txt\r\ncmd /c exit %1\r\nif errorlevel 1 exit /b\r\n",
+        )
+        .unwrap();
+        let check = |line: &str| check_accept(&dir, line, Duration::from_secs(30));
+        for line in [
+            "if exist check.cmd check 3",
+            "if a==b (echo x) else check.cmd 3",
+            "for %i in (3) do check.cmd %i",
+        ] {
+            let error = check(line).unwrap_err().to_string();
+            assert!(error.contains("Write `call check"), "{line}: {error}");
+            assert!(!dir.join("ran.txt").exists(), "{line}");
+        }
+        for line in [
+            "if exist check.cmd call check 3",
+            "if a==b (echo x) else call check.cmd 3",
+            "for %i in (3) do call check.cmd %i",
+        ] {
+            let (passed, detail, _) = check(line).unwrap();
+            assert!(!passed && detail.starts_with("exit 3"), "{line}: {detail}");
+            assert!(check(&line.replace('3', "0")).unwrap().0, "{line}");
+        }
+    }
 }
