@@ -4,6 +4,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Changed
+- The bundled skills `code-audit` and `secondbrain-context` tell the agent to store a problem that nobody asked to solve with `sb finding add`. Before, `code-audit` proposed tasks for what it found.
+
 ## [3.4.0] - 2026-12-27
 
 ### Added

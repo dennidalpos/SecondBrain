@@ -10,4 +10,4 @@ description: Audits existing code for correctness, maintainability and dead weig
 3. Look for: wrong or untested edge cases, swallowed errors, duplicated logic, dead code, unused dependencies, unclear ownership of state, missing input validation at boundaries.
 4. Verify each finding by reading the code path; drop what you cannot confirm.
 5. Report ordered by severity: file and line, the failing scenario, a minimal fix. Separate bugs from style, and say what you did not check.
-6. Do not change code during an audit unless asked; propose tasks with `sb task add`.
+6. Do not change code during an audit unless asked; store what you find with `sb finding add` and let the owner choose what becomes a task.
