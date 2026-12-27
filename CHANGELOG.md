@@ -7,6 +7,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ### Fixed
 - `sb run` starts a batch file in a Windows acceptance command with `call` also when a redirection with its stream follows the closing quote at once, as in `"check"2>&1`. Before, it took the `2` for a part of the name, so a failed check could count as passed. The agent is not allowed to run a program written this way: put a space before the `2`. In `cmd /c "check" >"log.txt"` and `cmd /c "tool && check"2>&1` it now finds the batch file too and refuses the line without `call`.
 - `sb run` refuses an acceptance command whose end hides the result of its programs: on Windows one with only `echo`, `rem` or nothing behind a single `&` that stands outside parentheses, `if` and `for`, as in `tool & echo done`, on Linux and macOS one that ends with a single `&`. Before, a failed check counted as passed. Write `&&` or remove the end.
+- `sb run` refuses a Windows acceptance command with `@` or `(` right behind `call`, as in `call @check` or `call (check)`. `cmd.exe` then starts nothing and reports success, so the check counted as passed without having run.
 
 ## [3.3.0] - 2026-12-27
 

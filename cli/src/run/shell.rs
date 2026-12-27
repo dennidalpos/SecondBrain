@@ -79,6 +79,9 @@ enum Role {
     Joined,
     /// It stands behind a `call` that shows its own help and starts nothing: see [`asks_for_help`].
     Help,
+    /// It stands behind a `call` and starts with `@` or `(`: cmd then starts nothing and reports
+    /// success.
+    Skipped,
     /// Another `cmd` that stays open (`/k`) and so never hands on the exit code of what it runs.
     Open,
     /// Another `cmd` starts it, whose quotes are not followed here.
@@ -1019,6 +1022,20 @@ fn read_in(
                 });
             }
         }
+        let skipped = match &token {
+            // The one of `>out(1).txt` is part of the name.
+            Token::Open => !(before == Previous::Target && glued),
+            Token::Word { text, .. } => text.starts_with(['@', '(']) && !raw.starts_with('"'),
+            // With a missing closing quote.
+            Token::Unknown => rest.trim_start_matches('^').starts_with(['@', '(']),
+            _ => false,
+        };
+        if cmd && called && (start || unsure) && !target && skipped {
+            reading.starts.push(Start {
+                role: Role::Skipped,
+                ..candidate(raw)
+            });
+        }
         // What another cmd starts, when the program is one.
         if begins
             && at >= nested
@@ -1647,6 +1664,9 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
             Role::Help => anyhow::bail!(
                 "the acceptance command has a `/?` without quotes behind `call`: cmd.exe then shows the help of `call` and starts nothing. Write the argument in quotes, as in `call check \"/?\"`"
             ),
+            Role::Skipped => anyhow::bail!(
+                "the acceptance command has a `@` or `(` right behind `call`: cmd.exe then starts nothing and reports success, so the check would count as passed without having run. Write `call` right before the program, as in `@call check` or `(call check)`"
+            ),
             Role::Open => anyhow::bail!(
                 "the acceptance command starts `cmd /k`, which stays open and does not hand on the exit code of what it runs, so a failed check could count as passed. Write `cmd /c`, and `call` before a batch file, as in `cmd /c call check`"
             ),
@@ -1713,7 +1733,7 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
             }
             Role::Program => places.push(start.at),
             // Refused above.
-            Role::Help | Role::Open | Role::Deep => {}
+            Role::Help | Role::Skipped | Role::Open | Role::Deep => {}
         }
     }
     if reading.always_passes {
@@ -2376,6 +2396,66 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_starts_nothing_is_refused() {
+        let root = checkout("skipped");
+        for command in [
+            "call @check",
+            "call @tool x",
+            "call (check)",
+            "call ( tool )",
+            "call(check)",
+            "call @\"check\"",
+            "call @\"check",
+            "call @check\"x",
+            "call ^(check\"x",
+            "call ;@check",
+            "call,(check)",
+            "call @ check",
+            "call @",
+            "call @%A%",
+            "call ^@check",
+            "call ^(check)",
+            "call >nul @check",
+            "call >nul (check)",
+            "call 2>&1 @check",
+            "call call @check",
+            "call call(check)",
+            "call @call check",
+            "@call @check",
+            "(call @check)",
+            "tool & call (check)",
+            "cmd /c call @check",
+            "cmd /c \"call (check)\"",
+            "if a==a call @check",
+            "if a==a call (tool)",
+            "for %i in (a) do call @check",
+            "%A% call @check",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains("`(call check)`"), "{command}: {error}");
+        }
+        for command in [
+            "@call check",
+            "(call check)",
+            "@(call check)",
+            "call \"@check\"",
+            "call \"(check)\"",
+            "call check @x",
+            "call check (x)",
+            "call tool & (tool)",
+            "call tool && @tool",
+            "echo call @check",
+            "tool call (check)",
+            "call tool >out(1).txt",
+            "call >out(1).txt check",
+            // Here `nul(check)` is the file, and `call` has nothing to start.
+            "call >nul(check)",
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), command);
+        }
+    }
+
+    #[test]
     fn a_command_that_cannot_fail_is_refused() {
         let root = checkout("passes");
         for command in [
@@ -2594,6 +2674,10 @@ mod tests {
             ("@call \"check\"/x", (Some(0), true)),
             ("cmd /c call check/x", (Some(0), true)),
             ("cmd /k cmd /c exit 3", (Some(0), false)),
+            ("call @check", (Some(0), false)),
+            ("call ^(check)", (Some(0), false)),
+            ("call >nul (check)", (Some(0), false)),
+            ("cmd /c call @check", (Some(0), false)),
             ("cmd/k call check", (Some(0), true)),
             ("\"cmd /k call check\"", (Some(0), true)),
             ("cmd /c cmd /k call check", (Some(0), true)),
@@ -2611,6 +2695,7 @@ mod tests {
             "call check \"/?\"",
             "call check a//?",
             "call check / /?",
+            "call >out(1).txt check",
             "cmd /c call check /k",
         ] {
             assert_eq!(run(line), (Some(3), true), "{line}");
