@@ -447,9 +447,7 @@ pub(super) fn preflight(t: &Task, extra: &[String], root: &Path) -> Preflight {
         if reading.partial {
             result.notes.push(PARTLY_READ.into());
         }
-        if cfg!(windows)
-            && let Err(error) = shell::with_call(command, root)
-        {
+        if let Err(error) = shell::checked(command, root, shell::Dialect::SYSTEM) {
             result.skip = Some(error.to_string());
             return result;
         }

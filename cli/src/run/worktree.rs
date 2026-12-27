@@ -1,7 +1,7 @@
 //! Git and shell commands with a deadline, and the lock on the worktree of a run.
 
 use super::sandbox::without_credentials;
-use super::shell::with_call;
+use super::shell::{Dialect, checked};
 use super::{interrupt, process, tail};
 use crate::task::acceptance_command;
 use anyhow::{Context as _, Result, bail};
@@ -17,10 +17,7 @@ pub(super) fn check_accept(
 ) -> Result<(bool, String, String)> {
     // The shell would not check every line of a longer command.
     acceptance_command(command)?;
-    let mut line = command.trim().to_string();
-    if cfg!(windows) {
-        line = with_call(&line, root)?;
-    }
+    let line = checked(command.trim(), root, Dialect::SYSTEM)?;
     let mut cmd = shell_command(&line);
     cmd.current_dir(root);
     without_credentials(&mut cmd);
