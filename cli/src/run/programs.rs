@@ -590,8 +590,11 @@ mod tests {
     #[test]
     fn programs_come_from_the_acceptance_command_the_handoff_and_the_flag() {
         let mut t = Task::new(1, "x", "2026-01-01");
+        // The pipe stands before the `cd`: behind one, cmd does not tell the folder of the next
+        // word, and a name that is not installed, as `tee` on Windows, counts as a script of the
+        // repository.
         t.accept =
-            Some("cd cli && cargo test --locked | tee out && \"C:/bin/npm.exe\" run x".into());
+            Some("cargo test --locked | tee out && cd cli && \"C:/bin/npm.exe\" run x".into());
         t.body = "**Commands**
 ignored
 <!-- sb:handoff:begin -->

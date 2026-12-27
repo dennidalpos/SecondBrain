@@ -540,13 +540,13 @@ mod tests {
         let tree = fixture_git(&root, &["rev-parse", "HEAD^{tree}"]);
 
         // Same size, new content: `add -A` has to read the file through the filter, which hangs.
-        fixture_git(&root, &["config", "filter.hang.clean", "sleep 30"]);
+        fixture_git(&root, &["config", "filter.hang.clean", "sleep 60"]);
         std::fs::write(root.join(".git/info/attributes"), "a.txt filter=hang\n").unwrap();
         std::fs::write(root.join("a.txt"), "two\n").unwrap();
 
         let log = root.join(".git/sb-review.log");
         let mut progress = |_: &str| {};
-        let cycle = Cycle {
+        let mut cycle = Cycle {
             root: &root,
             branch: &branch,
             head: &head,
@@ -558,22 +558,31 @@ mod tests {
             hook_timeout: Duration::from_secs(2),
             isolated_accept: false,
         };
-        let started = Instant::now();
-        let error = format!(
-            "{:#}",
-            cycle
-                .commit_reviewed(&tree, "Subject", "Body", &|| Ok(()))
-                .unwrap_err()
-        );
+        // Only `git add -A`, which runs the filter, is meant to miss the limit. On a busy computer
+        // an ordinary call before it can miss a short one too: only then try a longer one. The
+        // filter outlasts the longest.
+        let mut limit = 2;
+        let (error, elapsed) = loop {
+            cycle.hook_timeout = Duration::from_secs(limit);
+            let started = Instant::now();
+            let error = format!(
+                "{:#}",
+                cycle
+                    .commit_reviewed(&tree, "Subject", "Body", &|| Ok(()))
+                    .unwrap_err()
+            );
+            let ordinary = error.contains("did not finish within")
+                && !error.contains("git add -A did not finish");
+            if !ordinary || limit >= 32 {
+                break (error, started.elapsed());
+            }
+            limit *= 4;
+        };
         assert!(
-            error.contains("git add -A did not finish within 2 seconds"),
+            error.contains(&format!("git add -A did not finish within {limit} seconds")),
             "{error}"
         );
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(elapsed < Duration::from_secs(limit + 18), "{elapsed:?}");
         // The temporary review index is gone and the branch did not move.
         let leftovers: Vec<_> = std::fs::read_dir(root.join(".git"))
             .unwrap()
