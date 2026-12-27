@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-27
+
 ### Added
 - `sb finding` keeps problems seen along the way apart from the tasks: `add`, `list`, `show`, `promote` (makes it a task with the same number) and `drop`. Task lists, `sb orchestrate`, `sb context` and `sb start` show at most how many there are, and `sb search` finds them. `sb finding add --move-task <ID>` turns an open task into a finding. The MCP server has the same as `add_finding`, `list_findings`, `get_finding`, `promote_finding` and `drop_finding`, without the move.
 - `sb orchestrate --start "goal"` opens a round with a closed list of tasks (`--tasks`, by default all open ones), and `--close` ends it (MCP `start_round` and `close_round`). While it is open every new task is stored as a finding, so a round cannot end with more tasks than it started with. It stays open when the session ends, and `sb orchestrate` shows its goal and what is left. Claude Code asks before `promote_finding`, `start_round` and `close_round`. Run `sb mcp install` again to add the allow rules of the other new tools.
