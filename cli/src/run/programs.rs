@@ -432,25 +432,26 @@ pub(super) fn preflight(t: &Task, extra: &[String], root: &Path) -> Preflight {
             if is_unrestricted(&word.to_ascii_lowercase()) {
                 continue;
             }
-            match shell::place(found, root, shell::Dialect::SYSTEM) {
-                shell::Place::Found => {}
-                shell::Place::Missing if missing.contains(word) => {}
-                shell::Place::Missing => missing.push(word.clone()),
-                shell::Place::NotYet => result
-                    .notes
-                    .push(format!("{word} is not in the checkout yet")),
-                shell::Place::Unchecked => result.notes.push(format!(
-                    "{word} is on a network path, which sb does not check"
-                )),
-                shell::Place::FolderUnknown => {
-                    let note = format!(
-                        "{word} is not on the PATH, and sb cannot tell whether it is in the \
-                         folder that the command changes to"
-                    );
-                    if !result.notes.contains(&note) {
-                        result.notes.push(note);
+            let note = match shell::place(found, root, shell::Dialect::SYSTEM) {
+                shell::Place::Found => continue,
+                shell::Place::Missing => {
+                    if !missing.contains(word) {
+                        missing.push(word.clone());
                     }
+                    continue;
                 }
+                shell::Place::NotYet => format!("{word} is not in the checkout yet"),
+                shell::Place::Unchecked => {
+                    format!("{word} is on a network path, which sb does not check")
+                }
+                shell::Place::FolderUnknown => format!(
+                    "{word} is not on the PATH, and sb cannot tell whether it is in the \
+                     folder that the command changes to"
+                ),
+            };
+            // A program can be named more than once.
+            if !result.notes.contains(&note) {
+                result.notes.push(note);
             }
         }
         if reading.partial {
@@ -912,6 +913,35 @@ x
                 "{skip}"
             );
             assert!(found.notes.is_empty(), "{command}: {:?}", found.notes);
+        }
+    }
+
+    #[test]
+    fn a_program_named_twice_is_noted_once() {
+        let root = crate::temp::folder("run", "named-twice");
+        let mut t = Task::new(1, "x", "2026-01-01");
+        let mut noted = |command: &str| {
+            t.accept = Some(command.into());
+            let found = preflight(&t, &[], &root);
+            assert_eq!(found.skip, None, "{command}");
+            found.notes
+        };
+        assert_eq!(
+            noted("./b.sh && ./a.sh && ./b.sh x && ./a.sh"),
+            [
+                "./b.sh is not in the checkout yet",
+                "./a.sh is not in the checkout yet"
+            ]
+        );
+        if cfg!(windows) {
+            let far = "//sb-no-such-host/share/x.exe";
+            assert_eq!(
+                noted(&format!("{far} a && ./b.sh && {far} b")),
+                [
+                    format!("{far} is on a network path, which sb does not check"),
+                    "./b.sh is not in the checkout yet".into()
+                ]
+            );
         }
     }
 
