@@ -829,6 +829,75 @@ impl Ending {
     }
 }
 
+/// Whether the failure of a program can still decide the result of a line of cmd that a single `&`
+/// seems to drop. It follows the commands since that `&`, one for each open group, and answers no
+/// where it is not sure.
+#[derive(Clone, Copy)]
+struct Chain {
+    /// All that stands before the last `||` can fail, so what follows it can run.
+    reached: bool,
+    /// Something before the last `&&` can fail.
+    earlier: bool,
+    /// So can the last command.
+    last: bool,
+    /// The answer, once a `@` holds the rest: a later `&` then drops nothing before that `@`.
+    held: Option<bool>,
+}
+
+impl Chain {
+    const NEW: Self = Self {
+        reached: true,
+        earlier: false,
+        last: false,
+        held: None,
+    };
+
+    fn can_fail(self) -> bool {
+        self.held
+            .unwrap_or(self.reached && (self.earlier || self.last))
+    }
+
+    /// The chain behind the operator `raw`.
+    fn after(self, raw: &str) -> Self {
+        let next = Self {
+            last: false,
+            ..self
+        };
+        match raw {
+            "&&" => Self {
+                earlier: self.earlier || self.last,
+                ..next
+            },
+            "||" => Self {
+                reached: self.reached && (self.earlier || self.last),
+                earlier: false,
+                ..next
+            },
+            // Only the last command of a pipe decides.
+            "|" => next,
+            _ => Self {
+                held: self.held,
+                ..Self::NEW
+            },
+        }
+    }
+
+    /// The chain behind a `@` at the start of a command: `b && @a & echo x` is
+    /// `b && (a & echo x)`, so a failure of `b` decides.
+    fn hold(self) -> Self {
+        let held = match (self.reached, self.earlier) {
+            // Nothing from this `@` on runs after a failure.
+            (false, _) => Some(false),
+            (true, true) => Some(true),
+            (true, false) => None,
+        };
+        Self {
+            held: self.held.or(held),
+            ..self
+        }
+    }
+}
+
 /// Whether `command` of `sh` ends with `|| echo …` outside groups, `if` and loops, so that it cannot
 /// fail. The answer is no where a part is not read, and where a command before it can end the
 /// shell.
@@ -1058,6 +1127,10 @@ fn read_in(
     // cmd only: how it ends, whether the last operator was `&&` or `|`, and whether a `@` followed
     // one. That `@` holds the rest of the line: `a && @b || echo x` is `a && (b || echo x)`.
     let (mut ending, mut tied, mut held) = (Ending::Other, false, false);
+    // cmd only: whether a failure can decide in spite of `dropped`, also for the groups around this
+    // one, whether that is certain, and whether the last token was an operator.
+    let (mut chain, mut around, mut certain) = (Chain::NEW, Vec::new(), true);
+    let mut fresh = true;
     // What the word right before the token was.
     let mut previous = Previous::Other;
     while let Some(token) = lexer.next(mode != Mode::Listed) {
@@ -1255,6 +1328,26 @@ fn read_in(
             }
         }
         passes &= !can_fail;
+        let first = std::mem::replace(&mut fresh, matches!(token, Token::Next { .. }));
+        if first && raw.trim_start_matches(separates).starts_with('@') {
+            chain = chain.hold();
+        }
+        // With an empty variable the word can be `(`, `rem` or `exit`, which change the rest.
+        certain &= !(begins && raw.contains('%'));
+        if begins && !unsure {
+            chain.last |= match result {
+                // The commands of cmd, `start` and another `cmd` can report success in any case.
+                Outcome::Other => !names_command(raw) && cmd_arguments(raw).is_none(),
+                // Outside a group, `echo)` is no command of cmd, but `echo.)` is one.
+                Outcome::Echo => {
+                    let name = raw.trim_start_matches(|c| c == '@' || separates(c));
+                    depth == 0
+                        && name.replace('^', "").eq_ignore_ascii_case("echo")
+                        && rest[raw.len()..].starts_with(')')
+                }
+                _ => false,
+            };
+        }
         let outside = depth == 0 && mode != Mode::Block;
         held |= begins && outside && tied && raw.trim_start_matches(separates).starts_with('@');
         if can_fail || result == Outcome::Echo {
@@ -1285,6 +1378,9 @@ fn read_in(
                 // Without a command before the operator, cmd refuses the line.
                 ending = ending.after(raw, !start && !target && !passes);
                 tied = and || raw == "|";
+                chain = chain.after(raw);
+                // cmd reads only the first line.
+                certain &= raw != "\n";
                 (start, target, changing, changed) = (true, false, false, None);
                 (called, unsure, named) = (false, false, false);
                 background = raw == "&";
@@ -1299,10 +1395,11 @@ fn read_in(
             }
             // `>out(1).txt`: the parenthesis is part of the name.
             Token::Open if cmd && start && before == Previous::Target && glued => {
-                unsure = true;
+                (unsure, certain) = (true, false);
                 mode = mode.unlisted();
             }
             Token::Open if start => {
+                around.push(std::mem::replace(&mut chain, Chain::NEW));
                 depth += 1;
                 unsure = false;
             }
@@ -1322,7 +1419,8 @@ fn read_in(
                     dir = None;
                 }
                 if start {
-                    unsure = true;
+                    // At the start of a command, cmd ignores it and the rest of the line.
+                    (unsure, certain) = (true, false);
                     mode = mode.unlisted();
                 }
             }
@@ -1332,6 +1430,12 @@ fn read_in(
                     dir = None;
                 }
                 depth = depth.saturating_sub(1);
+                if let Some(outer) = around.pop() {
+                    chain = Chain {
+                        last: chain.can_fail(),
+                        ..outer
+                    };
+                }
                 // Only the `else` of an `if` can follow, or the parentheses were text.
                 let block = mode == Mode::Block;
                 (start, target, changing, changed) = (block, false, false, None);
@@ -1586,7 +1690,7 @@ fn read_in(
     reading.always_passes = if cmd {
         let echoed = ending == Ending::Echo && !target;
         dropped
-            .filter(|_| passes)
+            .filter(|_| passes && !(certain && depth == 0 && chain.can_fail()))
             .or(echoed.then_some(Passes::Echoed))
             .filter(|_| !exits)
     } else if background || ends_in_background(command) {
@@ -1619,25 +1723,27 @@ fn quotes_command(raw: &str) -> bool {
     let Some((head, _)) = raw.split_once('"') else {
         return false;
     };
-    // `kind` does not take these for commands, or not with an argument right behind them.
-    let others = ["call", "rem", "if", "for", "start", "time", "dpath", "keys"];
-    let names_command = |raw: &str| {
-        names(raw).iter().any(|name| {
-            let lower = name.to_ascii_lowercase();
-            // `start\tool.exe` is a file in a folder.
-            let other = others.iter().any(|other| {
-                lower == *other
-                    || is_glued(&lower, other) && !lower[other.len()..].starts_with('\\')
-            });
-            other
-                || !matches!(
-                    kind(name, true, Dialect::Cmd),
-                    Kind::Program | Kind::Unknown
-                )
-        })
-    };
     let ended = head.contains(['.', ':', '\\', '/', '+', ',']) && names_command(head);
     !ended && names_command(raw)
+}
+
+/// Whether the word `raw`, or its part before an argument, is the name of a command of cmd, also in
+/// quotes.
+fn names_command(raw: &str) -> bool {
+    // `kind` does not take these for commands, or not with an argument right behind them.
+    let others = ["call", "rem", "if", "for", "start", "time", "dpath", "keys"];
+    names(raw).iter().any(|name| {
+        let lower = name.to_ascii_lowercase();
+        // `start\tool.exe` is a file in a folder.
+        let other = others.iter().any(|other| {
+            lower == *other || is_glued(&lower, other) && !lower[other.len()..].starts_with('\\')
+        });
+        other
+            || !matches!(
+                kind(name, true, Dialect::Cmd),
+                Kind::Program | Kind::Unknown
+            )
+    })
 }
 
 /// Whether the program can still follow the word `raw` of cmd: it is `call`, or nothing is left of
@@ -2856,6 +2962,52 @@ mod tests {
             "cmd /c \"tool & echo x\" && echo y",
             "cmd /c \"tool & exit 1\" & echo y",
             "call cmd /c \"cmd /c \"tool & echo x\"\"",
+            // Nothing before the `@` can fail, or what fails there does not decide.
+            "@tool & echo x",
+            "@tool && tool & echo x",
+            "tool & @tool & echo x",
+            "tool || @tool & echo x",
+            "tool | @tool & echo x",
+            "tool && tool || @tool & echo x",
+            "tool || tool | @tool & echo x",
+            "echo x && @tool & echo y",
+            "rem/x && @tool & echo y",
+            "tool | echo x && @tool & echo y",
+            "tool || echo x && @tool & echo y",
+            "echo x || tool && @tool & echo y",
+            "echo x || @tool & tool && @tool & echo y",
+            "(tool || echo x) && @tool & echo y",
+            "(tool & echo x) && @tool & echo y",
+            "(tool && @tool) & echo x",
+            "(tool && @tool & echo x) & echo y",
+            "cmd /c \"tool && @tool & echo x\" & echo y",
+            // Here the `@` is no sign of its own.
+            "tool && >nul @tool & echo x",
+            "tool && ^@tool & echo x",
+            "tool && \"@tool\" & echo x",
+            // These can report success in any case, or it is not known what stands before the `@`.
+            "ver && @tool & echo x",
+            "cd sub && @tool & echo x",
+            "start tool && @tool & echo x",
+            "cmd /c tool && @tool & echo x",
+            "%A% tool && @tool & echo x",
+            "%A%(tool && @tool) & echo x",
+            "tool && %A%@tool & echo x",
+            // This is text for `echo`, or a group.
+            "tool & echo.)",
+            "tool & echo;)",
+            "tool & echo )",
+            "tool & echo x)",
+            "tool & (echo)",
+            "tool & %A%(ver & echo)",
+            "tool & %A%rem x & echo)",
+            "%A%exit /b 0 & tool & echo)",
+            "tool & ) & echo)",
+            // What follows it hides its failure.
+            "tool & echo) & echo x",
+            "tool & echo) || echo x",
+            "tool & echo) || rem/x",
+            "tool & echo x || echo)",
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(error.contains("write `&&`"), "{command}: {error}");
@@ -2914,6 +3066,45 @@ mod tests {
             "cmd /c \"tool & echo x\" && tool",
             "cmd /c \"tool & echo x\" & tool",
             "cmd /c \"echo x\"",
+            // `@` behind `&&` holds the rest, so a failure before it decides.
+            "tool && @tool & echo x",
+            "tool && @tool &",
+            "tool&&@tool&echo x",
+            "tool && ;@tool & echo x",
+            "tool && @ tool & echo x",
+            "tool && @@tool & echo x",
+            "tool && @>nul tool & echo x",
+            "tool 2>&1 && @tool & echo x",
+            "tool && @tool & @echo x",
+            "tool && @tool & rem x",
+            "tool && @tool & (echo x)",
+            "tool && @(tool & tool) & echo x",
+            "tool && @tool & tool && echo x & echo y",
+            "tool && @tool || echo x & echo y",
+            "tool && tool | @tool & echo x",
+            "tool || tool && @tool & echo x",
+            "tool || @tool && @tool & echo x",
+            "tool || @tool & tool && @tool & echo x",
+            "tool & tool && @tool & echo x",
+            "echo x && tool && @tool & echo y",
+            "@tool && @tool & echo x",
+            "(tool) && @tool & echo x",
+            "(tool || tool) && @tool & echo x",
+            "(tool && @tool & echo x) && @tool & echo y",
+            "(tool && @tool & echo x)",
+            "if exist x tool && @tool & echo x",
+            "cmd /c \"tool && @tool & echo x\"",
+            "cmd /c \"tool && @tool & echo x\" && echo y",
+            // Outside a group, `echo)` is no command of cmd, so it always fails.
+            "tool & echo)",
+            "tool & echo) x",
+            "tool & @echo)",
+            "tool & echo)>nul",
+            "tool & >nul echo)",
+            "tool & echo) && echo x",
+            "tool & echo x & echo)",
+            "(tool) & echo)",
+            "cmd /c \"tool & echo)\"",
         ] {
             assert_eq!(with_call(command, &root).expect(command), command);
         }
@@ -3331,6 +3522,21 @@ mod tests {
             "echo x && call check || echo x || echo y",
             "(call check) || echo x >nul",
             "cmd /c \"call check || echo x\"",
+            "ver && @call check & echo x",
+            "call check || @call check & echo x",
+            "call check | @call check & echo x",
+            "call check | echo x && @call check & echo y",
+            "(call check || echo x) && @call check & echo y",
+            "call check && >nul @call check & echo x",
+            "%SB_BLANK%(call check && @call check) & echo x",
+            "call check & echo.)",
+            "call check & echo;)",
+            "call check & (echo)",
+            "call check & %SB_BLANK%(ver & echo)",
+            "call check & %SB_BLANK%rem x & echo)",
+            "call check & ) & echo)",
+            "call check & echo) || echo x",
+            "call check & echo) || rem/x",
         ] {
             assert_eq!(run(line), (Some(0), true), "{line}");
             assert!(with_call(line, &root).is_err(), "{line}");
@@ -3346,6 +3552,9 @@ mod tests {
             "call check || (echo failed & exit /b 1)",
             "echo x && call check || (echo failed & exit /b 1)",
             "cmd /c \"call check || (echo failed & exit /b 1)\"",
+            "call check & echo)",
+            "call check & >nul @echo) x",
+            "call check & echo) && echo x",
         ] {
             assert_eq!(run(line), (Some(1), true), "{line}");
             assert_eq!(with_call(line, &root).unwrap(), line);
@@ -3358,6 +3567,13 @@ mod tests {
             "if a==a (call check) else echo x & echo y",
             "cmd /c \"call check && (echo x & echo y)\"",
             "call check && @echo x || echo y",
+            "call check && @call check & echo x",
+            "call check && @call check &",
+            "call check && ;@@call check & @echo x",
+            "call check && ver | @ver & echo x",
+            "call check || @call check & call check && @ver & echo x",
+            "(call check || call check) && @ver & echo x",
+            "cmd /c \"call check && @ver & echo x\"",
         ] {
             assert_eq!(run(line), (Some(3), true), "{line}");
             assert_eq!(with_call(line, &root).unwrap(), line);
