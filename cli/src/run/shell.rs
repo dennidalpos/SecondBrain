@@ -126,6 +126,19 @@ fn unquoted(raw: &str, wanted: impl Fn(char) -> bool) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
+/// Whether `rest`, which follows a closing quote of cmd, starts with the stream of a redirection, as
+/// in `"check"2>&1`. Behind any other character the digit belongs to the word.
+fn starts_with_stream(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    chars.next().is_some_and(|c| c.is_ascii_digit()) && matches!(chars.next(), Some('<' | '>'))
+}
+
+/// Whether a redirection comes next in `rest`, which follows a closing quote of cmd.
+fn is_redirected(rest: &str) -> bool {
+    let rest = rest.trim_start_matches(separates);
+    rest.starts_with(['<', '>']) || starts_with_stream(rest)
+}
+
 /// Commands built into `sh`. The ones that run another command are not here, because a task
 /// must not grant them: see `UNRESTRICTED` in the parent module.
 const SH_BUILTINS: &[&str] = &[
@@ -295,6 +308,9 @@ impl Lexer<'_> {
                     quoted = true;
                     let read = self.until('"', &mut text);
                     variable |= text.contains('%');
+                    if starts_with_stream(self.chars.0.as_str()) {
+                        break;
+                    }
                     read
                 }
                 (Dialect::Cmd, '^') => {
@@ -677,20 +693,31 @@ fn inner_command(line: &Line) -> Option<Inner> {
     let at = line.len() - text.len();
     let open = letter == 'k';
     let Some(quoted) = text.strip_prefix('"') else {
+        let mut text = text.to_string();
+        // The quote of `"cmd /c check"2>&1` closes before the redirection.
+        if let Some(last) = arguments[at..].rfind('"')
+            && line[..switch].matches('"').count() % 2 == 1
+            && is_redirected(&text[last + 1..])
+        {
+            text.replace_range(last..=last, " ");
+        }
         return Some(Inner {
             at,
-            text: text.to_string(),
+            text,
             open,
             certain: !line[..switch].contains(['<', '>', '"']),
             whole: None,
         });
     };
-    // cmd drops the first and the last quote, but keeps two that hold the name of a file.
+    // cmd drops the first and the last quote, but keeps two that hold the name of a file. Those
+    // of a redirection do not count.
     let mut text = quoted.to_string();
     let mut whole = None;
-    if let Some(last) = text.rfind('"') {
+    if let Some(last) = arguments[at + 1..].rfind('"') {
         whole = Some(text[..last].to_string()).filter(|name| !name.contains('"'));
-        text.remove(last);
+        // The digit of `"x check"2>&1` is no part of the name either.
+        let blank = starts_with_stream(&text[last + 1..]);
+        text.replace_range(last..=last, if blank { " " } else { "" });
     }
     Some(Inner {
         at,
@@ -882,7 +909,10 @@ fn read_in(
                 quoted,
                 variable: false,
             } = &token
-            && needs_separators(text, raw, *quoted)
+            && (needs_separators(text, raw, *quoted)
+                // In quotes, `call` or `cd` can be a file, so what follows is not certain.
+                || starts_with_stream(&rest[raw.len()..])
+                    && !matches!(kind(text, true, dialect), Kind::Program))
         {
             // Read again, now only for `starts`.
             lexer.chars = Text(rest.chars());
@@ -1242,7 +1272,10 @@ fn read_in(
                                 ..candidate(raw)
                             });
                         }
-                        if mode == Mode::Listed {
+                        if cmd && starts_with_stream(&command[end..]) {
+                            // Found only for `call`.
+                            reading.partial = true;
+                        } else if mode == Mode::Listed {
                             reading.programs.push(Found {
                                 word,
                                 dir: dir.clone(),
@@ -2246,6 +2279,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_stream_right_behind_a_quote_is_not_part_of_the_name() {
+        let root = checkout("stream");
+        for (command, expected) in [
+            ("\"check\"2>&1", "call \"check\"2>&1"),
+            ("\"check\"2>nul x", "call \"check\"2>nul x"),
+            ("\"check.cmd\"0<nul", "call \"check.cmd\"0<nul"),
+            ("ch\"eck\"2>>log", "call ch\"eck\"2>>log"),
+            ("@\"check\"2>nul", "@call \"check\"2>nul"),
+            ("(\"check\"2>nul)", "(call \"check\"2>nul)"),
+            ("tool & \"check\"2>nul", "tool & call \"check\"2>nul"),
+            (
+                "\"check\"2>nul&&\"check\"1>nul",
+                "call \"check\"2>nul&&call \"check\"1>nul",
+            ),
+            ("cd \"sub\"2>nul && in", "cd \"sub\"2>nul && call in"),
+            ("call \"check\"2>&1", "call \"check\"2>&1"),
+            ("\"tool\"2>&1", "\"tool\"2>&1"),
+            // These name another file.
+            ("\"check\"2", "\"check\"2"),
+            ("\"check\"12>nul", "\"check\"12>nul"),
+            ("\"check\"^2>nul", "\"check\"^2>nul"),
+            ("\"check\"2^>nul", "\"check\"2^>nul"),
+            ("check2>nul", "check2>nul"),
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), expected);
+        }
+        for command in [
+            "if a==a \"check\"2>nul",
+            "cmd /c \"check\"2>nul",
+            "cmd /c \"tool && check\"2>&1",
+            "cmd /c \"cd sub && call check & check\"2>nul x",
+            "\"cmd /c tool && check\"2>nul",
+            "cmd /c \"check\" >\"log.txt\"",
+            "cmd /c \"tool && check\" 2>\"err.log\"",
+            "cmd /c \"tool && check\"2>\"err.log\" x",
+            "\"cmd /c tool && check\" >\"log.txt\"",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains("call check"), "{command}: {error}");
+        }
+        for command in [
+            "cmd /c \"call check\" >\"log.txt\"",
+            "cmd /c \"tool && call check\"2>\"err.log\"",
+            "cmd /c \"tool\" >\"check.cmd\"",
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), command);
+        }
+        let error = with_call("\"cmd\"2>nul /k tool", &root).unwrap_err();
+        assert!(error.to_string().contains("starts `cmd /k`"));
+        // The agent is not allowed to run what was found only for `call`.
+        check(
+            Dialect::Cmd,
+            &[
+                ("\"tool\"2>&1", &[], true),
+                ("\"tool\"2>nul && npm test", &["npm"], true),
+                ("tool \"a\"2>nul && npm test", &["tool", "npm"], false),
+                ("\"tool\"12>nul", &["tool12"], false),
+                ("\"call\"2>nul tool", &[], true),
+                ("\"cd\"2>nul sub && tool", &[], true),
+            ],
+        );
+    }
+
     /// The tables above against the real `cmd.exe`, which here starts what sb would refuse.
     #[cfg(windows)]
     #[test]
@@ -2270,6 +2367,8 @@ mod tests {
         };
         for (line, result) in [
             ("call check/x", (Some(0), true)),
+            ("cmd /c \"echo x && check\"2>&1", (Some(0), true)),
+            ("cmd /c \"echo x && check\" >\"log\"", (Some(0), true)),
             ("@call \"check\"/x", (Some(0), true)),
             ("cmd /c call check/x", (Some(0), true)),
             ("cmd /k cmd /c exit 3", (Some(0), false)),
@@ -2294,6 +2393,15 @@ mod tests {
         ] {
             assert_eq!(run(line), (Some(3), true), "{line}");
             assert_eq!(with_call(line, &root).unwrap(), line);
+        }
+        for line in [
+            "\"check\"2>&1",
+            "\"check\"2>nul x",
+            "\"check\"2>nul&&\"check\"2>nul",
+        ] {
+            assert_eq!(run(line), (Some(0), true), "{line}");
+            let called = with_call(line, &root).unwrap();
+            assert_eq!(run(&called), (Some(3), true), "{called}");
         }
     }
 
