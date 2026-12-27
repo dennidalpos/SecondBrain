@@ -9,6 +9,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ### Fixed
 - `sb run` refuses more Windows acceptance commands that lose a failure when a variable is empty. They name a batch file right behind a variable after `if` or `for`, as in `if exist x %A%check`, or behind several variables, as in `%A% %B%check`, or they have `@`, `(`, `check/x`, `cmd /k` or `cmd /c check` behind `call` and a variable, as in `call %A% @check`. The same goes for a loop variable with a written ending, as in `for %i in (a) do %i.cmd`, and for a missing closing quote, as in `%A% "check`. Before, `cmd.exe` ran the batch file and dropped its exit code, or started nothing, so the check could count as passed. Write `call` right before the program and a space before the `/`, as in `if exist x call %A%check`. Put an argument that starts with `@` or `(` in quotes, as in `call %TOOL% "@args.txt"`.
+- `sb run` on Windows reads on where a redirection ends at a separator behind a variable that can be empty, as in `%A% >nul;"echo" x && tool`. The agent is no longer allowed to run `tool` there, because `cmd.exe` looks for a file named `echo`, and a batch file in that place, as in `%A% >nul;check` or `call %A% >nul;check/x`, is found and the command refused. To have `tool` allowed, write a space instead of the `;` and the name without quotes.
 
 ## [3.4.0] - 2026-12-27
 

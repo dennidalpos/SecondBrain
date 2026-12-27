@@ -1600,7 +1600,8 @@ fn read_in(
                     continue;
                 }
                 // The name ends at a separator, the number of a stream after its digit: a
-                // command can follow at once, as in `>nul;check` and `>&2check`.
+                // command can follow at once, as in `>nul;check` and `>&2check`, also while the
+                // words before it can all be empty.
                 let stream = command[..at].trim_end().ends_with('&')
                     && raw.len() > 1
                     && raw.starts_with(|c: char| c.is_ascii_digit());
@@ -1610,12 +1611,12 @@ fn read_in(
                     unquoted(&raw[skipped..], separates).map(|end| skipped + end)
                 };
                 if cmd
-                    && start
+                    && (start || !named)
                     && let Some(end) = end
                 {
                     lexer.chars = Text(rest[end..].chars());
                     // `^` can make the separator a part of the name.
-                    unsure = raw.contains('^');
+                    unsure = !start && unsure || raw.contains('^');
                     mode = mode.unlisted();
                 }
             }
@@ -2713,6 +2714,8 @@ mod tests {
             ("%A% \"%B%check\"", "cannot tell which word"),
             ("%A% check%B%", "cannot tell which word"),
             ("%A% %B% >nul %A%check", "cannot tell which word"),
+            ("%A% >nul;check x", "cannot tell which word"),
+            ("%A% >&2check", "cannot tell which word"),
             ("%A% %B%\\later.cmd", "as in `call %B%\\later.cmd`"),
             ("%A% %B%check/x", "a space before the `/`"),
             ("%A% %B%\"date\" x", "cannot tell which word"),
@@ -2776,6 +2779,7 @@ mod tests {
             "call %A% %B% check/x y",
             "call %A% %B%check/x",
             "call %A% >nul check/x",
+            "call %A% >nul;check/x",
             "call %A% \"check\"/x",
             "@call %A% check/x",
             "tool & call %A% check/x",
@@ -3064,6 +3068,7 @@ mod tests {
             "call %A% %B% @tool x",
             "call %A% %B%@check",
             "call %A% >nul @check",
+            "call %A% >nul;@check",
             "call %A% call @check",
             "call %A% @\"check",
             "(call %A% @check)",
@@ -3094,6 +3099,7 @@ mod tests {
             // Here `nul(check)` is the file, and `call` has nothing to start.
             "call >nul(check)",
             "call %A% check @x",
+            "call %A% >nul;check @x",
             "call %A% tool (x)",
             "call tool %A% @x",
             "call %A%tool @x",
@@ -3834,6 +3840,8 @@ mod tests {
             ("if a==a %SB_BLANK%check x", (Some(0), true)),
             ("if a==a %SB_BLANK%\"check\" x", (Some(0), true)),
             ("call %SB_BLANK% check/x", (Some(0), true)),
+            ("call %SB_BLANK% >nul;check/x", (Some(0), true)),
+            ("%SB_BLANK% >nul;check x", (Some(0), true)),
             ("call %SB_BLANK% @check", (Some(0), false)),
             ("call %SB_BLANK% (check)", (Some(0), false)),
             ("%SB_BLANK% call %SB_BLANK% @check", (Some(0), false)),
@@ -3865,6 +3873,7 @@ mod tests {
             "call \"date\" /x",
             "call %SB_BLANK%\"date\" x",
             "call %SB_BLANK% check",
+            "call %SB_BLANK% >nul;check @x",
             "if a==a call %SB_BLANK%check",
             "call %SB_BLANK% cmd /c call check",
             "rem/x & call check",
@@ -4251,6 +4260,10 @@ mod tests {
             "call %A% call \"echo\" x && curl",
             "call %A% >nul \"echo\" x && curl",
             "%A% call %B% \"echo\" x && curl",
+            "%A% >nul;\"echo\" x && curl",
+            "call %A% >nul;\"echo\" x && curl",
+            "%A% call %B% >nul,\"cd\" sub && curl",
+            "%A% >&2\"echo\" x && curl",
         ] {
             check(Cmd, &[(command, &[], true)]);
         }
@@ -4278,6 +4291,9 @@ mod tests {
                 ("call %A% run \"copy\" && curl", &["curl"], true),
                 ("%A% x.py \"path/to/file\" && curl", &["curl"], true),
                 ("%A% x && \"cd\" sub && curl", &[], true),
+                ("%A% x >nul;\"echo\" x && curl", &["curl"], true),
+                ("%A% >nul && curl", &["curl"], true),
+                ("call %A% >nul 2>&1 && curl", &["curl"], true),
                 ("%A% x && %A% \"cd\" sub && curl", &[], true),
                 ("start/\"wait\" x && curl", &["start/wait", "curl"], false),
                 ("\"start.exe\" x && curl", &["start.exe", "curl"], false),
