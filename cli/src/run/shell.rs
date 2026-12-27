@@ -88,8 +88,8 @@ enum Role {
     Joined,
     /// It stands behind a `call` that shows its own help and starts nothing: see [`asks_for_help`].
     Help,
-    /// It stands behind a `call` and starts with `@` or `(`: cmd then starts nothing and reports
-    /// success.
+    /// It stands behind a `call`, or behind a variable there that can be empty, and starts with `@`
+    /// or `(`: cmd then starts nothing and reports success.
     Skipped,
     /// Another `cmd` that stays open (`/k`) and so never hands on the exit code of what it runs.
     Open,
@@ -1174,6 +1174,9 @@ fn read_in(
     // cmd only: a word came that is the program if the variables before it are empty, so the next
     // ones are arguments.
     let mut named = false;
+    // cmd only: a `call` came, and since then only words that are nothing when their variables are
+    // empty. The next word can be what it starts.
+    let mut calling = false;
     // cmd only: up to where the text was read as the command of another cmd, and as the arguments
     // of a `call`. Nothing is read twice for the same reason: each cmd in a cmd would double the
     // work.
@@ -1252,7 +1255,7 @@ fn read_in(
                 }
                 head
             };
-            (called, unsure) = (false, head.is_none());
+            (called, calling, unsure) = (false, false, head.is_none());
             match head {
                 None => lexer.chars = Text(after.chars()),
                 Some(Some(inner)) if level < DEEPEST => {
@@ -1304,12 +1307,32 @@ fn read_in(
                 },
             }
         };
+        // The same for a word with variables, by what is left of it when they are empty. None when
+        // that is nothing or a command of cmd.
+        let without = |raw: &str| {
+            let names = names(&without_variables(raw));
+            // In quotes, the name of a command of cmd starts a file with this name.
+            let builtin = !quotes_command(raw)
+                && matches!(kind(names.first()?, true, dialect), Kind::Builtin);
+            (!builtin).then(|| Start {
+                // With its quotes: `call %A%echo` would start the command of cmd.
+                word: raw.trim_start_matches('@').to_string(),
+                names,
+                ..candidate(raw)
+            })
+        };
         let word = matches!(token, Token::Word { .. } | Token::Unknown);
         let begins = cmd && (start || unsure) && !target && word;
+        // Something that `call` starts, also behind `call %A%`.
+        let behind = cmd && !target && (called && (start || unsure) || calling);
+        // No word before it is the program or a `call` when the variables are empty.
+        let free = !(unsure && named) && !calling;
         // Behind `call %A%` as well the program can still follow.
         if begins && !unsure || cmd && word && !target && !named {
             hidden |= quotes_command(raw);
-            named = !can_vanish(raw);
+            let left = left_over(raw);
+            named = !matches!(left.as_str(), "" | "call");
+            calling = left == "call" || calling && left.is_empty();
         }
         let result = match &token {
             Token::Word { text, .. } if begins => outcome(text, raw, called),
@@ -1330,41 +1353,46 @@ fn read_in(
             Outcome::Exits | Outcome::Other => true,
         };
         // `call` stays as its author wrote it, but does not help in each case.
-        if begins && called {
-            if at >= helped {
-                let line = command_line(rest, depth > 0);
-                helped = at + line.end;
-                if asks_for_help(&line.arguments) {
-                    reading.starts.push(Start {
-                        role: Role::Help,
-                        ..candidate(raw)
-                    });
-                }
-            }
-            if let Some(name) = joined_name(raw) {
+        if begins && called && at >= helped {
+            let line = command_line(rest, depth > 0);
+            helped = at + line.end;
+            if asks_for_help(&line.arguments) {
                 reading.starts.push(Start {
-                    names: names(&name),
-                    role: Role::Joined,
+                    role: Role::Help,
                     ..candidate(raw)
                 });
             }
         }
+        if word
+            && behind
+            && let Some(name) = joined_name(raw)
+        {
+            reading.starts.push(Start {
+                names: names(&name),
+                role: Role::Joined,
+                ..candidate(raw)
+            });
+        }
         let skipped = match &token {
             // The one of `>out(1).txt` is part of the name.
             Token::Open => !(before == Previous::Target && glued),
-            Token::Word { text, .. } => text.starts_with(['@', '(']) && !raw.starts_with('"'),
+            Token::Word { text, .. } => {
+                let (text, raw) = (without_variables(text), without_variables(raw));
+                let quoted = raw.trim_start_matches(separates).starts_with('"');
+                !quoted && text.trim_start_matches(separates).starts_with(['@', '('])
+            }
             // With a missing closing quote.
             Token::Unknown => rest.trim_start_matches('^').starts_with(['@', '(']),
             _ => false,
         };
-        if cmd && called && (start || unsure) && !target && skipped {
+        if behind && skipped {
             reading.starts.push(Start {
                 role: Role::Skipped,
                 ..candidate(raw)
             });
         }
         // What another cmd starts, when the program is one.
-        if begins
+        if (begins || word && behind)
             && at >= nested
             && let Some(end) = cmd_arguments(raw)
         {
@@ -1383,7 +1411,7 @@ fn read_in(
                     let (dir, folders) = (dir.clone(), folders.clone());
                     let below = (level + 1, root);
                     let read = read_in(&inner.text, dialect, dir, folders, Mode::Listed, below);
-                    if read.always_passes.is_some() {
+                    if begins && read.always_passes.is_some() {
                         (dropped, can_fail) = (read.always_passes, false);
                     }
                     reading
@@ -1462,8 +1490,9 @@ fn read_in(
         match token {
             Token::Unknown => {
                 // cmd takes a missing closing quote as one at the end.
-                if cmd && start && !target && !called {
+                if begins && !called {
                     reading.starts.push(candidate(rest));
+                    reading.starts.extend(without(rest).filter(|_| free));
                 }
                 reading.partial = true;
                 break;
@@ -1497,7 +1526,7 @@ fn read_in(
                 // cmd reads only the first line.
                 certain &= raw != "\n";
                 (start, target, changing, changed) = (true, false, false, None);
-                (called, unsure, named) = (false, false, false);
+                (called, calling, unsure, named) = (false, false, false, false);
                 doubt |= absent && raw == "|";
                 (operator, redirected, absent) = (raw, false, false);
                 background = raw == "&";
@@ -1559,7 +1588,7 @@ fn read_in(
                 // Only the `else` of an `if` can follow, or the parentheses were text.
                 let block = mode == Mode::Block;
                 (start, target, changing, changed) = (block, false, false, None);
-                (called, unsure) = (false, block);
+                (called, calling, unsure) = (false, false, block);
             }
             Token::Word { .. } if target => {
                 (target, previous) = (false, Previous::Target);
@@ -1632,8 +1661,12 @@ fn read_in(
                 if called && mode != Mode::Block {
                     // The word behind `call` is the program.
                     (start, unsure) = (false, false);
-                } else if !calls && !called && !variable {
-                    reading.starts.push(candidate(raw));
+                } else if !calls && !called {
+                    if !variable {
+                        reading.starts.push(candidate(raw));
+                    } else if free {
+                        reading.starts.extend(without(raw));
+                    }
                 }
                 (called, quoted_call) = (calls, raw.contains('"'));
             }
@@ -1650,6 +1683,9 @@ fn read_in(
             }
             // The variable can hold the program, or only what stands before it.
             Token::Word { variable: true, .. } if mode == Mode::Block => {
+                if !called {
+                    reading.starts.extend(without(raw));
+                }
                 (start, unsure) = (!called, !called);
             }
             Token::Word {
@@ -1666,25 +1702,16 @@ fn read_in(
                 if !cmd {
                     continue;
                 }
-                let names = names(&without_variables(raw));
-                // In quotes, the name of a command of cmd starts a file with this name.
-                let builtin = !quotes_command(raw)
-                    && names
-                        .first()
-                        .is_some_and(|name| matches!(kind(name, true, dialect), Kind::Builtin));
-                if !called && !names.is_empty() && !builtin {
-                    reading.starts.push(Start {
-                        // With its quotes: `call %A%echo` would start the command of cmd.
-                        word: raw.trim_start_matches('@').to_string(),
-                        names,
-                        folders: dirs(),
-                        at,
-                        role: Role::Program,
-                    });
-                } else if !called && names.is_empty() && !raw.contains('"') && !is_cmd(&text) {
-                    // It can also hold only what stands before the program.
-                    unsure = true;
+                if called {
+                    continue;
                 }
+                reading.starts.extend(without(raw).map(|start| Start {
+                    role: Role::Program,
+                    ..start
+                }));
+                let empty = names(&without_variables(raw)).is_empty();
+                // It can also hold only what stands before the program.
+                unsure = empty && !raw.contains('"') && !is_cmd(&text);
             }
             Token::Word { text, quoted, .. } => {
                 let mut word = text;
@@ -1877,12 +1904,12 @@ fn is_label(raw: &str) -> bool {
         .starts_with(':')
 }
 
-/// Whether the program can still follow the word `raw` of cmd: it is `call`, or nothing is left of
-/// it when its variables are empty.
-fn can_vanish(raw: &str) -> bool {
+/// What is left of the word `raw` of cmd when its variables are empty, in lower case. The program can
+/// still follow when that is nothing or `call`.
+fn left_over(raw: &str) -> String {
     let raw = without_variables(raw).replace('^', "");
-    let word = raw.trim_matches(|c| c == '@' || separates(c));
-    word.is_empty() || word.eq_ignore_ascii_case("call")
+    raw.trim_matches(|c| c == '@' || separates(c))
+        .to_ascii_lowercase()
 }
 
 /// The folder in a word such as `cd..`, `cd,sub` or `cd/dsub`, or the drive in `D:`.
@@ -2164,7 +2191,7 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
                 "the acceptance command has a `/?` without quotes behind `call`: cmd.exe then shows the help of `call` and starts nothing. Write the argument in quotes, as in `call check \"/?\"`"
             ),
             Role::Skipped => anyhow::bail!(
-                "the acceptance command has a `@` or `(` right behind `call`: cmd.exe then starts nothing and reports success, so the check would count as passed without having run. Write `call` right before the program, as in `@call check` or `(call check)`"
+                "the acceptance command has a `@` or `(` right behind `call`, or behind a variable there that can be empty: cmd.exe then starts nothing and reports success, so the check would count as passed without having run. Write `call` right before the program, as in `@call check` or `(call check)`, and an argument in quotes, as in `call %TOOL% \"@file\"`"
             ),
             Role::Open => anyhow::bail!(
                 "the acceptance command starts `cmd /k`, which stays open and does not hand on the exit code of what it runs, so a failed check could count as passed. Write `cmd /c`, and `call` before a batch file, as in `cmd /c call check`"
@@ -2196,18 +2223,24 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
         let Some(name) = name else {
             continue;
         };
-        let space = if start
-            .word
-            .strip_prefix(name)
+        let space = if without_variables(&start.word)
+            .replace('"', "")
+            .strip_prefix(name.as_str())
             .is_some_and(|rest| rest.starts_with('/'))
         {
             " and a space before the `/`"
         } else {
             ""
         };
+        // A variable can hold the folder of the file.
+        let written = if start.word.contains('%') && space.is_empty() {
+            &start.word
+        } else {
+            name
+        };
         match start.role {
             Role::Block => anyhow::bail!(
-                "the acceptance command names the batch file {name} behind `if` or `for`, where sb does not add `call`. {LOST}. Write `call {name}`{space} in the command"
+                "the acceptance command names the batch file {name} behind `if` or `for`, where sb does not add `call`. {LOST}. Write `call {written}`{space} in the command"
             ),
             Role::Joined => anyhow::bail!(
                 "the acceptance command starts the batch file {name} with an argument right behind its name. cmd.exe then does not always keep its exit code, not even after `call`, so a failed check could count as passed. Write `call {name}` and a space before the `/` in the command"
@@ -2216,7 +2249,7 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
                 "the acceptance command starts the batch file {name} through another `cmd`, where sb does not add `call`. {LOST}. Write `cmd /c call {name}`{space} in the command"
             ),
             Role::Unclear => anyhow::bail!(
-                "the acceptance command names the batch file {name} where sb cannot tell which word is the program, so it does not add `call`. {LOST}. Write `call` before the program, as in `call {name}`{space}"
+                "the acceptance command names the batch file {name} where sb cannot tell which word is the program, so it does not add `call`. {LOST}. Write `call` before the program, as in `call {written}`{space}"
             ),
             Role::Program if command.contains(['^', '%']) => anyhow::bail!(
                 "the acceptance command starts the batch file {0}, whose exit code cmd.exe keeps only after `call`; sb adds `call` by itself, but not to a command with `^` or `%`, which `call` reads a second time. Write `call {0}` in the command and check these characters",
@@ -2674,6 +2707,20 @@ mod tests {
             ("@%A%da\"te\" x", "with `^` or `%`"),
             ("%A%\"date\"/x", "with `^` or `%`"),
             ("tool & %A%\"date\" x", "with `^` or `%`"),
+            // So can each of several variables.
+            ("%A% %A%check x", "as in `call %A%check`"),
+            ("%A% %B%\"check\" x", "as in `call %B%\"check\"`"),
+            ("%A% \"%B%check\"", "cannot tell which word"),
+            ("%A% check%B%", "cannot tell which word"),
+            ("%A% %B% >nul %A%check", "cannot tell which word"),
+            ("%A% %B%\\later.cmd", "as in `call %B%\\later.cmd`"),
+            ("%A% %B%check/x", "a space before the `/`"),
+            ("%A% %B%\"date\" x", "cannot tell which word"),
+            ("\"%A%check", "cannot tell which word"),
+            ("%A% \"check", "cannot tell which word"),
+            ("%A% \"%B%check", "cannot tell which word"),
+            ("call %A% cmd /c check", "with `^` or `%`"),
+            ("call %A% cmd /c \"check\"", "through another `cmd`"),
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(
@@ -2724,6 +2771,18 @@ mod tests {
             "if %A% call check/x",
             "for %i in (a) do @call check/x",
             "for /f %i in ('call check/x') do echo %i",
+            // The variable can be blank.
+            "call %A% check/x",
+            "call %A% %B% check/x y",
+            "call %A% %B%check/x",
+            "call %A% >nul check/x",
+            "call %A% \"check\"/x",
+            "@call %A% check/x",
+            "tool & call %A% check/x",
+            "%A% call %B% check/x",
+            "%A%call check/x",
+            "if a==a call %A% check/x",
+            "cmd /c call %A% check/x",
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(
@@ -2814,6 +2873,8 @@ mod tests {
             "cmd /c rem & cmd /k tool",
             "%A% cmd /k tool",
             "%A% call cmd /k tool",
+            "call %A% cmd /k tool",
+            "call %A% %B%cmd /k tool",
             "if a==a cmd /k tool",
             "if a==a %ComSpec% /k tool",
             "if a==b (tool) else cmd /k tool",
@@ -2994,6 +3055,24 @@ mod tests {
             "if a==a call (tool)",
             "for %i in (a) do call @check",
             "%A% call @check",
+            // The variable can be blank.
+            "call %A% @check",
+            "call %A% (check)",
+            "call %A%@check",
+            "call %A%(check)",
+            "call %A% ;@check",
+            "call %A% %B% @tool x",
+            "call %A% %B%@check",
+            "call %A% >nul @check",
+            "call %A% call @check",
+            "call %A% @\"check",
+            "(call %A% @check)",
+            "tool && call %A% (check)",
+            "%A% call %B% @check",
+            "%A%call @check",
+            "if a==a call %A% @check",
+            "if %C% call %A% @tool",
+            "cmd /c call %A% @check",
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(error.contains("`(call check)`"), "{command}: {error}");
@@ -3014,6 +3093,18 @@ mod tests {
             "call >out(1).txt check",
             // Here `nul(check)` is the file, and `call` has nothing to start.
             "call >nul(check)",
+            "call %A% check @x",
+            "call %A% tool (x)",
+            "call tool %A% @x",
+            "call %A%tool @x",
+            "call %A% && @tool",
+            "call %A% & (tool)",
+            "(call %A%) & (tool)",
+            "if a==a (call %A%) else (tool)",
+            // `cmd.exe` then fails, because it finds no such file.
+            "call %A% \"@check\"",
+            "call %A% \"(check)\"",
+            "call \"%A%\" @check",
         ] {
             assert_eq!(with_call(command, &root).expect(command), command);
         }
@@ -3738,6 +3829,15 @@ mod tests {
             ("%SB_BLANK%\"date\"/x", (Some(0), true)),
             ("%SB_BLANK%check x", (Some(0), true)),
             ("%SB_BLANK%\"check\" x", (Some(0), true)),
+            ("%SB_BLANK% %SB_BLANK%check x", (Some(0), true)),
+            ("%SB_BLANK% \"check", (Some(0), true)),
+            ("if a==a %SB_BLANK%check x", (Some(0), true)),
+            ("if a==a %SB_BLANK%\"check\" x", (Some(0), true)),
+            ("call %SB_BLANK% check/x", (Some(0), true)),
+            ("call %SB_BLANK% @check", (Some(0), false)),
+            ("call %SB_BLANK% (check)", (Some(0), false)),
+            ("%SB_BLANK% call %SB_BLANK% @check", (Some(0), false)),
+            ("call %SB_BLANK% cmd /k call check", (Some(0), true)),
             ("cmd /k cmd /c exit 3", (Some(0), false)),
             ("call @check", (Some(0), false)),
             // The `:` makes the rest of the line a label.
@@ -3764,6 +3864,9 @@ mod tests {
             "call check;a/x",
             "call \"date\" /x",
             "call %SB_BLANK%\"date\" x",
+            "call %SB_BLANK% check",
+            "if a==a call %SB_BLANK%check",
+            "call %SB_BLANK% cmd /c call check",
             "rem/x & call check",
             "rem.x y && call check",
             "call check \"/?\"",
@@ -3952,6 +4055,19 @@ mod tests {
             "%A% call check",
             "call %A% check",
             "call check%A%",
+            "call %A% %B%check",
+            "call %A% check /x",
+            "call %A% tool check/x",
+            "call %A% \"check/x\"",
+            "call %A% cmd /c call check",
+            "call %A% cmd /c tool",
+            "%A% call %B% check",
+            "%A% %B%tool x",
+            "%A% %B%date x",
+            "if a==a %A%date x",
+            // The first word that is not empty is the program.
+            "%A% -m %B%check",
+            "%A% tool %B%\\later.cmd",
             "cmd /c call check",
             "cmd /c \"call check.cmd 1\"",
             "cmd /c \"cd sub && call in\"",
@@ -4328,6 +4444,25 @@ mod tests {
             "if a==a %TOOL% check",
             "if %C% check",
             "for %C% check",
+            // What stands before the name can be blank or its folder.
+            "if a==a %A%check x",
+            "if a==a %A%\"check\" x",
+            "if a==a \"%A%check\" x",
+            "if a==a check%A% x",
+            "if a==a @%A%check",
+            "if a==a %A%check/x",
+            "if a==a %A%;check",
+            "if a==a %A% %B%check",
+            "if a==a %A% >nul %B%check",
+            "if a==a >nul %A%check",
+            "if a==a (%A%check)",
+            "if a==b (tool) else %A%check",
+            "if a==a tool & %A%check",
+            "if a==a \"%A%check",
+            "if a==a %A%\\later.cmd",
+            "if %C% %A%check",
+            "for %i in (a) do %A%check %i",
+            "for %i in (check) do %i.cmd",
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(
@@ -4359,6 +4494,13 @@ mod tests {
             "if a==a tool check",
             "if a==a sub\\tool check",
             "if a==a %TOOL%",
+            "if a==a call %A%check",
+            "if a==a call %A% %B%check",
+            "if %C% call %A% %B%check",
+            "if a==a %A%sub\\tool x",
+            "if a==a %TOOL% x %A%check",
+            "if a==a tool %A%check",
+            "for %i in (a) do tool %i.cmd",
             "for %i in (check.cmd) do type %i",
             "for %i in (check.cmd) do call %i",
             "for %i in (a) do call check %i",
