@@ -500,11 +500,17 @@ struct Inner {
     whole: Option<String>,
 }
 
-/// Whether `name` starts another `cmd`.
+/// Whether `name` starts another `cmd`. A variable right before it, as in `%DIR%cmd`, can hold the
+/// folder.
 fn is_cmd(name: &str) -> bool {
     let name = name.trim_start_matches('@').to_ascii_lowercase();
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    matches!(base, "cmd" | "cmd.exe" | "%comspec%")
+    let behind = name
+        .rsplit_once('%')
+        .filter(|_| name.matches('%').count().is_multiple_of(2))
+        .map(|(_, rest)| rest);
+    let named = |base: &str| matches!(base, "cmd" | "cmd.exe");
+    base == "%comspec%" || named(base) || behind.is_some_and(named)
 }
 
 /// Where the name in the word `raw` ends: at the first separator outside quotes and, when `raw`
@@ -2255,6 +2261,22 @@ mod tests {
             "%A%,cmd /k tool",
             "%A%;x\\cmd /k tool",
             "\"%A%\";cmd /k tool",
+            // The variable can hold the folder.
+            "%A%cmd /k tool",
+            "%A%CMD.EXE /k tool",
+            "%A%cmd/k tool",
+            "%A%cmd;/k;tool",
+            "\"%A%cmd\" /k tool",
+            "\"%A%\"cmd /k tool",
+            "%A%\"cmd\" /k tool",
+            "%A%c^md /k tool",
+            "@%A%cmd /k tool",
+            "%A:~0%cmd /k tool",
+            "%A:/=\\%cmd /k tool",
+            "%A%%B%cmd /k tool",
+            "call %A%cmd /k tool",
+            "cmd /c %A%cmd /k tool",
+            "if a==a %A%cmd /k tool",
             "cmd /c \"tool\" >nul&cmd /k \"x\"",
             "cmd /c tool 2>nul&&cmd /k tool",
             ">nul;cmd /k tool",
@@ -2280,6 +2302,12 @@ mod tests {
         }
         for command in [
             "cmd /c tool /k",
+            "%A%cmd /c tool /k",
+            "%A%cmd /c call check",
+            "%A%tool /k x",
+            "%A%cmdx /k tool",
+            "cmd%A% /c tool",
+            "tool %A%cmd /k x",
             "cmd /ctool/k",
             "cmd /r tool /k",
             "cmd /xk/c tool",
@@ -2302,6 +2330,20 @@ mod tests {
             "if a==a echo cmd /k x",
         ] {
             assert_eq!(with_call(command, &root).expect(command), command);
+        }
+    }
+
+    #[test]
+    fn a_batch_file_behind_a_cmd_with_a_variable_needs_call() {
+        let root = checkout("folder");
+        for command in [
+            "%A%cmd /c check",
+            "\"%A%cmd\" /c check x",
+            "%A%cmd.exe /d /c \"check x\"",
+            "tool & %A%cmd /c check",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains("call check"), "{command}: {error}");
         }
     }
 
@@ -2655,12 +2697,14 @@ mod tests {
         let batch = "@echo off\r\necho ran > \"%~dp0ran.txt\"\r\ncmd /c exit 3\r\nif errorlevel 1 exit /b\r\n";
         std::fs::write(root.join("check.cmd"), batch).unwrap();
         let ran = root.join("ran.txt");
+        let system = format!("{}\\System32\\", std::env::var("SystemRoot").unwrap());
         let run = |line: &str| {
             let _ = std::fs::remove_file(&ran);
             let status = std::process::Command::new("cmd")
                 .raw_arg(format!("/D /S /C \"{line}\""))
                 .current_dir(&root)
                 .env_remove("NoDefaultCurrentDirectoryInExePath")
+                .env("SB_DIR", &system)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -2679,6 +2723,9 @@ mod tests {
             ("call >nul (check)", (Some(0), false)),
             ("cmd /c call @check", (Some(0), false)),
             ("cmd/k call check", (Some(0), true)),
+            ("%SB_DIR%cmd /k call check", (Some(0), true)),
+            ("\"%SB_DIR%cmd\" /k call check", (Some(0), true)),
+            ("%SB_DIR%cmd /c check", (Some(0), true)),
             ("\"cmd /k call check\"", (Some(0), true)),
             ("cmd /c cmd /k call check", (Some(0), true)),
             ("call check /?", (Some(1), false)),
@@ -2697,6 +2744,7 @@ mod tests {
             "call check / /?",
             "call >out(1).txt check",
             "cmd /c call check /k",
+            "%SB_DIR%cmd /c call check",
         ] {
             assert_eq!(run(line), (Some(3), true), "{line}");
             assert_eq!(with_call(line, &root).unwrap(), line);
