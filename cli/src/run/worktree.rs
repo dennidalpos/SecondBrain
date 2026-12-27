@@ -349,8 +349,15 @@ mod tests {
             assert!(!passed && detail.starts_with("exit 3"), "{line}: {detail}");
         }
         assert!(check("check.cmd 0").0);
-        assert!(check("check.cmd 3 || echo fallback").0);
-        assert!(check_accept(&dir, "check.cmd ^3", Duration::from_secs(30)).is_err());
+        assert!(check("check.cmd 3 || cmd /c exit 0").0);
+        assert!(!check("check.cmd 3 || (echo failed & exit /b 1)").0);
+        for (line, reason) in [
+            ("check.cmd ^3", "with `^` or `%`"),
+            ("check.cmd 3 || echo fallback", "Remove the `|| echo`"),
+        ] {
+            let error = check_accept(&dir, line, Duration::from_secs(30)).unwrap_err();
+            assert!(error.to_string().contains(reason), "{line}: {error}");
+        }
     }
 
     #[cfg(windows)]
