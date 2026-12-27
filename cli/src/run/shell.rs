@@ -1719,6 +1719,9 @@ pub(super) enum Place {
     NotYet,
     /// On another computer, which a check must not contact.
     Unchecked,
+    /// cmd only: a name without a folder that is not on the PATH, started in a folder that is not
+    /// known, so whether it is a file there cannot be told.
+    FolderUnknown,
 }
 
 /// Whether a path names another computer. Only looking at it would contact that computer, and
@@ -1756,7 +1759,8 @@ pub(super) fn place(found: &Found, root: &Path, dialect: Dialect) -> Place {
     let path = match &found.dir {
         _ if absolute => PathBuf::from(word),
         Some(dir) => root.join(dir).join(word),
-        // The folder is not known.
+        // The folder is not known, and cmd may find the name in it.
+        None if bare => return Place::FolderUnknown,
         None => return Place::Found,
     };
     let inside = path.starts_with(root);
@@ -3718,6 +3722,26 @@ mod tests {
             let command = command.replace("make", "sb-no-such-program");
             assert_eq!(places(&command, Sh), expected, "{command}");
         }
+        // In a pipe behind a change of folder, the folder is not known.
+        for (command, sh, cmd) in [
+            (
+                "cd sub && git status | sb-no-such-program",
+                vec![Found, Missing],
+                vec![Found, FolderUnknown],
+            ),
+            ("cd sub && sb-no-such-program", vec![Missing], vec![Missing]),
+            (
+                "git status | sb-no-such-program",
+                vec![Found, Missing],
+                vec![Found, Missing],
+            ),
+        ] {
+            assert_eq!(places(command, Sh), sh, "{command}");
+            assert_eq!(places(command, Cmd), cmd, "{command}");
+        }
+        // A name with a folder is not reported.
+        let command = "cd sub && git status | sub\\sb-no-such-program";
+        assert_eq!(places(command, Cmd), [Found, Found]);
         let absolute = |name: &str| format!("\"{}\"", root.join(name).display());
         assert_eq!(places(&absolute("check.sh"), Dialect::SYSTEM), [Found]);
         assert_eq!(places(&absolute("gone.sh"), Dialect::SYSTEM), [NotYet]);
@@ -3742,7 +3766,11 @@ mod tests {
                 let reading = read(command, Cmd);
                 assert!(!reading.partial && !reading.programs.is_empty());
                 for found in &reading.programs {
-                    assert_eq!(place(found, &root, Cmd), Found, "{command}: {found:?}");
+                    let expected = match found.dir {
+                        Some(_) => Found,
+                        None => FolderUnknown,
+                    };
+                    assert_eq!(place(found, &root, Cmd), expected, "{command}: {found:?}");
                     assert!(is_local_script(found, &root, Cmd), "{command}: {found:?}");
                 }
             }

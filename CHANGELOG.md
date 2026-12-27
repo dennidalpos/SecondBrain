@@ -10,6 +10,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb run` refuses a Windows acceptance command with `@` or `(` right behind `call`, as in `call @check` or `call (check)`. `cmd.exe` then starts nothing and reports success, so the check counted as passed without having run.
 - `sb run` recognizes `cmd` in a Windows acceptance command also right behind a variable, as in `%DIR%cmd`, and refuses it with `/k`, or with `/c` and a batch file without `call`. Before, a failed check counted as passed when the variable held the folder of `cmd.exe`.
 - `sb run` on Windows no longer allows the agent to run what follows a quoted name of a command of `cmd.exe` in the acceptance command, as `curl` in `"call" curl x` or `tool` in `"echo" x && tool`, because `cmd.exe` looks for a file with that name. Write the name without quotes. It also starts the batch file in `"cd" sub && check` with `call`: before, it looked for the file only in `sub`, so a failed check could count as passed.
+- `sb run --dry-run` on Windows now adds a note for a program that is not on the PATH and stands in a pipe behind a change of folder, as `tool` in `cd sub && cargo test | tool`. Before, it only listed it as left out. The task is not skipped and the agent is not allowed to run the program.
 
 ## [3.3.0] - 2026-12-27
 

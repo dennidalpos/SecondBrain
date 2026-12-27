@@ -442,6 +442,15 @@ pub(super) fn preflight(t: &Task, extra: &[String], root: &Path) -> Preflight {
                 shell::Place::Unchecked => result.notes.push(format!(
                     "{word} is on a network path, which sb does not check"
                 )),
+                shell::Place::FolderUnknown => {
+                    let note = format!(
+                        "{word} is not on the PATH, and sb cannot tell whether it is in the \
+                         folder that the command changes to"
+                    );
+                    if !result.notes.contains(&note) {
+                        result.notes.push(note);
+                    }
+                }
             }
         }
         if reading.partial {
@@ -868,6 +877,42 @@ x
         );
         assert!(shown(None).contains("not compared with a checkout"));
         assert!(!describe_commands(None, "git", None).contains("not compared"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_in_an_unknown_folder_is_noted_but_not_skipped_or_granted() {
+        let root = crate::temp::folder("run", "unknown-folder");
+        let mut t = Task::new(1, "x", "2026-01-01");
+        let note = "sb-no-such-program is not on the PATH, and sb cannot tell whether it is in the \
+                    folder that the command changes to";
+        for command in [
+            "cd x && cargo test | sb-no-such-program",
+            "cd x && cargo test | sb-no-such-program | sb-no-such-program",
+        ] {
+            t.accept = Some(command.into());
+            let found = preflight(&t, &[], &root);
+            assert_eq!(found.skip, None, "{command}");
+            assert_eq!(found.notes, [note], "{command}");
+            let allowed = allowed_for(&t, &[], &root);
+            assert_eq!(allowed.programs, ["cargo"], "{command}");
+        }
+        t.accept = Some("cd x && cargo test | cargo --version".into());
+        let found = preflight(&t, &[], &root);
+        assert!(found.skip.is_none() && found.notes.is_empty());
+        for command in [
+            "cd x && sb-no-such-program",
+            "cargo test | sb-no-such-program",
+        ] {
+            t.accept = Some(command.into());
+            let found = preflight(&t, &[], &root);
+            let skip = found.skip.expect(command);
+            assert!(
+                skip.contains("sb-no-such-program not on the PATH"),
+                "{skip}"
+            );
+            assert!(found.notes.is_empty(), "{command}: {:?}", found.notes);
+        }
     }
 
     #[test]
