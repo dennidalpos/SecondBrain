@@ -1029,8 +1029,8 @@ fn read_in(
     let mut unsure = false;
     // cmd only: the name of a command of cmd stood in quotes, so no program is listed any more.
     let mut hidden = false;
-    // cmd only: while `unsure`, a word came that is the program if the variables before it are
-    // empty, so the next ones are arguments.
+    // cmd only: a word came that is the program if the variables before it are empty, so the next
+    // ones are arguments.
     let mut named = false;
     // cmd only: up to where the text was read as the command of another cmd, and as the arguments
     // of a `call`. Nothing is read twice for the same reason: each cmd in a cmd would double the
@@ -1152,7 +1152,8 @@ fn read_in(
         };
         let word = matches!(token, Token::Word { .. } | Token::Unknown);
         let begins = cmd && (start || unsure) && !target && word;
-        if begins && !(unsure && named) {
+        // Behind `call %A%` as well the program can still follow.
+        if begins && !unsure || cmd && word && !target && !named {
             hidden |= quotes_command(raw);
             named = !can_vanish(raw);
         }
@@ -1618,11 +1619,17 @@ fn quotes_command(raw: &str) -> bool {
     let Some((head, _)) = raw.split_once('"') else {
         return false;
     };
-    // `kind` does not take these for commands.
-    let others = ["if", "for", "start", "time", "dpath", "keys"];
+    // `kind` does not take these for commands, or not with an argument right behind them.
+    let others = ["call", "rem", "if", "for", "start", "time", "dpath", "keys"];
     let names_command = |raw: &str| {
         names(raw).iter().any(|name| {
-            others.contains(&name.to_ascii_lowercase().as_str())
+            let lower = name.to_ascii_lowercase();
+            // `start\tool.exe` is a file in a folder.
+            let other = others.iter().any(|other| {
+                lower == *other
+                    || is_glued(&lower, other) && !lower[other.len()..].starts_with('\\')
+            });
+            other
                 || !matches!(
                     kind(name, true, Dialect::Cmd),
                     Kind::Program | Kind::Unknown
@@ -1684,6 +1691,14 @@ enum Kind {
     Unknown,
 }
 
+/// Whether `word`, in lower case, is the name of the cmd command `name` with an argument right behind
+/// it: `echo.`, `cd..` and `dir/b` need no space. `echo.exe` is a file.
+fn is_glued(word: &str, name: &str) -> bool {
+    word.strip_prefix(name).is_some_and(|rest| {
+        rest.starts_with(['.', ':', '\\', '/', '+', ',']) && !ENDINGS.contains(&rest)
+    })
+}
+
 fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
     match dialect {
         Dialect::Sh => {
@@ -1708,12 +1723,10 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
         }
         Dialect::Cmd => {
             let lower = word.to_ascii_lowercase();
-            // `echo.`, `cd..` and `dir/b` need no space; `echo.exe` is a file.
-            let glued = CMD_BUILTINS.iter().copied().find(|name| {
-                lower.strip_prefix(name).is_some_and(|rest| {
-                    rest.starts_with(['.', ':', '\\', '/', '+', ',']) && !ENDINGS.contains(&rest)
-                })
-            });
+            let glued = CMD_BUILTINS
+                .iter()
+                .copied()
+                .find(|name| is_glued(&lower, name));
             // `date.cmd;1` and `date.cmd/x` start the file.
             let file = glued.is_some_and(|name| {
                 let rest = &lower[name.len()..];
@@ -3349,6 +3362,16 @@ mod tests {
             assert_eq!(run(line), (Some(3), true), "{line}");
             assert_eq!(with_call(line, &root).unwrap(), line);
         }
+        // Nothing behind the quoted name runs, so nothing is listed. An `echo.exe` can be on the PATH.
+        for line in [
+            "call %SB_BLANK% \"title\" x && call check",
+            "%SB_BLANK% \"title\" x && call check",
+            "\"time/t\" && call check",
+            "\"start/b\" && call check",
+        ] {
+            assert_eq!(run(line), (Some(1), false), "{line}");
+            assert_eq!(programs(line, Cmd), (Vec::new(), true), "{line}");
+        }
         for line in [
             "\"check\"2>&1",
             "\"check\"2>nul x",
@@ -3574,6 +3597,21 @@ mod tests {
             "\"time\"/t && curl",
             "\"dpath\" x && curl",
             "\"keys\" x && curl",
+            // The argument stands in the quotes too.
+            "\"dir/b\" && curl",
+            "\"time/t\" && curl",
+            "time\"/t\" && curl",
+            "\"call/x\" && curl",
+            "\"rem.x\" && curl",
+            "\"if/x\" && curl",
+            "\"for:x\" && curl",
+            "\"start/b\" x && curl",
+            "\"dpath,x\" && curl",
+            "\"keys+x\" && curl",
+            // These can be files, but are not told from the lines above.
+            "\"path/to/tool.exe\" x && curl",
+            "\"copy/x.exe\" && curl",
+            "\"date.test.exe\" && curl",
             // The variable can be empty.
             "%A%\"cd\" sub && curl",
             "\"cd\"%A% sub && curl",
@@ -3581,6 +3619,12 @@ mod tests {
             "%A% \"call\" curl x && curl",
             "%A% call \"cd\" sub && curl",
             "%A% %B% @\"cd\" sub && curl",
+            "%A%\"time/t\" && curl",
+            "call %A% \"echo\" x && curl",
+            "call %A% %B% \"cd\" sub && curl",
+            "call %A% call \"echo\" x && curl",
+            "call %A% >nul \"echo\" x && curl",
+            "%A% call %B% \"echo\" x && curl",
         ] {
             check(Cmd, &[(command, &[], true)]);
         }
@@ -3602,12 +3646,18 @@ mod tests {
                 ("e^cho x && curl", &["curl"], false),
                 ("%A% \"curl\" x && curl", &["curl"], true),
                 ("%A% run \"copy\" && curl", &["curl"], true),
+                ("%A% echo x && curl", &["curl"], true),
+                ("call %A% echo x && curl", &["curl"], true),
+                ("call %A% \"curl\" x && curl", &["curl"], true),
+                ("call %A% run \"copy\" && curl", &["curl"], true),
                 ("%A% x.py \"path/to/file\" && curl", &["curl"], true),
                 ("%A% x && \"cd\" sub && curl", &[], true),
                 ("%A% x && %A% \"cd\" sub && curl", &[], true),
                 ("start/\"wait\" x && curl", &["start/wait", "curl"], false),
                 ("\"start.exe\" x && curl", &["start.exe", "curl"], false),
                 ("time /t && curl", &["time", "curl"], false),
+                ("time/t && curl", &["time/t", "curl"], false),
+                ("\"start\\x.exe\" && curl", &["start\\x.exe", "curl"], false),
                 ("\"tool\" x && curl", &["tool", "curl"], false),
                 ("\"date.cmd\" x && curl", &["date.cmd", "curl"], false),
                 ("\"%A%\" x && curl", &["curl"], true),
@@ -3676,6 +3726,7 @@ mod tests {
             "if a==a (%A% x) else \"cd\" sub && check",
             "\"echo\" x && check/x",
             "%A% \"call\";x check && tool",
+            "\"echo\" %A% && cd sub && check",
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(error.contains("call check"), "{command}: {error}");
