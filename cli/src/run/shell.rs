@@ -52,7 +52,7 @@ pub(super) struct Found {
 /// A word that cmd can start, and that has no `call` before it or one that does not help.
 #[derive(Clone, Debug, PartialEq)]
 struct Start {
-    /// The word as written, without quotes.
+    /// The word as written, without quotes unless it holds a variable.
     word: String,
     /// The names of files that it can stand for.
     names: Vec<String>,
@@ -767,13 +767,30 @@ enum Outcome {
     Passes,
     /// Cannot fail either, but `echo /?` does.
     Echo,
+    /// Cannot fail either: see [`is_remark`].
+    Remark,
     /// An `exit` ends the line, so what follows does not decide.
     Exits,
     Other,
 }
 
-/// The [`Outcome`] of the command that starts with the word `raw`, `text` without its quotes.
-fn outcome(text: &str, raw: &str) -> Outcome {
+/// Whether `word`, without quotes, is a `rem` with its comment right behind it, as in `rem/x`. Unlike
+/// `rem x` it ends with its command, so another one can follow. Its files are not looked up: a name
+/// that ends as a program, as `rem.x.cmd` or `call rem/x.cmd`, is taken for one.
+fn is_remark(word: &str, called: bool) -> bool {
+    let start = word.get(..3);
+    if !start.is_some_and(|start| start.eq_ignore_ascii_case("rem")) {
+        return false;
+    }
+    let rest = &word[3..];
+    let mut parts = rest.split(|c| c == '/' || separates(c));
+    let file = (called || rest.starts_with(['.', '\\'])) && parts.any(ends_as_program);
+    rest.starts_with(['.', ':', '\\', '/', '+', '[', ']']) && !file
+}
+
+/// The [`Outcome`] of the command that starts with the word `raw`, `text` without its quotes, and
+/// that has a `call` before it or not.
+fn outcome(text: &str, raw: &str, called: bool) -> Outcome {
     let word = text.trim_start_matches(|c| c == '@' || separates(c));
     // In quotes, the name of a command of cmd can be a file.
     if raw.contains('"') {
@@ -783,6 +800,7 @@ fn outcome(text: &str, raw: &str) -> Outcome {
     match kind(word, false, Dialect::Cmd) {
         _ if word.is_empty() => Outcome::Passes,
         Kind::Prefix | Kind::Comment => Outcome::Passes,
+        _ if is_remark(word, called) => Outcome::Remark,
         Kind::Builtin if lower.starts_with("echo") => Outcome::Echo,
         Kind::Builtin if lower.starts_with("exit") => Outcome::Exits,
         _ => Outcome::Other,
@@ -1029,6 +1047,8 @@ fn read_in(
     // A `cd` was read, which can fail: only behind `&&` is its folder the current one.
     let mut moved = false;
     let mut called = false;
+    // cmd only: that `call` stood in quotes, so it is a file and what follows are its arguments.
+    let mut quoted_call = false;
     let mut depth = 0u32;
     // The last token is a single `&`.
     let mut background = false;
@@ -1137,11 +1157,11 @@ fn read_in(
             named = !can_vanish(raw);
         }
         let result = match &token {
-            Token::Word { text, .. } if begins => outcome(text, raw),
+            Token::Word { text, .. } if begins => outcome(text, raw, called),
             _ if begins => Outcome::Other,
             _ => Outcome::Passes,
         };
-        exits |= result == Outcome::Exits;
+        exits |= result == Outcome::Exits && !(called && quoted_call);
         let mut can_fail = match result {
             Outcome::Passes => false,
             // Each word can be one here, so the rest is not read again for it.
@@ -1150,6 +1170,8 @@ fn read_in(
                 (passes || ending == Ending::Open)
                     && asks_for_help(&command_line(rest, depth > 0).arguments)
             }
+            // Listed as a program, so it counts as one until a result was dropped before it.
+            Outcome::Remark => dropped.is_none(),
             Outcome::Exits | Outcome::Other => true,
         };
         // `call` stays as its author wrote it, but does not help in each case.
@@ -1388,7 +1410,7 @@ fn read_in(
                 } else if !calls && !called && !variable {
                     reading.starts.push(candidate(raw));
                 }
-                called = calls;
+                (called, quoted_call) = (calls, raw.contains('"'));
             }
             Token::Word { variable, .. } if !start => {
                 if let Some((name, end, before)) = &mut changed {
@@ -1420,12 +1442,15 @@ fn read_in(
                     continue;
                 }
                 let names = names(&without_variables(raw));
-                let builtin = names
-                    .first()
-                    .is_some_and(|name| matches!(kind(name, true, dialect), Kind::Builtin));
+                // In quotes, the name of a command of cmd starts a file with this name.
+                let builtin = !quotes_command(raw)
+                    && names
+                        .first()
+                        .is_some_and(|name| matches!(kind(name, true, dialect), Kind::Builtin));
                 if !called && !names.is_empty() && !builtin {
                     reading.starts.push(Start {
-                        word: text.trim_start_matches('@').to_string(),
+                        // With its quotes: `call %A%echo` would start the command of cmd.
+                        word: raw.trim_start_matches('@').to_string(),
                         names,
                         folders: dirs(),
                         at,
@@ -1456,6 +1481,13 @@ fn read_in(
                         Mode::Block => Role::Block,
                         _ => Role::Program,
                     };
+                    if let Some(name) = joined_name(raw) {
+                        reading.starts.push(Start {
+                            names: names(&name),
+                            role: Role::Joined,
+                            ..candidate(raw)
+                        });
+                    }
                     reading.starts.push(Start {
                         at,
                         role,
@@ -1463,7 +1495,10 @@ fn read_in(
                     });
                 }
                 match kind {
-                    Kind::Prefix => called = cmd,
+                    Kind::Prefix => {
+                        quoted_call = raw.contains('"') || called && quoted_call;
+                        called = cmd;
+                    }
                     Kind::Assignment => previous = Previous::Assignment,
                     Kind::Unknown if !cmd => {
                         reading.partial = true;
@@ -2217,6 +2252,10 @@ mod tests {
             ("call rem x & check.cmd", "call rem x & call check.cmd"),
             ("call rem x | check", "call rem x | call check"),
             ("\"rem\" x & check", "\"rem\" x & call check"),
+            // Unlike `rem x`, a comment right behind `rem` ends with its command.
+            ("rem/x & check", "rem/x & call check"),
+            ("rem.x y && check", "rem.x y && call check"),
+            ("tool & rem/x & check", "tool & rem/x & call check"),
             ("cd sub & in", "cd sub & call in"),
             ("cd sub & check", "cd sub & call check"),
             ("cd sub || in", "cd sub || call in"),
@@ -2256,6 +2295,8 @@ mod tests {
             ("date.cmd;1", "call date.cmd;1"),
             ("\"date.cmd\";1", "call \"date.cmd\";1"),
             ("\"date\" x", "call \"date\" x"),
+            // Here the quotes belong to the argument.
+            ("date/\"t\"", "call date/\"t\""),
             ("cd,a b & in", "cd,a b & call in"),
             ("cd/da b & in", "cd/da b & call in"),
             ("cd /da b & in", "cd /da b & call in"),
@@ -2314,6 +2355,13 @@ mod tests {
             ("@check/x", "a space before the `/`"),
             ("cmd /c check/x", "a space before the `/`"),
             ("date.cmd/x", "a space before the `/`"),
+            // So is a quoted name of a command of cmd.
+            ("\"date\"/x", "a space before the `/`"),
+            ("\"date\"/x y && tool", "a space before the `/`"),
+            ("da\"te\"/x", "a space before the `/`"),
+            ("@\"date\"^/x", "a space before the `/`"),
+            ("tool & \"date\"/x", "a space before the `/`"),
+            ("if a==a \"date\"/x", "a space before the `/`"),
             ("\"check", "cannot tell which word"),
             ("ch\"eck", "cannot tell which word"),
             ("tool & check;\"x", "cannot tell which word"),
@@ -2366,6 +2414,16 @@ mod tests {
             ("%A%,check", "with `^` or `%`"),
             ("%A%\\later.cmd x", "with `^` or `%`"),
             ("%A%.cmd", "with `^` or `%`"),
+            ("%A%check x", "with `^` or `%`"),
+            ("%A%\"check\" x", "Write `call %A%\"check\"`"),
+            // The variable can be blank.
+            ("%A%\"date\" x", "Write `call %A%\"date\"`"),
+            ("%A%\"date\"", "with `^` or `%`"),
+            ("\"date\"%A% x", "with `^` or `%`"),
+            ("%A%;\"date\" x", "with `^` or `%`"),
+            ("@%A%da\"te\" x", "with `^` or `%`"),
+            ("%A%\"date\"/x", "with `^` or `%`"),
+            ("tool & %A%\"date\" x", "with `^` or `%`"),
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(
@@ -2386,6 +2444,8 @@ mod tests {
             "call check.cmd/x",
             "call \"check.cmd\"/x",
             "call \"date\"/x",
+            "call da\"te\"/x",
+            "call %A%\"date\"/x",
             "call date.cmd/x",
             "call check/\"x y\"",
             "call check/\"x",
@@ -2729,6 +2789,35 @@ mod tests {
             "tool & rem x",
             "tool & rem x && tool",
             "tool & call rem x",
+            // The comment follows `rem` at once.
+            "tool & rem/x",
+            "tool & rem/x y",
+            "tool & rem.x",
+            "tool & rem.",
+            "tool & rem:x",
+            "tool & rem+x",
+            "tool & rem[x",
+            "tool & rem]x",
+            "tool & rem\\x",
+            "tool & REM/x",
+            "tool & @rem/x",
+            "tool & r^em/x",
+            "tool & rem/x;y",
+            "tool & rem/check.cmd",
+            "tool & call rem/x",
+            "tool & call rem.x",
+            "tool & rem/x && echo y",
+            "tool & rem/x & echo y",
+            "tool & (rem/x & echo y)",
+            "cmd /c \"tool & rem/x\"",
+            // In quotes, `call` is a file and `exit` its argument.
+            "tool & \"call\" exit 1 & echo done",
+            "tool & \"ca\"ll exit 1 & echo done",
+            "tool & \"call\">nul exit 1 & echo done",
+            "tool & \"call\" call exit 1 & echo done",
+            "tool & call \"call\" exit 1 & echo done",
+            "%A% \"call\" exit 1 & echo done",
+            "tool || \"call\" exit 1 & echo done",
             "tool & echo done",
             "tool & echo",
             "tool & @echo x",
@@ -2775,6 +2864,22 @@ mod tests {
             "tool & echo x && tool",
             "tool & echo x | tool",
             "tool & \"echo\" x",
+            "tool & \"echo\" x & exit /b 1 & echo done",
+            "tool & \"call\" x & exit /b 1 & echo done",
+            "tool & \"call\" x || exit /b 1 & echo done",
+            "tool & \"call\" exit 1",
+            "tool & call exit 1 & echo done",
+            "tool & \"call\" x & call exit 1 & echo done",
+            // What follows `rem/x` runs, and some names can be a file.
+            "rem/x & tool",
+            "tool & rem/x & tool",
+            "tool & rem/x && tool",
+            "tool & rem.x y & call check",
+            "tool & \"rem\"/x",
+            "tool & rem.exe x",
+            "tool & rem.x.exe",
+            "tool & call rem/x.exe",
+            "tool & remx",
             "tool & echo.exe x",
             "tool & %A%",
             "tool & echo /?",
@@ -3127,7 +3232,9 @@ mod tests {
         let root = crate::temp::folder("shell", "real");
         // It fails, but ends with a bare `exit /b`.
         let batch = "@echo off\r\necho ran > \"%~dp0ran.txt\"\r\ncmd /c exit 3\r\nif errorlevel 1 exit /b\r\n";
-        std::fs::write(root.join("check.cmd"), batch).unwrap();
+        for file in ["check.cmd", "date.cmd"] {
+            std::fs::write(root.join(file), batch).unwrap();
+        }
         let ran = root.join("ran.txt");
         let system = format!("{}\\System32\\", std::env::var("SystemRoot").unwrap());
         let run = |line: &str| {
@@ -3137,6 +3244,7 @@ mod tests {
                 .current_dir(&root)
                 .env_remove("NoDefaultCurrentDirectoryInExePath")
                 .env("SB_DIR", &system)
+                .env("SB_BLANK", " ")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -3149,6 +3257,12 @@ mod tests {
             ("cmd /c \"echo x && check\" >\"log\"", (Some(0), true)),
             ("@call \"check\"/x", (Some(0), true)),
             ("cmd /c call check/x", (Some(0), true)),
+            ("\"date\"/x", (Some(0), true)),
+            ("call \"date\"/x", (Some(0), true)),
+            ("%SB_BLANK%\"date\" x", (Some(0), true)),
+            ("%SB_BLANK%\"date\"/x", (Some(0), true)),
+            ("%SB_BLANK%check x", (Some(0), true)),
+            ("%SB_BLANK%\"check\" x", (Some(0), true)),
             ("cmd /k cmd /c exit 3", (Some(0), false)),
             ("call @check", (Some(0), false)),
             ("call ^(check)", (Some(0), false)),
@@ -3171,6 +3285,10 @@ mod tests {
         for line in [
             "call check /x",
             "call check;a/x",
+            "call \"date\" /x",
+            "call %SB_BLANK%\"date\" x",
+            "rem/x & call check",
+            "rem.x y && call check",
             "call check \"/?\"",
             "call check a//?",
             "call check / /?",
@@ -3184,6 +3302,14 @@ mod tests {
         for line in [
             "call check &",
             "call check & rem x",
+            "call check & rem/x",
+            "call check & rem.x y",
+            "call check & rem\\x",
+            "call check & rem[x",
+            "call check & call rem/x",
+            "call check & rem/check.cmd",
+            "call check & \"call\" exit 1 & echo x",
+            "call check & call \"call\" exit 1 & echo x",
             "call check & echo x && echo y",
             "call check & (echo x & echo y)",
             "cmd /c \"call check & echo x\"",
@@ -3198,6 +3324,10 @@ mod tests {
         }
         for line in [
             "call check || exit /b 1 & echo x",
+            "call check & \"echo\" x & exit /b 1 & echo x",
+            "call check & \"call\" x || exit /b 1 & echo x",
+            "call check & \"call\" exit 3",
+            "call check & \"rem\"/x",
             "call check & echo /?",
             "call check || echo /?",
             "call check || (echo failed & exit /b 1)",
@@ -3240,6 +3370,11 @@ mod tests {
             "echo a;b",
             "date",
             "date/t",
+            "%A%date x",
+            "%A%date/\"t\"",
+            "\"date\"x",
+            "call \"date\";x/y",
+            "call %A%\"date\" x",
             "echo.%A%.cmd",
             "%A% commit -m \"check x\"",
             "%A% call tool check.cmd",
@@ -3376,6 +3511,7 @@ mod tests {
             Cmd,
             &[
                 ("tool & check,1 & curl", &["tool"], true),
+                ("rem/x;y & curl", &[], true),
                 ("@\"curl\" x", &[], true),
                 (";curl", &[], true),
                 ("call rem x & curl", &[], true),
