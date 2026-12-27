@@ -816,14 +816,24 @@ enum Ending {
     Open,
     /// Nothing but `echo` stands behind the last `||`.
     Echo,
+    /// The same, but it is not certain that this `echo` runs, so what follows another `||` can run.
+    Unsure,
+    /// Another `||` came behind [`Self::Echo`]: what follows never runs.
+    Skipped,
 }
 
 impl Ending {
     /// The ending behind the operator `raw`, which follows a whole command.
-    fn after(self, raw: &str, can_fail: bool) -> Self {
-        match raw {
-            "||" if can_fail => Self::Open,
-            "&&" if self == Self::Echo => Self::Open,
+    fn after(self, raw: &str, can_fail: bool, dialect: Dialect) -> Self {
+        match (raw, self) {
+            ("||", Self::Echo | Self::Skipped) | ("|", Self::Skipped) => Self::Skipped,
+            // For cmd `a || b && c` is `a || (b && c)`, for sh it is `(a || b) && c`.
+            ("&&", Self::Skipped) if dialect == Dialect::Cmd => Self::Skipped,
+            ("&&", Self::Echo | Self::Unsure | Self::Skipped) => Self::Open,
+            // The list before it succeeds, but what follows decides.
+            (";", Self::Echo | Self::Skipped) => Self::Echo,
+            (";", Self::Open) => Self::Open,
+            ("||", _) if can_fail => Self::Open,
             _ => Self::Other,
         }
     }
@@ -917,43 +927,79 @@ fn ends_in_echo(command: &str) -> bool {
         dialect: Dialect::Sh,
         left: 0,
     };
-    // `${A:?}` ends the shell when `A` is not set. The `?` of `$?` does not.
+    // `${A:?}` ends the shell when `A` is not set. The `?` of `$?` and `${?}` does not.
     let can_end = |raw: &str| {
         let mut names = raw.split("${").skip(1);
-        names.any(|rest| rest.split('}').next().unwrap_or_default().contains('?'))
+        names.any(|rest| {
+            let name = rest.split('}').next().unwrap_or_default();
+            name.strip_prefix('?').unwrap_or(name).contains('?')
+        })
     };
     // Whether the next word names a command, nothing of the command came so far, and the next word
     // is the target of a redirection.
     let (mut start, mut empty, mut target) = (true, true, false);
-    // A group, `if` or loop ended. A keyword can follow at once, as in `if (a) then exit; fi`.
-    let mut closed = false;
+    // A group, `if`, loop or `[[ … ]]` ended. Right behind the first three a keyword can follow, as in
+    // `if (a) then exit; fi`.
+    let (mut closed, mut ended) = (false, false);
+    // Inside `[[ … ]]`, and behind `command`, where `A=1` is the name of a program.
+    let (mut condition, mut by_command) = (false, false);
+    // A variable names a program, and a word of the line could make it one of `ENDS`, as in
+    // `A=exit; $A` or `$A exit 1` with an empty variable.
+    let (mut by_variable, mut names_end) = (false, false);
     let (mut depth, mut can_fail, mut ending) = (0u32, false, Ending::Other);
     while let Some(token) = lexer.next(false) {
         let raw = &command[command.len() - lexer.left..command.len() - lexer.remaining()];
+        // The arguments of the last `echo` do not matter.
+        if matches!(token, Token::Word { .. }) && (start || ending != Ending::Echo) {
+            let mut parts = raw.split(|c: char| !c.is_ascii_alphanumeric());
+            names_end |= ENDS.contains(&raw) || parts.any(|part| ENDS.contains(&part));
+        }
+        let keyword = matches!(raw, "then" | "elif" | "else" | "do" | "fi" | "done" | "}");
+        if std::mem::take(&mut ended) && keyword && depth > 0 {
+            (start, closed) = (true, false);
+        }
         match token {
             Token::Word { variable: true, .. } if can_end(raw) => return false,
+            // `dash` does not know `[[`: it ends the command at `&&` and `||` and takes `<` and `>`
+            // for redirections. So only what cannot fail in either shell is followed.
+            Token::Word { variable, .. } if condition => {
+                if empty && raw == "]]" || names_end {
+                    return false;
+                }
+                by_variable |= variable;
+                (empty, condition) = (false, raw != "]]");
+                closed = !condition;
+            }
+            _ if condition => {
+                if empty || !matches!(raw, "&&" | "||" | "<" | ">") {
+                    return false;
+                }
+                // For `dash` a list as any other: `a || [[ b && c ]]` can run `c`.
+                if raw == "&&" {
+                    ending = Ending::Other;
+                }
+                empty = true;
+            }
             Token::Word { .. } if target => target = false,
             Token::Unknown => return false,
             Token::Word { .. } if closed => return false,
             _ if target => return false,
             Token::Redirect => {
+                // Behind a `;`, as below.
                 if start && ending == Ending::Echo {
-                    ending = Ending::Other;
+                    ending = Ending::Open;
                 }
                 (target, empty) = (true, false);
             }
             Token::Next { .. } if empty => return false,
             Token::Next { .. } => {
-                // Behind a `;` at the end nothing follows.
-                if raw != ";" {
-                    ending = ending.after(raw, depth == 0 && can_fail);
-                }
-                (start, empty, closed) = (true, true, false);
+                ending = ending.after(raw, depth == 0 && can_fail, Dialect::Sh);
+                (start, empty, closed, by_command) = (true, true, false, false);
             }
             Token::Open if !empty => return false,
             Token::Open => (depth, ending) = (depth + 1, Ending::Other),
             Token::Close if depth == 0 => return false,
-            Token::Close => (depth, empty, closed) = (depth - 1, false, true),
+            Token::Close => (depth, empty, closed, ended) = (depth - 1, false, true, true),
             Token::Word { .. } if !start => {}
             Token::Word {
                 text,
@@ -961,30 +1007,56 @@ fn ends_in_echo(command: &str) -> bool {
                 variable,
             } => {
                 let word = text.as_str();
-                let open = ending == Ending::Open && depth == 0;
-                (empty, ending) = (false, Ending::Other);
+                // What it is when only `echo` can still follow. Behind the `;` of `|| echo x;` it
+                // depends on the next command.
+                let open = match ending {
+                    Ending::Echo => Ending::Open,
+                    ending => ending,
+                };
+                empty = false;
+                if ending != Ending::Skipped {
+                    ending = Ending::Other;
+                }
                 match kind(word, quoted, Dialect::Sh) {
                     Kind::Prefix => {
+                        if word != "!" {
+                            ending = Ending::Other;
+                        }
                         depth += u32::from(matches!(word, "{" | "if" | "while" | "until"));
                         empty = true;
                     }
-                    Kind::Assignment => {}
-                    _ if variable || ENDS.contains(&word) => return false,
-                    Kind::Unknown | Kind::Condition => return false,
+                    Kind::Assignment => {
+                        // Setting one of these can fail: some shells then do not run the command.
+                        let name = word.split('=').next().unwrap_or_default();
+                        let fixed = name.starts_with("BASH")
+                            || matches!(name, "EUID" | "FUNCNAME" | "GROUPS" | "OPTIND")
+                            || matches!(name, "PPID" | "SHELLOPTS" | "UID");
+                        // `"A=1"` is the name of a program too.
+                        if !fixed && !by_command && super::programs::is_assignment(raw) {
+                            ending = open;
+                        }
+                    }
+                    _ if ENDS.contains(&word) => return false,
+                    Kind::Unknown => return false,
+                    Kind::Condition => {
+                        (condition, empty, start, can_fail) = (true, true, false, true)
+                    }
+                    _ if variable => (by_variable, start, can_fail) = (true, false, true),
+                    _ if word == "command" => (by_command, ending) = (true, open),
                     // The command follows, also behind options.
-                    _ if matches!(word, "command" | "time") || word.starts_with('-') => {}
+                    _ if word == "time" || word.starts_with('-') => {}
                     Kind::Builtin if matches!(word, "for" | "select") => {
-                        (depth, start) = (depth + 1, false);
+                        (depth, start, ending) = (depth + 1, false, Ending::Other);
                     }
                     Kind::Builtin if matches!(word, "}" | "fi" | "done") => {
                         if depth == 0 {
                             return false;
                         }
-                        (depth, closed) = (depth - 1, true);
+                        (depth, closed, ended) = (depth - 1, true, true);
                     }
                     Kind::Builtin if word == "echo" => {
                         start = false;
-                        if open {
+                        if open == Ending::Open {
                             ending = Ending::Echo;
                         }
                     }
@@ -993,7 +1065,8 @@ fn ends_in_echo(command: &str) -> bool {
             }
         }
     }
-    ending == Ending::Echo && depth == 0 && !target
+    let echoed = ending == Ending::Echo || ending == Ending::Skipped && !empty;
+    echoed && depth == 0 && !target && !condition && !(by_variable && names_end)
 }
 
 /// Whether `command` of `sh` ends with a single `&`, also behind a part that is not read here.
@@ -1124,9 +1197,17 @@ fn read_in(
     // cmd only: why the result of a command that can fail was dropped, whether none can since the
     // last single `&`, and whether an `exit` was read, which can end the line before them.
     let (mut dropped, mut passes, mut exits) = (None, true, false);
-    // cmd only: how it ends, whether the last operator was `&&` or `|`, and whether a `@` followed
-    // one. That `@` holds the rest of the line: `a && @b || echo x` is `a && (b || echo x)`.
+    // cmd only: how it ends, whether what stands before the last `&&` can fail, and whether a `@`
+    // followed that `&&`, also in a pipe. That `@` holds the rest of the line: `a && @b || echo x`
+    // is `a && (b || echo x)`.
     let (mut ending, mut tied, mut held) = (Ending::Other, false, false);
+    // cmd only: the last operator, and whether a redirection came before the name of the command.
+    // cmd takes a `@` behind one for a part of the name.
+    let (mut operator, mut redirected) = ("", false);
+    // cmd only: cmd may not find this command, as `>nul @echo x` or `echo)`, and there was one that
+    // makes it uncertain whether a later `echo` runs, because in a pipe it ends the line. Less is
+    // refused then, above all where a `@` came behind an `&&` or `|`.
+    let (mut absent, mut doubt, mut marked) = (false, false, false);
     // cmd only: whether a failure can decide in spite of `dropped`, also for the groups around this
     // one, whether that is certain, and whether the last token was an operator.
     let (mut chain, mut around, mut certain) = (Chain::NEW, Vec::new(), true);
@@ -1334,27 +1415,45 @@ fn read_in(
         }
         // With an empty variable the word can be `(`, `rem` or `exit`, which change the rest.
         certain &= !(begins && raw.contains('%'));
+        // Outside a group, `echo)` is no command of cmd, but `echo.)` is one.
+        let missing =
+            result == Outcome::Echo && depth == 0 && rest[raw.len()..].starts_with(')') && {
+                let name = raw.trim_start_matches(|c| c == '@' || separates(c));
+                name.replace('^', "").eq_ignore_ascii_case("echo")
+            };
         if begins && !unsure {
             chain.last |= match result {
                 // The commands of cmd, `start` and another `cmd` can report success in any case.
                 Outcome::Other => !names_command(raw) && cmd_arguments(raw).is_none(),
-                // Outside a group, `echo)` is no command of cmd, but `echo.)` is one.
-                Outcome::Echo => {
-                    let name = raw.trim_start_matches(|c| c == '@' || separates(c));
-                    depth == 0
-                        && name.replace('^', "").eq_ignore_ascii_case("echo")
-                        && rest[raw.len()..].starts_with(')')
-                }
+                Outcome::Echo => missing,
                 _ => false,
             };
         }
         let outside = depth == 0 && mode != Mode::Block;
-        held |= begins && outside && tied && raw.trim_start_matches(separates).starts_with('@');
+        let name = raw.trim_start_matches(separates);
+        if begins && outside && name.starts_with('@') {
+            // What a `@` behind `|` holds is written anew for another cmd: `>nul @b` becomes `@b >nul`.
+            held |= tied && (marked || !redirected);
+            marked |= matches!(operator, "&&" | "|");
+        }
+        if begins {
+            let name = name.trim_start_matches(|c| !redirected && (c == '@' || separates(c)));
+            let part = name.trim_start_matches('^').starts_with('@');
+            // In a pipe cmd does not know `rem/x` either.
+            absent |= part || missing || result == Outcome::Remark || quotes_command(raw);
+            let echo = result == Outcome::Echo && !missing;
+            doubt |= absent && (echo || operator == "|");
+        }
         if can_fail || result == Outcome::Echo {
-            // `echo)` is no command of cmd.
-            let named = !rest[raw.len()..].starts_with(')');
-            let echo = !can_fail && named && outside && !held && ending == Ending::Open;
-            ending = if echo { Ending::Echo } else { Ending::Other };
+            let closed = rest[raw.len()..].starts_with(')');
+            ending = match ending {
+                Ending::Skipped if outside => Ending::Skipped,
+                Ending::Open if can_fail || missing || held || !outside => Ending::Other,
+                Ending::Open if doubt && (marked || closed) => Ending::Other,
+                Ending::Open if doubt => Ending::Unsure,
+                Ending::Open => Ending::Echo,
+                _ => Ending::Other,
+            };
         }
         match token {
             Token::Unknown => {
@@ -1370,19 +1469,33 @@ fn read_in(
                 reading.partial = true;
                 break;
             }
-            Token::Redirect => target = true,
+            Token::Redirect => {
+                target = true;
+                redirected |= start && !unsure;
+            }
             Token::Next { and } => {
                 if moved && !and && cmd {
                     dir = None;
                 }
                 // Without a command before the operator, cmd refuses the line.
-                ending = ending.after(raw, !start && !target && !passes);
-                tied = and || raw == "|";
+                if start && ending == Ending::Skipped {
+                    ending = Ending::Other;
+                }
+                ending = ending.after(raw, !start && !target && !passes, dialect);
+                tied = match raw {
+                    // Behind `|| echo x &&` nothing before it can fail.
+                    _ if !outside => tied,
+                    "&&" => ending != Ending::Open,
+                    "|" => tied,
+                    _ => false,
+                };
                 chain = chain.after(raw);
                 // cmd reads only the first line.
                 certain &= raw != "\n";
                 (start, target, changing, changed) = (true, false, false, None);
                 (called, unsure, named) = (false, false, false);
+                doubt |= absent && raw == "|";
+                (operator, redirected, absent) = (raw, false, false);
                 background = raw == "&";
                 // In a group, or behind an `if` or `for`, it drops only what stands there, and a
                 // failure before that can still decide: `tool && (echo a & echo b)`.
@@ -1399,6 +1512,9 @@ fn read_in(
                 mode = mode.unlisted();
             }
             Token::Open if start => {
+                if ending == Ending::Skipped {
+                    ending = Ending::Other;
+                }
                 around.push(std::mem::replace(&mut chain, Chain::NEW));
                 depth += 1;
                 unsure = false;
@@ -1688,10 +1804,11 @@ fn read_in(
         reading.partial = true;
     }
     reading.always_passes = if cmd {
-        let echoed = ending == Ending::Echo && !target;
+        let echoed =
+            matches!(ending, Ending::Echo | Ending::Unsure) || ending == Ending::Skipped && !start;
         dropped
             .filter(|_| passes && !(certain && depth == 0 && chain.can_fail()))
-            .or(echoed.then_some(Passes::Echoed))
+            .or((echoed && !target).then_some(Passes::Echoed))
             .filter(|_| !exits)
     } else if background || ends_in_background(command) {
         Some(Passes::Dropped)
@@ -3171,6 +3288,37 @@ mod tests {
             "tool || tool || echo x",
             "tool || echo x && echo y",
             "tool || echo x || echo y",
+            // What follows the last `||` never runs.
+            "tool || echo x || tool",
+            "tool || echo x || @tool",
+            "tool || echo x || >nul tool",
+            "tool || echo x || rem/x",
+            "tool || echo x || echo)",
+            "tool || echo x || tool | tool",
+            "tool || echo x || tool && tool",
+            "tool || echo x && echo y || tool",
+            "cmd /c \"tool || echo x || tool\"",
+            // This is text for `echo`.
+            "tool || echo.)",
+            "tool || echo;)",
+            "tool || echo )",
+            "tool || echo:) x",
+            "tool || @echo.)",
+            "tool || call echo.)",
+            "tool || echo.) || tool",
+            "tool || echo) || echo x",
+            // Here the failure of the first program does not decide, or the `@` holds nothing.
+            "tool || echo x && @echo y",
+            "tool || echo x && @tool || echo y",
+            "tool || echo x && echo y | @tool || echo z",
+            "tool | @tool || echo x",
+            "tool | @tool && tool || echo x",
+            "tool | @tool || echo x || tool",
+            "tool && >nul @tool || echo x",
+            "tool && 2>nul @tool || echo x",
+            "tool && ^@tool || echo x",
+            "tool || >nul @echo x",
+            "tool || ^@echo x || echo y",
             "(tool) || echo x",
             "(tool && tool) || echo x",
             "type x || echo x",
@@ -3190,8 +3338,9 @@ mod tests {
         assert!(error.to_string().contains("ends with `&`"));
         for command in [
             "tool || tool",
-            "tool || echo x || tool",
             "tool || echo x && tool",
+            "tool || echo x && @tool",
+            "tool || echo x || tool & tool",
             "tool || echo x & tool",
             "tool || echo x | tool",
             "tool || echo x | echo y",
@@ -3203,7 +3352,9 @@ mod tests {
             "tool || echo x && echo/?",
             "tool || \"echo\" x",
             "tool || echo.exe x",
+            "tool || echo)",
             "tool || echo) x",
+            "tool || e^cho)",
             "tool || %A% echo x",
             "tool \"|| echo x\"",
             "tool \"a\" \"|| echo x\"",
@@ -3222,9 +3373,32 @@ mod tests {
             "tool && ;@tool || echo x",
             "tool && @tool & tool || echo x",
             "tool && tool | @tool || echo x",
+            "tool | @tool && @tool || echo x",
+            "tool | @tool && >nul @tool || echo x",
+            "tool && (tool || tool) | @tool || echo x",
+            "tool || echo x && tool && @tool || echo y",
+            "tool && @>nul tool || echo x",
+            "tool && %A% @tool || echo x",
+            // Here cmd looks for a program `@echo`, or stops at one that it does not find.
+            "tool || >nul @echo x || tool",
+            "tool || >nul @echo.)",
+            "tool || @ >nul @echo.)",
+            "tool || ^@echo.)",
+            "tool || >nul @ echo.)",
+            "tool || echo x && >nul @echo y",
+            "tool | >nul @tool || echo x",
+            "tool && >nul @tool | tool || echo x",
+            "tool | @tool || >nul @echo x",
+            "tool || >nul @echo x && echo y || tool",
+            "tool || echo) | tool || echo x || tool",
+            "tool || rem/x | tool || echo.)",
+            "tool || \"echo\" x | tool || echo.)",
+            "cd sub && @tool || echo x",
             // Known limits: groups, `if` and `for`.
             "(tool || echo x)",
             "tool || (echo x)",
+            "tool || echo x || (tool)",
+            "tool || echo x || if exist x tool",
             "tool && (tool || echo x)",
             "if exist x tool || echo x",
             "if exist x (tool) else tool || echo x",
@@ -3237,6 +3411,8 @@ mod tests {
             "|| echo x",
             "tool || || echo x",
             "tool && || echo x",
+            "tool || echo x ||",
+            "tool || echo x || || tool",
             "tool || echo x &&",
             "tool || echo x >",
         ] {
@@ -3285,6 +3461,47 @@ mod tests {
             "if tool; then tool; fi || echo x",
             "for i in a b; do tool $i; done || echo x",
             "while tool; do tool; done; tool || echo x",
+            // What follows the last `||` never runs.
+            "tool || echo x || tool",
+            "tool || echo x || tool;",
+            "tool || echo x || tool | tool",
+            "tool || echo x || ! tool",
+            "tool || echo x || [[ -f x ]]",
+            "tool || echo x || A=1 tool",
+            "tool || echo x || $TOOL",
+            "tool || echo x || >log",
+            "tool || echo x || tool && echo y",
+            "tool || echo x || tool; echo y",
+            // The last list has only `echo` too.
+            "tool || echo x; echo y",
+            "tool || echo x; echo y; echo z",
+            "tool || echo x; >log echo y",
+            "tool || echo x; echo y || tool",
+            "tool || echo x; tool || echo y",
+            "tool || >log; echo x",
+            "tool || echo ${?}",
+            "tool || echo \"failed: ${?}\"",
+            "tool || LC_ALL=C echo x",
+            "tool || A=1 B=\"$C\" echo x",
+            "tool || A='1 2' echo x",
+            "tool || command echo x",
+            "tool || command command echo x",
+            "tool || LC_ALL=C command >&2 echo x",
+            "$TOOL x || echo x",
+            "\"$TOOL\" x || echo x",
+            "${TOOL:-make} x || echo x",
+            "./tool$EXT || echo x",
+            "$TOOL x || echo \"exit $?\"",
+            "[[ -f x ]] || echo x",
+            "[[ -f x && ! -f $y || a < b ]] || echo x",
+            "! [[ -f x ]] >log || echo x",
+            "if [[ -f x ]]; then tool; fi || echo x",
+            "{ (tool) } || echo x",
+            "{ { tool; } } || echo x",
+            "{ if tool; then tool; fi } || echo x",
+            "if (tool) then tool; fi || echo x",
+            "if (tool) then (tool) elif (tool) then (tool) else (tool) fi || echo x",
+            "while (tool) do tool; done || echo x",
         ] {
             let error = checked(command, root, Sh).expect_err(command).to_string();
             assert!(error.contains("Remove the `|| echo`"), "{command}: {error}");
@@ -3299,9 +3516,24 @@ mod tests {
             "tool || echo x; tool",
             "tool || echo x; >log",
             "tool || echo x && tool",
-            "tool || echo x || tool",
+            "tool || echo x || tool && tool",
+            "tool || echo x || tool; tool",
+            "tool || echo x || [[ -f x && -f y ]] || tool",
             "tool || echo x | tool",
             "tool || ! echo x",
+            "tool || echo x; ! echo y",
+            "tool || echo x; echo y && tool",
+            "tool || echo x; echo y | tool",
+            "tool || echo x; tool; echo y",
+            "tool || command -v echo",
+            "tool || command A=1 echo x",
+            "tool || \"A=1\" echo x",
+            "tool || A\\=1 echo x",
+            "tool || command ! echo x",
+            // Some shells do not run `echo` when the variable cannot be set.
+            "tool || UID=1 echo x",
+            "tool || OPTIND=x echo x",
+            "tool || BASH_ARGV=x echo x",
             "echo x || echo y",
             "tool \"|| echo x\"",
             "tool '|| echo x'",
@@ -3326,32 +3558,51 @@ mod tests {
             "tool \"${A:?}\" || echo x",
             "tool || echo ${A?not set}",
             "tool || echo \"$? ${A:?}\"",
+            "tool || echo ${??}",
+            "tool || A=${B:?} echo x",
+            "tool || command exit 1",
+            "tool || echo x || exit 1",
+            "tool && echo ok || exit 1",
+            "[ -f x ] || exit 1; tool",
+            "$A exit 1 || echo x",
+            "A=exit; tool; $A $? || echo x",
+            "for i in exit; do $i 1; done || echo x",
+            "${A:-exit} 1 || echo x",
+            "[[ -f x && exit ]] || echo x",
+            "[[ -n ${A:?} ]] || echo x",
             "if (cd sub && test -f bad) then exit 1; fi; tool || echo x",
             "if { tool; } then exit 1; fi; tool || echo x",
             "if (tool) >log then exit 1; fi; tool || echo x",
             "if if tool; then tool; fi then exit 1; fi; tool || echo x",
             "while (tool) do exit 1; done; tool || echo x",
             // Not read, or not certain.
-            "$TOOL x || echo x",
             "tool $(x) || echo x",
             "tool `x` || echo x",
             "tool || echo \"$(x)\"",
             "tool || $A echo x",
             "f() { tool; }; f || echo x",
             "case x in x) tool;; esac || echo x",
-            "[[ -f x ]] || echo x",
             "[[ -f x || echo x ]]",
+            "[[ -f x ]] y || echo x",
+            "[[ x =~ (a|b) ]] || echo x",
+            "[[ x || ]] || echo x",
+            "if [[ -f x ]] then exit 1; fi; tool || echo x",
             // Known limits: groups, `if` and loops.
             "(tool || echo x)",
             "tool || (echo x)",
             "{ tool || echo x; }",
             "tool || { echo x; }",
+            "tool || echo x || (tool)",
+            "tool; echo x",
             "if tool; then tool || echo x; fi",
             "if tool; then tool; else tool || echo x; fi",
             "for i in a; do tool || echo x; done",
             // sh refuses these itself.
             "|| echo x",
             "tool || || echo x",
+            "tool || echo x ||",
+            "(tool) } || echo x",
+            "(tool) then tool || echo x",
             "tool; ; tool || echo x",
             "(tool ||); echo x",
             "tool || echo x &&",
@@ -3521,6 +3772,14 @@ mod tests {
             "call check || echo x && echo y",
             "echo x && call check || echo x || echo y",
             "(call check) || echo x >nul",
+            "call check || echo x || call check",
+            "call check || echo x || call check && call check",
+            "call check || echo.)",
+            "call check || call echo.)",
+            "call check || echo x && @echo y",
+            "call check || echo x && @call check || echo y",
+            "call check | @call check || echo x",
+            "call check && >nul @call check || echo x",
             "cmd /c \"call check || echo x\"",
             "ver && @call check & echo x",
             "call check || @call check & echo x",
@@ -3549,6 +3808,10 @@ mod tests {
             "call check & \"rem\"/x",
             "call check & echo /?",
             "call check || echo /?",
+            "call check || echo)",
+            "call check || >nul @echo.)",
+            "call check || ^@echo.)",
+            "call check || echo x && >nul @echo y",
             "call check || (echo failed & exit /b 1)",
             "echo x && call check || (echo failed & exit /b 1)",
             "cmd /c \"call check || (echo failed & exit /b 1)\"",
@@ -3568,6 +3831,12 @@ mod tests {
             "cmd /c \"call check && (echo x & echo y)\"",
             "call check && @echo x || echo y",
             "call check && @call check & echo x",
+            "call check && @call check || echo x",
+            "call check && %SB_BLANK% @ver || echo x",
+            "call check && ver | @call check || echo x",
+            "call check || echo x && @call check",
+            "ver | @call check && @ver || echo x",
+            "call check || >nul @echo x || call check",
             "call check && @call check &",
             "call check && ;@@call check & @echo x",
             "call check && ver | @ver & echo x",
