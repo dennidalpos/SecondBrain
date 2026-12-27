@@ -5199,15 +5199,22 @@ fn orchestrate_lists_every_open_task_once_and_prints_the_guide() {
             .find(text)
             .unwrap_or_else(|| panic!("{text}: {guide}"))
     };
-    assert!(step("Prepare every task before delegating any") < step("Ask for the go-ahead"));
-    assert!(step("Ask for the go-ahead") < step("Start a new subagent"));
+    assert!(step("Ask everything at once") < step("Ask for the go-ahead"));
+    assert!(step("Ask for the go-ahead") < step("start_round"));
+    assert!(step("start_round") < step("Start a new subagent"));
+    assert!(step("Finish when every task") < step("propose at most 3 findings"));
     step("do a task of a few commands yourself");
-    step("Subagents run inside this chat");
+    step("Subagents do the task work inside this chat");
     step("Tell the owner when a subagent starts");
     step("never give a subagent a more capable one");
     step("Only one subagent writes at any time");
-    step("Do not create tasks for newly found work during the round");
-    step("ask the owner which findings become tasks");
+    step("run one heavy");
+    step("Do not run the full suite for each task");
+    step("push once. Do not wait for the checks on the server");
+    step("Delete the temporary files that the round created");
+    for case in ["task", "build", "data", "security"] {
+        step(&format!("- {case}: "));
+    }
     assert!(!guide.contains("Add newly found work as a task"), "{guide}");
     let reply = mcp::handle(
         &store,

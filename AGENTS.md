@@ -12,7 +12,7 @@ SecondBrain is a single Rust binary, `sb`, in `cli/`. Everything else in the rep
 - `.github/` also holds Dependabot, CODEOWNERS and the issue and pull request templates. The root holds `VERSION`, `CHANGELOG.md`, `CREDITS.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md` and `LICENSE`.
 
 ## Checks
-Run from `cli/` before every commit:
+Before every commit: `cargo fmt --check` and the targeted tests of the change. Before every push, once for all outgoing commits: clippy, the full test suite, cargo deny, typos, `sb check` and the security review. The commands, from `cli/`:
 - `cargo fmt --check`
 - `cargo clippy --locked --all-targets -- -D warnings`
 - `cargo test --locked`
@@ -22,7 +22,7 @@ Run `typos` from the repository root (settings in [_typos.toml](_typos.toml)). C
 
 After a change in `.github/scripts/`, also run `python .github/scripts/test_third_party_licenses.py` from the repository root.
 
-To save time the test suites can run side by side: build once with `cargo test --locked --no-run`, then start `cargo test --locked --test <suite>` for each file of `cli/tests/`, plus `--lib`, `--bins` and `--doc`, at most three at a time. `flow` and `run` take the longest, so start them first. Set `TMP` and `TEMP` (`TMPDIR` on Unix) to an empty private folder for the run: when another program deletes recent folders in the shared temporary folder, tests fail with messages such as "is not inside a Git repository" or "SecondBrain is not set up". Unit tests and integration suites remove the folders of passing tests and keep those of failing ones for inspection. Do not change a source file while the suites run: the next one starts a new build, which on Windows stops with "failed to remove file" because a running test holds `sb.exe`. Run the suites on Windows and in WSL one after the other, because under the load of both a test with a short time limit can fail. Read the result of every suite before the commit, in a step of its own.
+To save time the test suites can run side by side: build once with `cargo test --locked --no-run`, then start `cargo test --locked --test <suite>` for each file of `cli/tests/`, plus `--lib`, `--bins` and `--doc`, at most three at a time. `flow` and `run` take the longest, so start them first. Set `TMP` and `TEMP` (`TMPDIR` on Unix) to an empty private folder for the run: when another program deletes recent folders in the shared temporary folder, tests fail with messages such as "is not inside a Git repository" or "SecondBrain is not set up". Unit tests and integration suites remove the folders of passing tests and keep those of failing ones for inspection. Do not change a source file while the suites run: the next one starts a new build, which on Windows stops with "failed to remove file" because a running test holds `sb.exe`. Run the suites on Windows and in WSL one after the other, because under the load of both a test with a short time limit can fail. Read the result of every suite before the push, in a step of its own.
 
 Code and tests under `cfg(unix)` are not compiled on Windows. When a change touches them, run the suites on Linux before the push if a Linux system with Rust is at hand, for example in WSL: copy the files Git knows and the new ones to a folder of the Linux file system, take the suites from the files of `cli/tests/` instead of a fixed list, and set `CARGO_TARGET_DIR`, `TMPDIR` and, for the test programs, `HOME` to folders of their own. Otherwise say that this part is checked only by CI. macOS is always left to CI.
 
@@ -98,7 +98,7 @@ When reviewing a change here, also check: files are written with `store::write_a
 ## Security
 - No secrets, personal paths, client names or dossier content in the repository.
 - Commits, pushes, tags and publication need the owner's specific authorization.
-- Before every commit or push you perform for the owner, run a fresh security review using the `security-review` skill. For a commit, review the staged diff and intended commit message. For a push, review every outgoing commit and ref against the intended destination. Repeat the review if the staged changes, outgoing refs or destination change.
+- Before every push you perform for the owner, run a fresh security review using the `security-review` skill. Review every outgoing commit, its message and ref against the intended destination. Repeat the review if the outgoing commits, refs or destination change.
 - Report security findings with their severity, location and impact. If the review or a security check finds a problem, ask the owner how to proceed. Use a structured question when available and give concrete options with a recommendation. Wait for the owner's decision before applying a fix, accepting a risk, committing or pushing.
 
 <!-- secondbrain:begin -->

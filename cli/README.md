@@ -138,17 +138,18 @@ In a connected chat, ask the agent to run task 7 or work through the next 3 elig
 
 ### Coordinate all open tasks from a chat
 
-Ask the agent in the chat to run `sb orchestrate`. It prints the open tasks in four groups (ready, to prepare, claimed, waiting) and the instructions that make that agent the coordinator:
+Ask the agent in the chat to run `sb orchestrate`. It prints the open tasks in four groups (ready, to prepare, claimed, waiting) and the instructions that make that agent the team leader for them:
 
-1. It analyzes every open task and asks you all outstanding questions and authorizations together, then saves the handoffs.
-2. It shows the order, the model for each task, the tasks it will do itself and what is left out, and waits for your go-ahead.
-3. It delegates one writing task at a time to a new subagent, checks the diff and runs the checks again. A task of a few commands it may do itself, if the go-ahead named it, with the same claim, checks and closing. Read-only research and reviews may run in parallel.
-4. With your authorization it makes one local commit per verified task on the current branch. Tasks that turn out to need you are put on hold.
-5. It creates no tasks on its own. Work found along the way is noted in the task where it came up and listed in the final report, and only the findings you approve become tasks. Splitting a large task also needs your approval.
+1. It analyzes every open task and asks you all questions together: the goal of the round in one sentence, what each task needs, and the authorizations. It orders the tasks by the goal and names those that do not serve it.
+2. It shows the order, the model for each task, the tasks it will do itself and what is left out, and waits for your go-ahead. Then it opens a [round](#findings-and-rounds), which closes the list of tasks.
+3. It gives one writing task at a time to a new subagent, with the files, the limits and the exact tests, follows it, reads the diff and runs the final targeted check once. A task of a few commands it may do itself, if the go-ahead named it. It runs one heavy job at a time.
+4. With your authorization it makes one local commit per task on the current branch. Technical details it decides alone and notes; a task with a doubt about scope, cost or deletions is set aside and you are asked at the end.
+5. What it finds along the way is stored as a finding and left alone. Only four cases interrupt the work: the task cannot be completed, the build is broken, data is lost, or the round introduced a security hole.
+6. When every task is done or waits for you, it runs the full checks and a security review once, pushes once if you authorized it, without waiting for the checks on the server, deletes the temporary files of the round and closes it. The report proposes at most 3 findings; the others stay stored.
 
 The subagents run inside the same chat. They are not separate sessions, so the client's session list does not show them; the agent tells you when each one starts and what came of it.
 
-Subagents use lighter models where the work allows it and never one above the coordinator's. This is an instruction to the agent: `sb` does not see which model a chat or its subagents use, so it cannot enforce it. The command only reads and starts no process. For fresh agent processes on a branch of their own, with the model fixed on the command line, use [`sb run`](../COMMANDS.md). The same instructions are in `sb guide orchestrate` and MCP `get_guide` with `topic: "orchestrate"`.
+Subagents use lighter models where the work allows it and never one above the coordinator's. This is an instruction to the agent: `sb` does not see which model a chat or its subagents use, so it cannot enforce it. `sb` starts no process for it. For fresh agent processes on a branch of their own, with the model fixed on the command line, use [`sb run`](../COMMANDS.md). The same instructions are in `sb guide orchestrate` and MCP `get_guide` with `topic: "orchestrate"`.
 
 ### Findings and rounds
 

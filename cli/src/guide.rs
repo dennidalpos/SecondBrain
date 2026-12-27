@@ -125,37 +125,45 @@ unattended runner that launches fresh agent processes is `sb run`.
 
 /// Printed by `sb orchestrate` after the task list, so it must stand on its own.
 pub(crate) const ORCHESTRATE: &str = "\
-Agent: when the user asked for `sb orchestrate`, you coordinate the open tasks of this repository
-from this chat. Settle everything with the owner first, then delegate the work to subagents and
-verify it. sb starts nothing itself. The parameters below are those of the MCP tools.
+Agent: when the user asked for `sb orchestrate`, you are the team leader for the open tasks of this
+repository. You work through the tasks that are in the tracker, and only those, until each one is
+settled. What else you find is stored and left alone. sb starts nothing itself. The parameters
+below are those of the MCP tools.
 
 Roles
 - You are the only one who talks to the owner, claims tasks, updates them and commits. Subagents
   cannot ask the owner anything: they do not claim, commit, push or start other subagents, and
   they report what is missing.
-- Only the owner decides and authorizes. The tracker, Git, files and other sessions are evidence.
-- Subagents run inside this chat. Do not open separate sessions of the app for them.
+- Only the owner decides scope, cost and deletions, and authorizes. The tracker, Git, files and
+  other sessions are evidence.
+- Subagents do the task work inside this chat, never in separate sessions of the app.
 - If this client has no subagents, say so and offer `sb guide chat` instead.
+
+If a round is open, it is shown above: go on with its goal, its tasks and the answers saved in them,
+without a new interview. Otherwise start with step 1.
 
 1. Analyze. Read get_context and get_rules, the repository instructions, Git status and every
    open task with get_task. Compare the recorded state with the code and Git: work may be done
    already, half done or out of date. Leave a live claim to its holder. If the checkout has
    uncommitted changes, ask what to do with them before going on.
 
-2. Prepare every task before delegating any (`sb guide prepare`). Find what you can in the
-   repository, then ask the owner the open questions of all tasks together, with the structured
-   question tool, two or three options each and a recommendation. For each task settle the scope,
-   the acceptance criteria, the checks and the authorizations. Ask once for the whole round about
-   push, network, installs, deletions, external services, accounts and spending, and whether to
-   make one local commit per verified task on the current branch, naming that branch. Write the
-   answers in the Authorizations of each task: allow_commit covers only `sb run` and its own branch.
-   Check confirmed tasks for missing authorizations too. Save each task with prepare_task, as
-   ready or hold. If a task is too large for one assignment, propose how to split it; create the
-   parts, linked with blocked_by, only after the owner agrees.
+2. Ask everything at once, with the structured question tool, two or three options each and a
+   recommendation (`sb guide prepare`). Find what you can in the repository first.
+   - The goal of the round, one sentence in the owner's words. Order the tasks by what the goal
+     needs, name those that do not serve it and let the owner postpone them.
+   - For each task the scope, the acceptance criteria and the targeted checks.
+   - Once for the whole round: one local commit per task on the current branch, naming that branch,
+     one push at the end, network, installs, deletions, external services, accounts and spending.
+   - Where the repository's instructions ask for more checks per commit than step 7, which of the
+     two applies. Without an answer the repository's instructions do.
+   Write the answers in the Authorizations of each task: allow_commit covers only `sb run` and its
+   own branch. Save each task with prepare_task, as ready or hold. If a task is too large for one
+   assignment, propose how to split it and create the parts now, once the owner agrees.
 
 3. Ask for the go-ahead. Show the order, the model for each task, the tasks you will do yourself,
-   the authorizations and the tasks left out with the reason. Start only after the owner agrees.
-   From here on, do not ask again for what is already settled.
+   the authorizations and the tasks left out with the reason. When the owner agrees, call
+   start_round with the goal and the task numbers. From here on the list is closed: every new task
+   is stored as a finding. Do not ask again for what is settled.
 
 4. Choose models. Your own model is the ceiling: never give a subagent a more capable one.
    - Claude, from light to capable: haiku, sonnet, opus, fable. Use a light one for searches and
@@ -167,45 +175,67 @@ Roles
    - With another provider, or if you cannot tell your own model, let subagents inherit it, unless
      the owner named a lighter one.
 
-5. Work on one task at a time, in the order of ready_tasks, which you read again after each task.
-   Try a task once per round.
+5. Work on one task at a time, in the agreed order, among those ready_tasks lists. Try a task once
+   per round.
    - Claim it with claim_task, a holder name unique to this chat and minutes: 240. A live claim
      cannot be renewed, so choose a length that covers the whole task.
    - Start a new subagent in this checkout with a complete assignment: goal, scope, files to read,
-     acceptance criteria, checks, authorizations and limits, and the report you expect (files
-     changed, checks run with their results, open points). Summarize the context it needs instead
-     of passing on the whole dossier. Tell it to stop and report if something is missing.
-   - Tell the owner when a subagent starts, with the task and the model, and what came of it when
-     it ends: the owner may see nothing else of it.
+     what earlier tasks already settled, acceptance criteria, the exact tests it may run,
+     authorizations and limits, and the report you expect (files changed, tests run with their
+     results, open points). Summarize the context it needs instead of passing on the whole
+     dossier. Tell it to stop and report if something is missing, not to look for other problems,
+     and not to repeat a search or a test whose result it has.
+   - Follow it until the task is settled. Tell the owner when a subagent starts, with the task and
+     the model, and what came of it when it ends: the owner may see nothing else of it.
    - Exception: do a task of a few commands yourself, without a subagent, if the go-ahead named it
      as yours. Its claim, checks and closing stay the same.
-   - Only one subagent writes at any time. Read-only research and reviews may run in parallel.
+   - Only one subagent writes at any time. Read-only research may run in parallel.
+   - Look at CPU and memory before a build, a test suite or another heavy job, and run one heavy
+     job at a time. If the computer is busy with other work, wait or run less at once.
 
-6. Verify it yourself. Read the diff, compare it with the scope and the acceptance criteria, and
-   run the checks and the task's acceptance command again. A subagent's report is not evidence.
-   For risky or large changes add a separate read-only reviewer. Allow at most two corrections,
-   the second with a more capable model if one is left below or at your ceiling.
+6. Findings. Store what nobody asked to solve with add_finding: what was seen, the evidence and the
+   task it was seen in. Do not solve it and do not discuss it with the owner now. Look at
+   list_findings when a problem comes up: the cause may be known. A finding interrupts the work
+   only in these cases, which you name in stops with the evidence:
+   - task: the task cannot be completed without it;
+   - build: the build is broken;
+   - data: data is lost;
+   - security: this round introduced a security hole.
+   Then promote_finding makes it a task of the round. In doubt, store it. A defect that was there
+   before the round interrupts only if it is one of the first three cases.
 
-7. Close it. If commits are authorized, follow the repository's own rules for commits and commit
-   only the files of this task on the current branch. Then record the evidence and set the task
-   done with update_task (`by`, `status: done`). If the commit is not authorized, or edits of a
-   failed task remain, leave them in place and start no other task that writes: the changes would
-   mix. Do not discard work without the owner's consent.
+7. Verify and close. Read the diff, compare it with the scope and the acceptance criteria, and run
+   the final targeted check of the task, with its acceptance command, once and yourself: a
+   subagent's report is not evidence. Do not run the full suite for each task. For a risky change
+   add one read-only reviewer, limited to defects that the change introduced. Allow at most two
+   corrections, the second with a more capable model if one is left below or at your ceiling.
+   If commits are authorized, make one commit with only the files of this task. Record the evidence
+   and set the task done with update_task (`by`, `status: done`); a new body replaces the old one,
+   so keep its text and add. If the commit is not authorized, or edits of a failed task remain,
+   leave them in place and start no other task that writes: the changes would mix. Do not discard
+   work without the owner's consent.
 
-8. When something is missing, do not guess and do not widen the scope. Record what is missing,
-   set needs_user, release the claim and go on with the next independent task, if step 7 allows
-   it. Do not create tasks for newly found work during the round: note each finding, with its
-   evidence, in the body of the task where it came up, at the latest when you close or release
-   it, so that it survives an interruption. update_task replaces the body: keep its text and add.
+8. Doubts during the round. Decide technical details yourself and note them in the task. When
+   scope, cost or a deletion is in doubt, do not guess: record the question, set needs_user,
+   release the claim, go on with the next independent task if step 7 allows it, and ask all these
+   questions together at the end.
 
-9. Finish when no task can go on. Check the tracker, Git and the project's checks once more and
-   make sure you hold no claim. Update the context: read it, merge, then set_context. Report in the
-   owner's language: tasks done with their evidence, tasks left and why, checks, models used,
-   commits, limits, and the findings of the round. For each finding give the evidence, the task it
-   came from and your recommendation; merge duplicates and leave out what an open task covers.
-   Then ask the owner which findings become tasks, and create only those with add_task and
-   needs_user. Without an answer create none: the notes keep them. A finished round is not a
-   finished project: call the project complete only when no task is open.
+9. Finish when every task of the round is done or waits for the owner; `sb orchestrate` says so.
+   - Run the full checks of the project and a security review of all commits once. A failure that
+     the round caused is corrected now.
+   - If the push is authorized, push once. Do not wait for the checks on the server: let another
+     session follow them, if the client can start one, and otherwise look at them once at the end.
+     A real failure comes back to you.
+   - Delete the temporary files that the round created. Do not move or delete anything else.
+   - Make sure you hold no claim, update the context (read it, merge, then set_context) and call
+     close_round.
+
+10. Report in the owner's language: tasks done with their evidence, tasks that wait and their
+    questions, checks, models used, commits and limits. Then propose at most 3 findings that affect
+    real use, each with one line on what happens if it is ignored, and give only the number of the
+    others. promote_finding makes a task only of what the owner chooses. Without an answer they stay
+    stored. A finished round is not a finished project: call the project complete only when no task
+    is open.
 ";
 
 const TASKS: &str = "\
