@@ -1197,8 +1197,8 @@ fn read_in(
     // cmd only: why the result of a command that can fail was dropped, whether none can since the
     // last single `&`, and whether an `exit` was read, which can end the line before them.
     let (mut dropped, mut passes, mut exits) = (None, true, false);
-    // cmd only: how it ends, whether what stands before the last `&&` can fail, and whether a `@`
-    // followed that `&&`, also in a pipe. That `@` holds the rest of the line: `a && @b || echo x`
+    // cmd only: how it ends, whether the last operator was `&&`, but not the one of `|| echo x &&`,
+    // and whether a `@` followed that `&&`, also in a pipe. That `@` holds the rest of the line: `a && @b || echo x`
     // is `a && (b || echo x)`.
     let (mut ending, mut tied, mut held) = (Ending::Other, false, false);
     // cmd only: the last operator, and whether a redirection came before the name of the command.
@@ -1413,8 +1413,9 @@ fn read_in(
         if first && raw.trim_start_matches(separates).starts_with('@') {
             chain = chain.hold();
         }
-        // With an empty variable the word can be `(`, `rem` or `exit`, which change the rest.
-        certain &= !(begins && raw.contains('%'));
+        // With an empty variable the word can be `(`, `rem` or `exit`, which change the rest. A `:`
+        // makes the rest of the line a label.
+        certain &= !(begins && (raw.contains('%') || is_label(raw)));
         // Outside a group, `echo)` is no command of cmd, but `echo.)` is one.
         let missing =
             result == Outcome::Echo && depth == 0 && rest[raw.len()..].starts_with(')') && {
@@ -1424,7 +1425,10 @@ fn read_in(
         if begins && !unsure {
             chain.last |= match result {
                 // The commands of cmd, `start` and another `cmd` can report success in any case.
-                Outcome::Other => !names_command(raw) && cmd_arguments(raw).is_none(),
+                // So can `echo[x`, where `names_command` sees none of them.
+                Outcome::Other => {
+                    !names_command(raw) && cmd_arguments(raw).is_none() && !raw.contains(['[', ']'])
+                }
                 Outcome::Echo => missing,
                 _ => false,
             };
@@ -1743,7 +1747,10 @@ fn read_in(
                         start = false;
                         mode = mode.unlisted();
                     }
-                    Kind::Comment => break,
+                    Kind::Comment => {
+                        start = false;
+                        break;
+                    }
                     Kind::Condition => condition = true,
                     Kind::ChangeFolder => {
                         (start, changing, moved) = (false, true, true);
@@ -1861,6 +1868,13 @@ fn names_command(raw: &str) -> bool {
                 Kind::Program | Kind::Unknown
             )
     })
+}
+
+/// Whether the command that starts with the word `raw` is a label of cmd.
+fn is_label(raw: &str) -> bool {
+    let name = raw.replace(['"', '^'], "");
+    name.trim_start_matches(|c| c == '@' || separates(c))
+        .starts_with(':')
 }
 
 /// Whether the program can still follow the word `raw` of cmd: it is `call`, or nothing is left of
@@ -3106,6 +3120,11 @@ mod tests {
             "ver && @tool & echo x",
             "cd sub && @tool & echo x",
             "start tool && @tool & echo x",
+            "echo[x && @tool & echo y",
+            "ver]x && @tool & echo y",
+            ":x && @tool & echo y",
+            "@:x && @tool & echo y",
+            "tool & :x & echo)",
             "cmd /c tool && @tool & echo x",
             "%A% tool && @tool & echo x",
             "%A%(tool && @tool) & echo x",
@@ -3293,6 +3312,7 @@ mod tests {
             "tool || echo x || @tool",
             "tool || echo x || >nul tool",
             "tool || echo x || rem/x",
+            "tool || echo x || rem y",
             "tool || echo x || echo)",
             "tool || echo x || tool | tool",
             "tool || echo x || tool && tool",
@@ -3720,6 +3740,8 @@ mod tests {
             ("%SB_BLANK%\"check\" x", (Some(0), true)),
             ("cmd /k cmd /c exit 3", (Some(0), false)),
             ("call @check", (Some(0), false)),
+            // The `:` makes the rest of the line a label.
+            (":x && @call check & echo y", (Some(0), false)),
             ("call ^(check)", (Some(0), false)),
             ("call >nul (check)", (Some(0), false)),
             ("cmd /c call @check", (Some(0), false)),
@@ -3782,6 +3804,9 @@ mod tests {
             "call check && >nul @call check || echo x",
             "cmd /c \"call check || echo x\"",
             "ver && @call check & echo x",
+            "echo[x && @call check & echo y",
+            "call check & :x & echo)",
+            "call check || echo x || rem y",
             "call check || @call check & echo x",
             "call check | @call check & echo x",
             "call check | echo x && @call check & echo y",
