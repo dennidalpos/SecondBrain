@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-27
+
 ### Security
 - `sb check` also compares files and messages with the lines of at least 60 characters in the bodies of open, done and archived tasks. Before, text copied from a task body was not reported. Private rules and the text of the sources are still not compared.
 
