@@ -588,9 +588,14 @@ fn command_line(rest: &str, group: bool) -> Line {
             // `2>&1` goes on.
             '&' if !quoted && !matches!(last, '<' | '>') => break end,
             ')' if !quoted && group => break end,
-            '<' | '>' if !quoted && let Some(length) = target_length(chars.as_str()) => {
-                let (target, after) = chars.as_str().split_at(length);
+            '<' | '>' if !quoted => {
                 text.push(c);
+                let Some(length) = target_length(chars.as_str()) else {
+                    arguments.push(c);
+                    last = c;
+                    continue;
+                };
+                let (target, after) = chars.as_str().split_at(length);
                 text.push_str(target);
                 arguments.push_str(&" ".repeat(1 + length));
                 chars = after.chars();
