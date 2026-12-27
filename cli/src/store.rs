@@ -11,6 +11,7 @@
 //!     decisions.md                one dated line per durable decision
 //!     tasks/0012-fix-login.md     one file per task
 //!     tasks-archive/              done tasks moved by `sb task archive`
+//!     findings/                   problems seen along the way, numbered like tasks
 //!     decisions-archive.md        old decisions moved by `sb task archive`
 //! ```
 
@@ -1118,14 +1119,16 @@ impl Dossier {
         self.tasks()?
             .into_iter()
             .find(|t| t.id == id)
-            .ok_or_else(|| anyhow!("no task #{id} in {}", self.meta.identity))
+            .ok_or_else(|| self.no_task(id))
     }
 
     pub fn next_id(&self) -> Result<u32> {
         let archived = self.archived_tasks()?;
+        let findings = self.findings()?;
         self.tasks()?
             .iter()
             .chain(&archived)
+            .chain(&findings)
             .map(|t| t.id)
             .max()
             .unwrap_or(0)
@@ -1210,6 +1213,13 @@ impl Dossier {
                 .with_context(|| format!("moving {} out of the archive", path.display()))?;
             restored.push((task.id, task.title.clone()));
         }
+        // One machine can make a task a finding while the other one uses it as a blocker.
+        while let Some((path, task)) =
+            needed_findings(&self.task_files()?, self.finding_files()?).pop()
+        {
+            self.renamed(&path, self.tasks_dir())?;
+            restored.push((task.id, task.title));
+        }
         Ok(restored)
     }
 
@@ -1219,6 +1229,8 @@ impl Dossier {
     fn renumber_duplicates(&self) -> Result<Vec<(u32, u32, String)>> {
         let mut files = self.task_files()?;
         files.sort_by(|(pa, a), (pb, b)| (a.id, &a.created, pa).cmp(&(b.id, &b.created, pb)));
+        // After the tasks, so that a task keeps its number and the finding gets a new one.
+        files.extend(self.finding_files()?);
         let archived = self.archived_tasks()?;
         let duplicates = duplicate_numbers(&files, &archived);
         if duplicates.is_empty() {
@@ -1297,6 +1309,17 @@ impl Dossier {
         title: &str,
         configure: impl FnOnce(&mut Task) -> Result<()>,
     ) -> Result<Task> {
+        Ok(self.create_task(title, configure)?.0)
+    }
+
+    /// Creates a task, or stores it as a finding while a round is open: the list of a round is
+    /// closed for everyone, because sb cannot tell its owner from an agent in a terminal. True
+    /// when it was stored as a finding.
+    pub fn create_task(
+        &self,
+        title: &str,
+        configure: impl FnOnce(&mut Task) -> Result<()>,
+    ) -> Result<(Task, bool)> {
         if title.trim().is_empty() {
             bail!("the task title is empty");
         }
@@ -1309,8 +1332,13 @@ impl Dossier {
             configure(&mut task)?;
             validate_blockers(&tasks, id, &task.blocked_by)?;
             bind_blockers(&mut task, &tasks)?;
-            self.save_task_locked(&task)?;
-            Ok(task)
+            let stored = self.round()?.is_some();
+            if stored {
+                self.store_finding_locked(&task)?;
+            } else {
+                self.save_task_locked(&task)?;
+            }
+            Ok((task, stored))
         })
     }
 
@@ -1324,7 +1352,7 @@ impl Dossier {
             let original = tasks
                 .iter()
                 .find(|task| task.id == id)
-                .ok_or_else(|| anyhow!("no task #{id} in {}", self.meta.identity))?;
+                .ok_or_else(|| self.no_task(id))?;
             let mut task = original.clone();
             update(&mut task)?;
             if task.status == Status::Doing
@@ -1393,7 +1421,7 @@ impl Dossier {
                 .iter()
                 .find(|task| key.map_or(task.id == id, |key| task.key.as_deref() == Some(key)))
                 .cloned()
-                .ok_or_else(|| anyhow!("no task #{id} in {}", self.meta.identity))?;
+                .ok_or_else(|| self.no_task(id))?;
             if !is_ready(&t, &tasks, now) {
                 let why = if t.is_claimed(now) {
                     format!("held by {}", t.claimed_by.as_deref().unwrap_or("someone"))
@@ -1430,7 +1458,7 @@ impl Dossier {
                 .tasks()?
                 .into_iter()
                 .find(|t| t.id == id)
-                .ok_or_else(|| anyhow!("no task #{id} in {}", self.meta.identity))?;
+                .ok_or_else(|| self.no_task(id))?;
             if let Some(by) = by {
                 t.require_claim_by(by)?;
             }
@@ -1537,6 +1565,23 @@ pub(crate) fn needed_from_archive(
     needed
 }
 
+/// The findings that an open task depends on, which belong in `tasks/`.
+pub(crate) fn needed_findings(
+    files: &[(PathBuf, Task)],
+    findings: Vec<(PathBuf, Task)>,
+) -> Vec<(PathBuf, Task)> {
+    findings
+        .into_iter()
+        .filter(|(_, finding)| {
+            finding.key.as_ref().is_some_and(|key| {
+                files
+                    .iter()
+                    .any(|(_, t)| t.is_open() && t.blocker_keys.contains(key))
+            })
+        })
+        .collect()
+}
+
 /// The numbers that more than one task has, archived ones included.
 pub(crate) fn duplicate_numbers(files: &[(PathBuf, Task)], archived: &[Task]) -> HashSet<u32> {
     let mut seen: HashSet<u32> = archived.iter().map(|t| t.id).collect();
@@ -1607,7 +1652,7 @@ fn lock_dossier(tasks_dir: &Path) -> Result<fs::File> {
 }
 
 /// The task files in `dir`, sorted by id; a missing folder has none.
-fn task_files_in(dir: &Path) -> Result<Vec<(PathBuf, Task)>> {
+pub(crate) fn task_files_in(dir: &Path) -> Result<Vec<(PathBuf, Task)>> {
     let mut out = Vec::new();
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1673,7 +1718,7 @@ pub(crate) fn resolve_blocker_keys(
         .collect()
 }
 
-fn bind_blockers(task: &mut Task, tasks: &[Task]) -> Result<()> {
+pub(crate) fn bind_blockers(task: &mut Task, tasks: &[Task]) -> Result<()> {
     task.blocker_keys = task
         .blocked_by
         .iter()
@@ -1733,7 +1778,7 @@ fn would_cycle(all: &[Task], id: u32, blockers: &[u32]) -> Option<u32> {
     None
 }
 
-fn file_name(task: &Task) -> String {
+pub(crate) fn file_name(task: &Task) -> String {
     let mut slug = String::new();
     for c in task.title.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() {

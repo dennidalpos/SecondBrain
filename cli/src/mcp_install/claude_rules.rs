@@ -9,12 +9,15 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// Tools that grant authority (confirm a handoff or a commit, claim work, write files into a
-/// checkout, rewrite the rules later agents follow): Claude Code keeps asking before these, so
+/// checkout, rewrite the rules later agents follow, open or close the list of a round): Claude Code keeps asking before these, so
 /// text an agent reads cannot approve them.
 pub const CLAUDE_ASK_TOOLS: &[&str] = &[
     "prepare_task",
     "prepare_queue",
     "claim_task",
+    "promote_finding",
+    "start_round",
+    "close_round",
     "link_repo",
     "set_repo_rules",
 ];

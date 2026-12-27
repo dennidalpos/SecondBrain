@@ -433,7 +433,11 @@ fn body_needle(line: &str) -> Option<String> {
 /// What was archived is as private as the rest.
 pub fn dossier_needles(d: &Dossier) -> Result<Vec<String>> {
     let mut needles = Vec::new();
-    for (_, t) in d.task_files()?.into_iter().chain(d.archived_task_files()?) {
+    let files = d.task_files()?.into_iter();
+    for (_, t) in files
+        .chain(d.archived_task_files()?)
+        .chain(d.finding_files()?)
+    {
         if t.title.chars().count() >= 24 {
             needles.push(t.title.to_lowercase());
         }

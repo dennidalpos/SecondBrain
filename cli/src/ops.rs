@@ -228,6 +228,11 @@ fn render_context(
             open.len() - task_lines.len()
         ));
     }
+    let round = crate::round::overview(d)?;
+    if !round.is_empty() {
+        left = left.map(|l| l.saturating_sub(tokens(&round)));
+        s.push_str(&format!("\n{round}"));
+    }
 
     if let Some(checkout) = checkout {
         let short = compact || budget.is_some_and(|budget| budget < 2_000);
@@ -534,6 +539,9 @@ fn text_hits(d: &Dossier, q: &str) -> Result<Vec<String>> {
     }
     for t in d.archived_tasks()?.iter().filter(|t| found(t)) {
         hits.push(format!("{id} {} (archived)", t.summary()));
+    }
+    for f in d.findings()?.iter().filter(|f| found(f)) {
+        hits.push(format!("{id} {}", crate::findings::summary(f)));
     }
     Ok(hits)
 }
@@ -904,7 +912,10 @@ pub(crate) fn relink_within(
     let result = if let Some(current) = current {
         current.with_lock(|| {
             let mut other = Dossier::load(&current.dir)?;
-            if !other.context()?.trim().is_empty() || !other.tasks()?.is_empty() {
+            if !other.context()?.trim().is_empty()
+                || !other.tasks()?.is_empty()
+                || !other.findings()?.is_empty()
+            {
                 bail!(
                     "this folder already belongs to {} and that dossier holds work; run `sb unlink` here first, or relink that one",
                     other.meta.identity

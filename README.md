@@ -40,6 +40,7 @@ sb task add "Fix the login redirect" --body "Keep the requested return URL" --pr
 sb task ready          # what can start now
 sb run --dry-run       # preview an unattended run, nothing is executed
 sb orchestrate         # in a chat: the agent coordinates the open tasks with subagents
+sb finding list        # problems seen along the way, kept apart from the tasks
 sb check               # before every push
 ```
 

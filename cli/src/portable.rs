@@ -349,7 +349,7 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// What an export of `dossiers` does not contain: a line with the number of archived tasks and
-/// decisions, empty when there are none. An archive that cannot be read is named in the line and
+/// decisions and one with the number of findings, empty when there are none. An archive that cannot be read is named in the line and
 /// does not stop the export, which holds nothing from it.
 pub fn left_out_note(dossiers: &[Dossier]) -> String {
     let count = || -> Result<(usize, usize)> {
@@ -360,7 +360,13 @@ pub fn left_out_note(dossiers: &[Dossier]) -> String {
         }
         Ok((tasks, decisions))
     };
-    match count() {
+    let findings: Result<usize> = dossiers.iter().map(Dossier::finding_count).sum();
+    let findings = match findings {
+        Ok(0) => String::new(),
+        Ok(n) => format!("Left out {n} finding(s); read them with `sb finding list`.\n"),
+        Err(e) => format!("Left out the findings; they could not be counted: {e:#}\n"),
+    };
+    let archived = match count() {
         Ok((0, 0)) => String::new(),
         Ok((tasks, decisions)) => {
             format!("Left out {tasks} archived task(s) and {decisions} archived decision(s).\n")
@@ -368,7 +374,8 @@ pub fn left_out_note(dossiers: &[Dossier]) -> String {
         Err(e) => {
             format!("Left out the archived tasks and decisions; they could not be counted: {e:#}\n")
         }
-    }
+    };
+    archived + &findings
 }
 
 /// A dossier (or several) as Markdown or JSON.

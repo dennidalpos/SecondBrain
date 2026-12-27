@@ -2,6 +2,7 @@
 
 use crate::check;
 use crate::doctor;
+use crate::findings;
 use crate::guide;
 use crate::kb;
 use crate::mcp;
@@ -144,8 +145,25 @@ pub enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// Findings: problems seen along the way that nobody asked to solve now, kept apart from the tasks
+    Finding {
+        /// Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one)
+        #[arg(long, global = true)]
+        repo: Option<String>,
+        #[command(subcommand)]
+        cmd: FindingCmd,
+    },
     /// Print the open tasks and the guide for the chat agent to coordinate them with subagents
     Orchestrate {
+        /// Open a round with this goal, one sentence: its list of tasks is closed, and new tasks become findings until --close
+        #[arg(long, value_name = "GOAL", conflicts_with = "close")]
+        start: Option<String>,
+        /// Ids of the tasks in the round (comma separated; default: all open tasks)
+        #[arg(long, value_name = "IDS", requires = "start")]
+        tasks: Option<String>,
+        /// Close the open round; its tasks stay as they are
+        #[arg(long)]
+        close: bool,
         /// Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one)
         #[arg(long)]
         repo: Option<String>,
@@ -592,6 +610,55 @@ pub enum TaskCmd {
 }
 
 #[derive(Subcommand)]
+pub enum FindingCmd {
+    /// Store a finding, or turn a task into one with --move-task
+    Add {
+        /// Short title
+        #[arg(required_unless_present = "move_task")]
+        title: Option<String>,
+        /// What was seen and the evidence
+        #[arg(long)]
+        body: Option<String>,
+        /// Task it was seen in
+        #[arg(long, value_name = "ID")]
+        found_in: Option<u32>,
+        /// Why the work cannot go on without it: task (cannot be completed), build (is broken), data (is lost) or security (a hole this round introduced)
+        #[arg(long, value_name = "REASON", value_parser = values::stops(), hide_possible_values = true)]
+        stops: Option<String>,
+        /// Turn this open task into a finding; it keeps its number and text
+        #[arg(long, value_name = "ID", conflicts_with_all = ["title", "body", "found_in", "stops"])]
+        move_task: Option<u32>,
+    },
+    /// List the stored findings (--all includes dropped ones)
+    List {
+        /// Include dropped findings
+        #[arg(long)]
+        all: bool,
+        /// Print findings as machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one finding
+    Show {
+        /// Finding number in the repository
+        id: u32,
+    },
+    /// Make a finding a task with the same number; in an open round only one that stops the work joins it
+    Promote {
+        /// Finding number in the repository
+        id: u32,
+        /// Why the work cannot go on without it: task, build, data or security
+        #[arg(long, value_name = "REASON", value_parser = values::stops(), hide_possible_values = true)]
+        stops: Option<String>,
+    },
+    /// Discard a finding; it stays readable with sb finding list --all
+    Drop {
+        /// Finding number in the repository
+        id: u32,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum SkillCmd {
     /// List the skills
     List,
@@ -663,6 +730,7 @@ impl Cmd {
                 cmd,
                 TaskCmd::List { json: true, .. } | TaskCmd::Ready { json: true }
             ),
+            Cmd::Finding { cmd, .. } => matches!(cmd, FindingCmd::List { json: true, .. }),
             Cmd::Kb { cmd, .. } => matches!(cmd, KbCmd::List { json: true, .. }),
             Cmd::Skill { cmd } => matches!(cmd, SkillCmd::Show { .. }),
             Cmd::Rules { cmd } => matches!(cmd, RulesCmd::Show { .. }),
@@ -779,6 +847,10 @@ mod values {
             PossibleValue::new("blocked"),
             PossibleValue::new("done").alias("closed"),
         ])
+    }
+
+    pub fn stops() -> PossibleValuesParser {
+        names(crate::findings::STOP_VALUES)
     }
 
     pub fn para() -> PossibleValuesParser {
@@ -971,9 +1043,67 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             }
             crate::prepare::instructions(&d, id)
         }
-        Cmd::Orchestrate { repo } => {
+        Cmd::Orchestrate {
+            start,
+            tasks,
+            close,
+            repo,
+        } => {
             let d = home.resolve_task_repo(repo.as_deref(), cwd)?;
+            if close {
+                d.close_round()?;
+                return crate::round::closed_text(&d);
+            }
+            if let Some(goal) = start {
+                let ids = tasks.as_deref().map(parse_ids).transpose()?;
+                return Ok(crate::round::started_text(
+                    &d.start_round(&goal, ids.as_deref())?,
+                ));
+            }
             crate::orchestrate::text(&d)
+        }
+        Cmd::Finding { repo, cmd } => {
+            let d = home.resolve_task_repo(repo.as_deref(), cwd)?;
+            match cmd {
+                FindingCmd::Add {
+                    move_task: Some(id),
+                    ..
+                } => Ok(format!(
+                    "Moved to the findings: {}\n",
+                    findings::summary(&d.move_to_findings(id)?)
+                )),
+                FindingCmd::Add {
+                    title,
+                    body,
+                    found_in,
+                    stops,
+                    move_task: None,
+                } => {
+                    let details = findings::Details {
+                        body: body.unwrap_or_default(),
+                        found_in,
+                        stops,
+                    };
+                    let finding = d.add_finding(&title.unwrap_or_default(), &details)?;
+                    Ok(format!("Stored {}\n", findings::summary(&finding)))
+                }
+                FindingCmd::List { all, json } => {
+                    let found = findings::list(&d, all)?;
+                    if json {
+                        return Ok(serde_json::to_string_pretty(&findings::to_json(&found))? + "\n");
+                    }
+                    Ok(findings::list_text(&found))
+                }
+                FindingCmd::Show { id } => Ok(findings::text(&d.finding(id)?)),
+                FindingCmd::Promote { id, stops } => {
+                    let (task, joined) = d.promote_finding(id, stops.as_deref())?;
+                    Ok(findings::promoted_text(&task, joined, d.round()?.is_some()))
+                }
+                FindingCmd::Drop { id } => Ok(format!(
+                    "Dropped {}\n",
+                    findings::summary(&d.drop_finding(id)?)
+                )),
+            }
         }
         Cmd::Task { repo, cmd } => {
             let d = home.resolve_task_repo(repo.as_deref(), cwd)?;
@@ -986,7 +1116,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     blocked_by,
                     accept,
                 } => {
-                    let t = d.add_task_with(&title, |task| {
+                    let (t, stored) = d.create_task(&title, |task| {
                         task.body = body.as_deref().unwrap_or_default().trim().to_string();
                         task.priority = priority;
                         task.needs_user = needs_user;
@@ -998,7 +1128,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                         }
                         Ok(())
                     })?;
-                    Ok(format!("Created {}\n", t.summary()))
+                    Ok(findings::created_text(&t, stored))
                 }
                 TaskCmd::Ready { json } => {
                     let tasks = d.ready_tasks()?;

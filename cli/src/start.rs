@@ -78,6 +78,10 @@ const GROUPS: &[Group] = &[
             ("decide", "Record a durable decision"),
             ("task", "Manage tasks, claims and unattended handoffs"),
             (
+                "finding",
+                "Problems seen along the way, kept apart from the tasks",
+            ),
+            (
                 "prepare",
                 "List tasks waiting for input and how an agent interviews you to prepare them",
             ),
@@ -617,6 +621,8 @@ struct Repo {
     context: ContextStatus,
     checkpoint: Result<usize, String>,
     queue_error: Option<String>,
+    /// The open round and the number of findings, or why they cannot be read.
+    round: String,
     /// Open tasks: ready first, then waiting on a person, in progress and blocked.
     lines: Vec<TaskLine>,
 }
@@ -787,6 +793,7 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
         prepare,
         context,
         queue_error,
+        round: crate::round::overview(d).unwrap_or_else(|error| format!("{error:#}\n")),
         lines,
     }
 }
@@ -1068,6 +1075,7 @@ fn tasks_section(s: &mut String, f: &Facts, repo: &Repo, limit: usize) {
             repo.lines.len() - limit
         ));
     }
+    s.push_str(&repo.round);
 }
 
 fn next_action(f: &Facts) -> String {

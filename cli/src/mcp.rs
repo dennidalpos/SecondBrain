@@ -1,6 +1,7 @@
 //! A small MCP server over stdio (newline-delimited JSON-RPC 2.0), for desktop apps and
 //! agents without a shell. Run it with `sb mcp`; it exposes the same operations as the CLI.
 
+use crate::findings;
 use crate::kb;
 use crate::ops;
 use crate::store::Home;
@@ -414,6 +415,65 @@ fn tools() -> Vec<Value> {
             &["title"],
         ),
         tool(
+            "add_finding",
+            "Store a problem seen along the way that nobody asked to solve now. It is not a task and does not show in task lists.",
+            json!({
+                "repo": repo_prop(),
+                "title": {"type": "string", "description": "Short title."},
+                "body": {"type": "string", "description": "What was seen and the evidence."},
+                "found_in": {"type": "integer", "description": "Task it was seen in."},
+                "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole."}
+            }),
+            &["title"],
+        ),
+        tool(
+            "list_findings",
+            "List the stored findings. Consult them when a problem comes up; do not work on them unless the owner asks.",
+            json!({
+                "repo": repo_prop(),
+                "all": {"type": "boolean", "description": "Include dropped findings."}
+            }),
+            &[],
+        ),
+        tool(
+            "get_finding",
+            "Show one finding with its evidence.",
+            json!({"repo": repo_prop(), "id": {"type": "integer", "description": "Finding number."}}),
+            &["id"],
+        ),
+        tool(
+            "promote_finding",
+            "Make a finding a task, when the owner decided it or it stops the work. In an open round only one that stops the work joins the round.",
+            json!({
+                "repo": repo_prop(),
+                "id": {"type": "integer", "description": "Finding number."},
+                "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Why the work cannot go on without it."}
+            }),
+            &["id"],
+        ),
+        tool(
+            "drop_finding",
+            "Discard a finding: it leaves the default list and stays readable with all.",
+            json!({"repo": repo_prop(), "id": {"type": "integer", "description": "Finding number."}}),
+            &["id"],
+        ),
+        tool(
+            "start_round",
+            "Open a round of orchestrate after the owner's go-ahead: its list of tasks is closed, and until close_round every new task is stored as a finding.",
+            json!({
+                "repo": repo_prop(),
+                "goal": {"type": "string", "description": "Goal of the round in the owner's words, one sentence."},
+                "tasks": {"type": "array", "items": {"type": "integer"}, "description": "Numbers of the open tasks in the round; all open tasks by default."}
+            }),
+            &["goal"],
+        ),
+        tool(
+            "close_round",
+            "Close the open round. Its tasks stay as they are and new tasks are tasks again.",
+            json!({"repo": repo_prop()}),
+            &[],
+        ),
+        tool(
             "ready_tasks",
             "List the tasks that can start now: todo, unblocked by other tasks, not claimed, not waiting on a person.",
             json!({"repo": repo_prop()}),
@@ -596,6 +656,20 @@ fn tools() -> Vec<Value> {
     ]
 }
 
+/// The task numbers in the argument `name`.
+fn id_list(value: &Value, name: &str) -> Result<Vec<u32>> {
+    value
+        .as_array()
+        .ok_or_else(|| anyhow!("{name} must be an array of task ids"))?
+        .iter()
+        .map(|id| {
+            id.as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .ok_or_else(|| anyhow!("invalid task id in {name}"))
+        })
+        .collect()
+}
+
 /// JSON arguments shown in the MCP tools table of COMMANDS.md, keyed by `tool` or
 /// `tool.parameter`. A parameter without its own entry uses the tool's example when that
 /// example already passes it. Descriptions come from `tools()`; only examples are kept here.
@@ -633,6 +707,37 @@ const EXAMPLES: &[(&str, &str)] = &[
         "add_task.needs_user",
         r#"{"title": "Fix the login redirect", "needs_user": true}"#,
     ),
+    (
+        "add_finding",
+        r#"{"title": "The login page logs a warning", "repo": "sample-project"}"#,
+    ),
+    (
+        "add_finding.body",
+        r#"{"title": "The login page logs a warning", "body": "Seen in the console after a redirect"}"#,
+    ),
+    (
+        "add_finding.found_in",
+        r#"{"title": "The login page logs a warning", "found_in": 7}"#,
+    ),
+    (
+        "add_finding.stops",
+        r#"{"title": "The build fails on Linux", "stops": "build"}"#,
+    ),
+    ("list_findings", r#"{"repo": "sample-project"}"#),
+    ("list_findings.all", r#"{"all": true}"#),
+    ("get_finding", r#"{"id": 9, "repo": "sample-project"}"#),
+    ("promote_finding", r#"{"id": 9, "repo": "sample-project"}"#),
+    ("promote_finding.stops", r#"{"id": 9, "stops": "build"}"#),
+    ("drop_finding", r#"{"id": 9, "repo": "sample-project"}"#),
+    (
+        "start_round",
+        r#"{"goal": "Publish the release", "repo": "sample-project"}"#,
+    ),
+    (
+        "start_round.tasks",
+        r#"{"goal": "Publish the release", "tasks": [3, 5]}"#,
+    ),
+    ("close_round", r#"{"repo": "sample-project"}"#),
     ("ready_tasks", r#"{"repo": "sample-project"}"#),
     (
         "claim_task",
@@ -1192,13 +1297,64 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         )),
         "add_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let t = d.add_task(
+            let body = opt_str("body")?.unwrap_or_default();
+            let priority = priority_arg()?;
+            let needs_user = opt_bool("needs_user")?.unwrap_or(false);
+            let (t, stored) = d.create_task(&str_arg("title")?, |task| {
+                task.body = body.trim().to_string();
+                task.priority = priority;
+                task.needs_user = needs_user;
+                Ok(())
+            })?;
+            Ok(findings::created_text(&t, stored))
+        }
+        "add_finding" => {
+            let d = home.resolve_task_repo(repo, cwd)?;
+            let finding = d.add_finding(
                 &str_arg("title")?,
-                &opt_str("body")?.unwrap_or_default(),
-                priority_arg()?,
-                opt_bool("needs_user")?.unwrap_or(false),
+                &findings::Details {
+                    body: opt_str("body")?.unwrap_or_default().to_string(),
+                    found_in: opt_u32("found_in")?,
+                    stops: opt_str("stops")?.map(|s| s.to_string()),
+                },
             )?;
-            Ok(format!("Created {}\n", t.summary()))
+            Ok(format!("Stored {}\n", findings::summary(&finding)))
+        }
+        "list_findings" => {
+            let d = home.resolve_task_repo(repo, cwd)?;
+            let all = opt_bool("all")?.unwrap_or(false);
+            Ok(findings::list_text(&findings::list(&d, all)?))
+        }
+        "get_finding" => Ok(findings::text(
+            &home.resolve_task_repo(repo, cwd)?.finding(id_arg()?)?,
+        )),
+        "promote_finding" => {
+            let d = home.resolve_task_repo(repo, cwd)?;
+            let (t, joined) = d.promote_finding(id_arg()?, opt_str("stops")?.as_deref())?;
+            Ok(findings::promoted_text(&t, joined, d.round()?.is_some()))
+        }
+        "drop_finding" => {
+            let d = home.resolve_task_repo(repo, cwd)?;
+            Ok(format!(
+                "Dropped {}\n",
+                findings::summary(&d.drop_finding(id_arg()?)?)
+            ))
+        }
+        "start_round" => {
+            let d = home.resolve_task_repo(repo, cwd)?;
+            let ids = if args["tasks"].is_null() {
+                None
+            } else {
+                Some(id_list(&args["tasks"], "tasks")?)
+            };
+            Ok(crate::round::started_text(
+                &d.start_round(&str_arg("goal")?, ids.as_deref())?,
+            ))
+        }
+        "close_round" => {
+            let d = home.resolve_task_repo(repo, cwd)?;
+            d.close_round()?;
+            crate::round::closed_text(&d)
         }
         "update_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
@@ -1242,12 +1398,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 changed = true;
             }
             if !args["blocked_by"].is_null() {
-                let list = args["blocked_by"].as_array()
-                    .ok_or_else(|| anyhow!("blocked_by must be an array of task ids"))?;
-                t.blocked_by = list.iter().map(|value| {
-                    value.as_u64().and_then(|id| u32::try_from(id).ok())
-                        .ok_or_else(|| anyhow!("invalid task id in blocked_by"))
-                }).collect::<Result<Vec<_>>>()?;
+                t.blocked_by = id_list(&args["blocked_by"], "blocked_by")?;
                 t.blocker_keys.clear();
                 changed = true;
             }

@@ -1370,7 +1370,7 @@ fn mcp_round_trip() {
             .as_array()
             .unwrap()
             .len(),
-        25
+        32
     );
 
     let tool = |id: i64, name: &str, args: serde_json::Value| {

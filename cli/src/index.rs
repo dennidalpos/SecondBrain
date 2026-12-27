@@ -164,6 +164,12 @@ fn lines(d: &Dossier) -> Result<Vec<(String, String)>> {
             format!("{}\n{}", t.title, t.body),
         ));
     }
+    for f in d.findings()? {
+        out.push((
+            format!("{id} {}", crate::findings::summary(&f)),
+            format!("{}\n{}", f.title, f.body),
+        ));
+    }
     Ok(out)
 }
 

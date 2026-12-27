@@ -227,6 +227,13 @@ get distinct ids and a task is claimed once. MCP tools: ready_tasks, claim_task,
 Unattended runs recompute the ready queue after every task. --accept is a command that must exit 0 in the
 repository before `sb run` marks the task done; it can only be set from the CLI, never through MCP.
 
+A finding is a problem seen along the way that nobody asked to solve now. It never shows in task lists:
+sb finding add \"title\" [--body text] [--found-in id] [--stops task|build|data|security]   store one
+sb finding add --move-task <id>   turn an open task into a finding with the same number
+sb finding list [--all] [--json], show <id>, promote <id> (becomes a task), drop <id>
+While a round is open (sb orchestrate --start \"goal\" [--tasks 3,5], ended with --close) every new task is
+stored as a finding. Consult findings when a problem comes up; work on one only when the owner asks.
+
 Use --needs-user when a person must act or decide. The prepare interview saves scope, checks,
 acceptance, inputs, decisions and the approvals needed before the run starts. Choose ready, hold or cancel. Existing dependencies still apply.
 For the current chat agent instead of a separate runner, use `sb guide chat` or `get_guide` with topic `chat`.
@@ -328,7 +335,8 @@ sb mcp uninstall|config|clients
 sb mcp profile add|remove --client c FOLDER  keep the profiles that sb doctor also checks (sb mcp profile list)
 
 Tools: list_repos, link_repo, get_context, list_tasks, get_task, add_task, update_task, ready_tasks, claim_task,
-release_task, prepare_queue, prepare_task, add_decision, set_context, search, add_source, list_sources, get_source,
+release_task, add_finding, list_findings, get_finding, promote_finding, drop_finding, start_round, close_round,
+prepare_queue, prepare_task, add_decision, set_context, search, add_source, list_sources, get_source,
 search_sources, update_source, get_guide, get_rules, set_repo_rules, list_skills, get_skill.
 ";
 

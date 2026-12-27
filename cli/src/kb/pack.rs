@@ -295,6 +295,13 @@ fn backup_dossier(home: &Home, d: &Dossier, had_database: bool) -> Result<PathBu
             fs::copy(&path, archive.join(name))?;
         }
     }
+    for (path, _) in d.finding_files()? {
+        if let Some(name) = path.file_name() {
+            let findings = dest.join("findings");
+            fs::create_dir_all(&findings)?;
+            fs::copy(&path, findings.join(name))?;
+        }
+    }
     if had_database {
         let conn = Connection::open_with_flags(db_path(d), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.execute(
@@ -359,7 +366,9 @@ fn plan_pack_tasks(
     // drops the archived copy, so that no task is there twice.
     let archived = d.archived_task_files()?;
     let mut archived_keys = HashMap::new();
-    for (path, task) in &archived {
+    // A finding is present as well, and its number is taken.
+    let findings = d.finding_files()?;
+    for (path, task) in archived.iter().chain(&findings) {
         let Some(key) = &task.key else {
             local_ids.insert(task.id);
             continue;

@@ -27,7 +27,16 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
         }
     }
     match (prefix, focused) {
-        ("sb task", _) => example.push_str(" list"),
+        ("sb task" | "sb finding", _) => example.push_str(" list"),
+        ("sb finding add", None) => example.push_str(" \"The login page logs a warning\""),
+        ("sb finding add", Some(focus)) if !matches!(focus, "title" | "move_task") => {
+            example = example.replacen(
+                prefix,
+                &format!("{prefix} \"The login page logs a warning\""),
+                1,
+            );
+        }
+        ("sb orchestrate", Some("tasks")) => example.push_str(" --start \"Publish the release\""),
         ("sb kb", _) => example.push_str(" list"),
         ("sb kb compact", None) => example.push_str(" --dry-run"),
         ("sb import", Some("repo" | "merge" | "replace")) => {
@@ -109,6 +118,12 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "client") => "codex",
         (_, "folder") => "./work-profile/codex",
         ("sb kb add", "title") => "\"Supplier contract 2026\"",
+        ("sb finding add", "title") => "\"The login page logs a warning\"",
+        ("sb finding add", "body") => "\"Seen in the console after a redirect\"",
+        (_, "found_in" | "move_task") => "7",
+        (_, "stops") => "build",
+        (_, "start") => "\"Publish the release\"",
+        (_, "tasks") => "3,5",
         (_, "title") => "\"Fix the login redirect\"",
         (_, "text_file") => "./extract.md",
         (_, "original") => "./contract.pdf",

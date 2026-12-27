@@ -693,9 +693,9 @@ fn tasks(d: &Dossier, cx: &mut Ctx) {
     let read = || -> Result<_> {
         let files = d.task_files()?;
         let archived = d.archived_task_files()?;
-        Ok((files, archived))
+        Ok((files, archived, d.finding_files()?))
     };
-    let (files, archived) = match read() {
+    let (mut files, archived, findings) = match read() {
         Ok(found) => found,
         Err(e) => return unreadable(cx, e),
     };
@@ -713,20 +713,31 @@ fn tasks(d: &Dossier, cx: &mut Ctx) {
     let mut keys = HashSet::new();
     if files
         .iter()
+        .chain(&findings)
         .any(|(_, task)| !keys.insert(task.key.as_deref()))
     {
         cx.manual(&identity, "multiple task files share the same task identity; compare the files and resolve the duplicate".into());
         return;
     }
+    if let Err(e) = d.round() {
+        cx.manual(&identity, format!("{e:#}"));
+    }
     let needed = crate::store::needed_from_archive(&files, &archived);
+    let wanted = crate::store::needed_findings(&files, findings.clone()).len();
+    files.extend(findings);
     let archived: Vec<_> = archived.into_iter().map(|(_, task)| task).collect();
     let duplicates = crate::store::duplicate_numbers(&files, &archived);
-    if !needed.is_empty() || !duplicates.is_empty() {
+    if !needed.is_empty() || wanted > 0 || !duplicates.is_empty() {
         let mut text = Vec::new();
         if !needed.is_empty() {
             text.push(format!(
                 "{} archived task(s) that are open or that another task depends on; run `sb doctor --fix` to take them out of the archive",
                 needed.len()
+            ));
+        }
+        if wanted > 0 {
+            text.push(format!(
+                "{wanted} finding(s) that an open task depends on; run `sb doctor --fix` to make them tasks again"
             ));
         }
         if !duplicates.is_empty() {

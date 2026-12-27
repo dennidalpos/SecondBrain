@@ -157,7 +157,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 
 ### Tasks
 
-<!-- sb:commands task prepare orchestrate -->
+<!-- sb:commands task finding prepare orchestrate -->
 
 | Command or parameter | Description | Example |
 |---|---|---|
@@ -198,11 +198,32 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--body <BODY>` | Replace the task description and acceptance criteria | `sb task set 7 --body "Preserve the requested return URL"` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated; empty clears) | `sb task set 7 --blocked-by 3,5` |
 | ↳ `--accept <COMMAND>` | The acceptance command (empty clears) | `sb task set 7 --accept "cargo test"` |
+| `sb finding` | Findings: problems seen along the way that nobody asked to solve now, kept apart from the tasks | `sb finding list` |
+| ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb finding --repo sample-project list` |
+| `sb finding add` | Store a finding, or turn a task into one with --move-task | `sb finding add "The login page logs a warning"` |
+| ↳ `<TITLE>` | Short title | `sb finding add "The login page logs a warning"` |
+| ↳ `--body <BODY>` | What was seen and the evidence | `sb finding add "The login page logs a warning" --body "Seen in the console after a redirect"` |
+| ↳ `--found-in <ID>` | Task it was seen in | `sb finding add "The login page logs a warning" --found-in 7` |
+| ↳ `--stops <REASON>` | Why the work cannot go on without it: task (cannot be completed), build (is broken), data (is lost) or security (a hole this round introduced) | `sb finding add "The login page logs a warning" --stops build` |
+| ↳ `--move-task <ID>` | Turn this open task into a finding; it keeps its number and text | `sb finding add --move-task 7` |
+| `sb finding list` | List the stored findings (--all includes dropped ones) | `sb finding list` |
+| ↳ `--all` | Include dropped findings | `sb finding list --all` |
+| ↳ `--json` | Print findings as machine-readable JSON | `sb finding list --json` |
+| `sb finding show` | Show one finding | `sb finding show 7` |
+| ↳ `<ID>` | Finding number in the repository (required) | `sb finding show 7` |
+| `sb finding promote` | Make a finding a task with the same number; in an open round only one that stops the work joins it | `sb finding promote 7` |
+| ↳ `<ID>` | Finding number in the repository (required) | `sb finding promote 7` |
+| ↳ `--stops <REASON>` | Why the work cannot go on without it: task, build, data or security | `sb finding promote 7 --stops build` |
+| `sb finding drop` | Discard a finding; it stays readable with sb finding list --all | `sb finding drop 7` |
+| ↳ `<ID>` | Finding number in the repository (required) | `sb finding drop 7` |
 | `sb prepare` | List the tasks waiting for input and how an agent interviews the owner to prepare them | `sb prepare` |
 | ↳ `<ID>` | Show one task instead of the whole queue | `sb prepare 7` |
 | ↳ `--json` | Print the queue as JSON | `sb prepare --json` |
 | ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb prepare --repo sample-project` |
 | `sb orchestrate` | Print the open tasks and the guide for the chat agent to coordinate them with subagents | `sb orchestrate` |
+| ↳ `--start <GOAL>` | Open a round with this goal, one sentence: its list of tasks is closed, and new tasks become findings until --close | `sb orchestrate --start "Publish the release"` |
+| ↳ `--tasks <IDS>` | Ids of the tasks in the round (comma separated; default: all open tasks) | `sb orchestrate --tasks 3,5 --start "Publish the release"` |
+| ↳ `--close` | Close the open round; its tasks stay as they are | `sb orchestrate --close` |
 | ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb orchestrate --repo sample-project` |
 
 <!-- sb:end -->
@@ -210,6 +231,8 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 Use `sb prepare` to list tasks with incomplete interviews or open questions. An agent uses its structured question tool and saves the owner's answers with MCP `prepare_task`. Use `sb task prepare 7` to interview in a terminal. Confirm `ready` when every answer and authorization is settled, `hold` when anything is outstanding, or `cancel` to discard the interview. Use the `chat` guide to work through confirmed tasks.
 
 Use `sb orchestrate` in a chat to let its agent coordinate all open tasks: it prepares them with you first, then delegates them to subagents. Work it finds along the way is proposed at the end and becomes a task only if you approve it. [How it works](cli/README.md#coordinate-all-open-tasks-from-a-chat)
+
+A finding is a problem seen along the way that nobody asked to solve now. `sb orchestrate --start` closes the list of tasks, and until `sb orchestrate --close` every new task is stored as a finding. [Findings and rounds](cli/README.md#findings-and-rounds)
 
 ## Rules and skills
 
@@ -330,6 +353,31 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `body` | Markdown description and acceptance criteria | `{"title": "Fix the login redirect", "body": "Preserve the requested return URL"}` |
 | ↳ `priority` | Priority from 1 (highest) to 4 | `{"title": "Fix the login redirect", "priority": 2}` |
 | ↳ `needs_user` | True when a person must act or decide | `{"title": "Fix the login redirect", "needs_user": true}` |
+| `add_finding` | Store a problem seen along the way that nobody asked to solve now. It is not a task and does not show in task lists | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
+| ↳ `title` | Short title (required) | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
+| ↳ `body` | What was seen and the evidence | `{"title": "The login page logs a warning", "body": "Seen in the console after a redirect"}` |
+| ↳ `found_in` | Task it was seen in | `{"title": "The login page logs a warning", "found_in": 7}` |
+| ↳ `stops` | Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole (task, build, data, security) | `{"title": "The build fails on Linux", "stops": "build"}` |
+| `list_findings` | List the stored findings. Consult them when a problem comes up; do not work on them unless the owner asks | `{"repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
+| ↳ `all` | Include dropped findings | `{"all": true}` |
+| `get_finding` | Show one finding with its evidence | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
+| `promote_finding` | Make a finding a task, when the owner decided it or it stops the work. In an open round only one that stops the work joins the round | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `stops` | Why the work cannot go on without it (task, build, data, security) | `{"id": 9, "stops": "build"}` |
+| `drop_finding` | Discard a finding: it leaves the default list and stays readable with all | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
+| `start_round` | Open a round of orchestrate after the owner's go-ahead: its list of tasks is closed, and until close_round every new task is stored as a finding | `{"goal": "Publish the release", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"goal": "Publish the release", "repo": "sample-project"}` |
+| ↳ `goal` | Goal of the round in the owner's words, one sentence (required) | `{"goal": "Publish the release", "repo": "sample-project"}` |
+| ↳ `tasks` | Numbers of the open tasks in the round; all open tasks by default | `{"goal": "Publish the release", "tasks": [3, 5]}` |
+| `close_round` | Close the open round. Its tasks stay as they are and new tasks are tasks again | `{"repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
 | `ready_tasks` | List the tasks that can start now: todo, unblocked by other tasks, not claimed, not waiting on a person | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
 | `claim_task` | Take a ready task so no other agent works on it; the claim expires after `minutes`. Fails if the task is not ready | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
