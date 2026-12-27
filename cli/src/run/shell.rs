@@ -880,6 +880,11 @@ fn read_in(
     let mut reading = Reading::default();
     // cmd only: this command was not understood, so each of its words can be the program.
     let mut unsure = false;
+    // cmd only: the name of a command of cmd stood in quotes, so no program is listed any more.
+    let mut hidden = false;
+    // cmd only: while `unsure`, a word came that is the program if the variables before it are
+    // empty, so the next ones are arguments.
+    let mut named = false;
     // cmd only: up to where the text was read as the command of another cmd, and as the arguments
     // of a `call`. Nothing is read twice for the same reason: each cmd in a cmd would double the
     // work.
@@ -995,6 +1000,10 @@ fn read_in(
         };
         let word = matches!(token, Token::Word { .. } | Token::Unknown);
         let begins = cmd && (start || unsure) && !target && word;
+        if begins && !(unsure && named) {
+            hidden |= quotes_command(raw);
+            named = !can_vanish(raw);
+        }
         let result = match &token {
             Token::Word { text, .. } if begins => outcome(text, raw),
             _ if begins => Outcome::Other,
@@ -1108,7 +1117,7 @@ fn read_in(
                     dir = None;
                 }
                 (start, target, changing, changed) = (true, false, false, None);
-                (called, unsure) = (false, false);
+                (called, unsure, named) = (false, false, false);
                 background = raw == "&";
                 // In a group, or behind an `if` or `for`, it drops only what stands there, and a
                 // failure before that can still decide: `tool && (echo a & echo b)`.
@@ -1332,7 +1341,13 @@ fn read_in(
                     }
                     Kind::Comment => break,
                     Kind::Condition => condition = true,
-                    Kind::ChangeFolder => (start, changing, moved) = (false, true, true),
+                    Kind::ChangeFolder => {
+                        (start, changing, moved) = (false, true, true);
+                        // In quotes, or behind a `call` in quotes, it does not change the folder.
+                        if hidden {
+                            dir = None;
+                        }
+                    }
                     Kind::Builtin => start = false,
                     // Its folder is read, but only for `folders`.
                     Kind::Elsewhere => {
@@ -1369,7 +1384,7 @@ fn read_in(
                         if cmd && starts_with_stream(&command[end..]) {
                             // Found only for `call`.
                             reading.partial = true;
-                        } else if mode == Mode::Listed {
+                        } else if mode == Mode::Listed && !hidden {
                             reading.programs.push(Found {
                                 word,
                                 dir: dir.clone(),
@@ -1381,7 +1396,7 @@ fn read_in(
             }
         }
     }
-    if condition || depth > 0 || mode != Mode::Listed {
+    if condition || depth > 0 || hidden || mode != Mode::Listed {
         reading.partial = true;
     }
     reading.always_passes = if cmd {
@@ -1403,6 +1418,38 @@ fn needs_separators(text: &str, raw: &str, quoted: bool) -> bool {
         Kind::Program => marks > 0 && word.starts_with('@') || unquoted(raw, separates).is_some(),
         _ => false,
     }
+}
+
+/// Whether the name of a command of cmd stands in quotes in the word `raw`, also a part of it, as in
+/// `"call"`, `c"d"` or `"cd"..`. cmd then looks for a file with this name, so what follows is not
+/// what it seems. The quotes in `cd.."\my folder"` belong to the argument.
+fn quotes_command(raw: &str) -> bool {
+    let raw = without_variables(raw);
+    let raw = raw.trim_start_matches(|c| c == '@' || separates(c));
+    let Some((head, _)) = raw.split_once('"') else {
+        return false;
+    };
+    // `kind` does not take these for commands.
+    let others = ["if", "for", "start", "time", "dpath", "keys"];
+    let names_command = |raw: &str| {
+        names(raw).iter().any(|name| {
+            others.contains(&name.to_ascii_lowercase().as_str())
+                || !matches!(
+                    kind(name, true, Dialect::Cmd),
+                    Kind::Program | Kind::Unknown
+                )
+        })
+    };
+    let ended = head.contains(['.', ':', '\\', '/', '+', ',']) && names_command(head);
+    !ended && names_command(raw)
+}
+
+/// Whether the program can still follow the word `raw` of cmd: it is `call`, or nothing is left of
+/// it when its variables are empty.
+fn can_vanish(raw: &str) -> bool {
+    let raw = without_variables(raw).replace('^', "");
+    let word = raw.trim_matches(|c| c == '@' || separates(c));
+    word.is_empty() || word.eq_ignore_ascii_case("call")
 }
 
 /// The folder in a word such as `cd..`, `cd,sub` or `cd/dsub`, or the drive in `D:`.
@@ -2940,13 +2987,165 @@ mod tests {
                 (">;nul curl", &["curl"], false),
                 ("date.cmd;1 & curl", &[], true),
                 ("date.cmd/curl", &[], true),
-                ("\"date\" & curl", &["curl"], false),
                 (">out(1).txt curl", &[], true),
                 ("%A% curl & cargo test", &["cargo"], true),
                 ("cmd /c curl", &["cmd"], false),
                 ("cd sub & curl", &["curl"], false),
             ],
         );
+    }
+
+    /// The real `cmd.exe` looks for a file in each of the first lines; compared by hand.
+    #[test]
+    fn nothing_is_listed_behind_a_quoted_command_of_cmd() {
+        for command in [
+            "\"call\" curl x",
+            "\"CALL\" curl x && curl",
+            "\"ca\"ll curl x",
+            "c\"all\" curl x",
+            "call\"\" curl x",
+            "^\"call^\" curl x && curl",
+            "@\"call\" curl x",
+            "@ \"call\" curl x",
+            "(\"call\" curl x)",
+            ">nul \"call\" curl x",
+            "\"call\">nul curl x",
+            "call \"call\" curl x",
+            "\"call\"/x && curl",
+            "\"cd\" sub && curl",
+            "c\"d\" sub & curl",
+            "\"cd\".. && curl",
+            "\"cd..\" && curl",
+            "\"cd\"/d sub && curl",
+            "\"cd\",sub && curl",
+            "(\"cd\" sub) && curl",
+            "\"chdir\" sub && curl",
+            "\"pushd\" sub && curl",
+            "\"popd\" || curl",
+            "\"C:\" && curl",
+            "\"echo\" x && curl",
+            "\"echo\". | curl",
+            "\"echo.\" & curl",
+            "call \"echo\" x && curl",
+            "\"rem\" x & curl",
+            "\"rem\"/x & curl",
+            "\"date\" & curl",
+            "\"dir\"/b && curl",
+            "\"set\" A=1 && curl",
+            "\"exit\" 1 || curl",
+            "\"if\" a==a curl && curl",
+            "\"for\"/x && curl",
+            "\"start\" x || curl",
+            "\"time\" /t && curl",
+            "\"time\"/t && curl",
+            "\"dpath\" x && curl",
+            "\"keys\" x && curl",
+            // The variable can be empty.
+            "%A%\"cd\" sub && curl",
+            "\"cd\"%A% sub && curl",
+            "\"if\"%A% x && curl",
+            "%A% \"call\" curl x && curl",
+            "%A% call \"cd\" sub && curl",
+            "%A% %B% @\"cd\" sub && curl",
+        ] {
+            check(Cmd, &[(command, &[], true)]);
+        }
+        check(
+            Cmd,
+            &[
+                ("tool && \"echo\" x && curl", &["tool"], true),
+                // Here the quotes are not in the name of a command.
+                ("call \"tool\" x && curl", &["tool", "curl"], false),
+                ("cd \"my folder\" && curl", &["curl"], false),
+                ("cd,\"my folder\" && curl", &["curl"], false),
+                ("cd/d\"my folder\" && curl", &["curl"], false),
+                ("cd..\"\\my folder\" && curl", &["curl"], false),
+                ("echo \"a\" && curl", &["curl"], false),
+                ("echo \"echo\" && curl", &["curl"], false),
+                ("echo.\"a\" && curl", &["curl"], false),
+                ("dir/b \"a\" && curl", &["curl"], false),
+                ("tool \"call\" x && curl", &["tool", "curl"], false),
+                ("e^cho x && curl", &["curl"], false),
+                ("%A% \"curl\" x && curl", &["curl"], true),
+                ("%A% run \"copy\" && curl", &["curl"], true),
+                ("%A% x.py \"path/to/file\" && curl", &["curl"], true),
+                ("%A% x && \"cd\" sub && curl", &[], true),
+                ("%A% x && %A% \"cd\" sub && curl", &[], true),
+                ("start/\"wait\" x && curl", &["start/wait", "curl"], false),
+                ("\"start.exe\" x && curl", &["start.exe", "curl"], false),
+                ("time /t && curl", &["time", "curl"], false),
+                ("\"tool\" x && curl", &["tool", "curl"], false),
+                ("\"date.cmd\" x && curl", &["date.cmd", "curl"], false),
+                ("\"%A%\" x && curl", &["curl"], true),
+                (
+                    "\"C:\\my files\\x\\y.exe\" z && curl",
+                    &["C:\\my files\\x\\y.exe", "curl"],
+                    false,
+                ),
+            ],
+        );
+        // Quotes change nothing in `sh`.
+        check(
+            Sh,
+            &[
+                ("\"cd\" sub && curl", &["curl"], false),
+                ("\"echo\" x && curl", &["curl"], false),
+            ],
+        );
+        let shell = read("\"cd\" sub && curl", Sh);
+        assert_eq!(shell.programs[0].dir, Some(PathBuf::from("sub")));
+    }
+
+    #[test]
+    fn a_batch_file_behind_a_quoted_command_of_cmd_needs_call() {
+        let root = checkout("quoted");
+        for (command, expected) in [
+            // The folder is still the one of the checkout.
+            ("\"cd\" sub && check", "\"cd\" sub && call check"),
+            ("c\"d\" sub & check", "c\"d\" sub & call check"),
+            ("\"cd\" sub && in", "\"cd\" sub && call in"),
+            ("\"cd\"/d sub && check", "\"cd\"/d sub && call check"),
+            ("\"pushd\" sub && check", "\"pushd\" sub && call check"),
+            ("\"echo\" x && check", "\"echo\" x && call check"),
+            ("\"echo\" x && check,1", "\"echo\" x && call check,1"),
+            ("\"date\" x && check", "call \"date\" x && call check"),
+            ("\"call\" tool && check", "\"call\" tool && call check"),
+            // Behind it, `cd` is an argument.
+            ("\"call\" cd sub && check", "\"call\" cd sub && call check"),
+            (
+                "\"call\" cd /d sub && check",
+                "\"call\" cd /d sub && call check",
+            ),
+            (
+                "\"call\" >nul cd sub && check",
+                "\"call\" >nul cd sub && call check",
+            ),
+            (
+                "call \"call\" cd sub && check",
+                "call \"call\" cd sub && call check",
+            ),
+            (
+                "\"echo\" x && cd sub && in",
+                "\"echo\" x && cd sub && call in",
+            ),
+            (
+                "\"echo\" x && cd sub && check",
+                "\"echo\" x && cd sub && call check",
+            ),
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), expected);
+        }
+        for command in [
+            "cmd /c \"\"cd\" sub && check\"",
+            "if a==a \"cd\" sub && check",
+            "if a==a \"call\" cd sub && check",
+            "if a==a (%A% x) else \"cd\" sub && check",
+            "\"echo\" x && check/x",
+            "%A% \"call\";x check && tool",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains("call check"), "{command}: {error}");
+        }
     }
 
     /// What the real `cmd.exe` does with these lines was compared by hand.
