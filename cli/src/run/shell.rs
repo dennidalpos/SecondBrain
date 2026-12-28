@@ -712,9 +712,11 @@ fn joined_name(raw: &str) -> Option<String> {
     let raw = raw.trim_start_matches(|c| c == '@' || separates(c));
     let end = unquoted(raw, |c| c == '/' || separates(c))?;
     let name = raw[..end].replace('^', "");
-    // `date/t` is the command of cmd, `"date"/t` a file.
+    // `date/t` is the command of cmd, `"date"/t` a file, and `title.x.cmd/1` can be one too.
     let kind = kind(&name, false, Dialect::Cmd);
-    let file = name.contains('"') || matches!(kind, Kind::Program | Kind::Unknown);
+    let file = name.contains('"')
+        || matches!(kind, Kind::Program | Kind::Unknown)
+        || own_command(&name, false).is_some_and(|own| !own.is_empty());
     (file && raw[end..].starts_with('/')).then_some(name)
 }
 
@@ -2260,6 +2262,32 @@ fn read_in(
                         ..candidate(raw)
                     });
                 }
+                // A word such as `title.x.cmd` or `dir.cmd+x` can start a file when `own` exists.
+                // Record it in `starts` only, never in `programs`, and leave `outcome` unchanged.
+                let mut note_file = || {
+                    if cmd
+                        && !called
+                        && !raw.contains('"')
+                        && own.as_deref().is_some_and(|name| !name.is_empty())
+                    {
+                        if let Some(name) = joined_name(raw) {
+                            reading.starts.push(Start {
+                                names: names(&name),
+                                role: Role::Joined,
+                                ..candidate(raw)
+                            });
+                        }
+                        let role = match mode {
+                            Mode::Block => Role::Block,
+                            _ => Role::Program,
+                        };
+                        reading.starts.push(Start {
+                            at,
+                            role,
+                            ..candidate(raw)
+                        });
+                    }
+                };
                 match kind {
                     Kind::Prefix => {
                         quoted_call = raw.contains('"') || called && quoted_call;
@@ -2300,9 +2328,13 @@ fn read_in(
                             dir = None;
                         }
                     }
-                    Kind::Builtin => start = false,
+                    Kind::Builtin => {
+                        start = false;
+                        note_file();
+                    }
                     // Its folder is read, but only for `folders`.
                     Kind::Elsewhere => {
+                        note_file();
                         (start, changing, dir, moved) = (false, true, None, true);
                         if cmd && let Some(name) = glued_folder(&word) {
                             changing = false;
@@ -2595,11 +2627,16 @@ fn kind(word: &str, quoted: bool, dialect: Dialect) -> Kind {
                 "pushd" | "popd" => Kind::Elsewhere,
                 // `D:` changes the drive.
                 name if name.len() == 2 && name.ends_with(':') => Kind::Elsewhere,
-                _ if matches!(glued, Some("cd" | "chdir" | "pushd" | "popd")) => Kind::Elsewhere,
-                // `color\check.cmd` can be a file of a folder with the name of a command.
-                _ if glued.is_some_and(|name| lower[name.len()..].starts_with('\\')) => {
+                // `color\check.cmd` and `cd\check.cmd` can be a file of a folder with the name of a
+                // command. Bare `cd\` changes to the root folder.
+                _ if glued.is_some_and(|name| {
+                    let rest = &lower[name.len()..];
+                    rest.starts_with('\\') && rest.len() > 1
+                }) =>
+                {
                     Kind::Unknown
                 }
+                _ if matches!(glued, Some("cd" | "chdir" | "pushd" | "popd")) => Kind::Elsewhere,
                 name if glued.is_some() || CMD_BUILTINS.contains(&name) => Kind::Builtin,
                 // Not how cmd sets a variable: it would look for a program of this name.
                 _ if super::programs::is_assignment(word) => Kind::Unknown,
@@ -3384,6 +3421,189 @@ mod tests {
                 assert_eq!(with_call(command, &root).expect(command), expected);
             }
         }
+    }
+
+    #[test]
+    fn batch_files_named_like_cmd_builtins_keep_their_failure() {
+        let root = crate::temp::folder("shell", "builtin-files");
+        for dir in ["sub", "cd", "chdir", "pushd", "popd"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        for file in [
+            "title.x.cmd",
+            "ver.x.cmd",
+            "dir.x.cmd",
+            "date.x.cmd",
+            "cd.x.cmd",
+            "chdir.x.cmd",
+            "pushd.x.cmd",
+            "popd.x.cmd",
+            "echo.x.cmd",
+            "color.x.cmd",
+            "time.x.cmd",
+            "rem.x.cmd",
+            "dir.cmd",
+            "dir.cmd+x.cmd",
+            "dir+x.cmd",
+            "title.cmd",
+            "title.cmd+x.cmd",
+            "title.cmd[x.cmd",
+            "title.cmd]x.cmd",
+            "title.x",
+            "title.x+y.cmd",
+            "cd.cmd",
+            "cd.cmd+x.cmd",
+            "date.cmd",
+            "date.cmd+x.cmd",
+            "rem.cmd",
+            "rem.cmd+x.cmd",
+            "echo.a",
+            "echo.a+b.cmd",
+            "cd..cmd",
+            "cd...cmd",
+            "sub/title.x.cmd",
+            "cd/check.cmd",
+            "cd/both",
+            "cd/both.cmd",
+            "cd/onlycmd.cmd",
+            "chdir/check.cmd",
+            "chdir/both",
+            "chdir/both.cmd",
+            "pushd/check.cmd",
+            "pushd/both",
+            "pushd/both.cmd",
+            "pushd/onlycmd.cmd",
+            "popd/check.cmd",
+            "popd/both",
+            "popd/both.cmd",
+        ] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        for (command, expected) in [
+            ("title.x.cmd", "call title.x.cmd"),
+            ("ver.x.cmd", "call ver.x.cmd"),
+            ("dir.x.cmd", "call dir.x.cmd"),
+            ("date.x.cmd", "call date.x.cmd"),
+            ("cd.x.cmd", "call cd.x.cmd"),
+            ("chdir.x.cmd", "call chdir.x.cmd"),
+            ("pushd.x.cmd", "call pushd.x.cmd"),
+            ("popd.x.cmd", "call popd.x.cmd"),
+            ("echo.x.cmd", "call echo.x.cmd"),
+            ("color.x.cmd", "call color.x.cmd"),
+            ("time.x.cmd", "call time.x.cmd"),
+            ("rem.x.cmd", "call rem.x.cmd"),
+            ("dir.x.cmd;1", "call dir.x.cmd;1"),
+            ("title.x.cmd;1", "call title.x.cmd;1"),
+            ("title.x.cmd;a/1", "call title.x.cmd;a/1"),
+            ("title.x.cmd;\"a/b\"", "call title.x.cmd;\"a/b\""),
+            ("cd.x.cmd;1", "call cd.x.cmd;1"),
+            ("cd.x.cmd,sub/x", "call cd.x.cmd,sub/x"),
+            ("dir.cmd+x", "call dir.cmd+x"),
+            ("dir.cmd+x=a/1", "call dir.cmd+x=a/1"),
+            ("title.cmd+x", "call title.cmd+x"),
+            ("title.cmd+x.cmd", "call title.cmd+x.cmd"),
+            ("cd.cmd+x", "call cd.cmd+x"),
+            ("date.cmd+x", "call date.cmd+x"),
+            ("rem.cmd+x", "call rem.cmd+x"),
+            ("title.cmd[x.cmd", "call title.cmd[x.cmd"),
+            ("title.cmd]x.cmd", "call title.cmd]x.cmd"),
+            ("title.x+y", "call title.x+y"),
+            ("echo.a+b", "call echo.a+b"),
+            ("cd..cmd", "call cd..cmd"),
+            ("dir.cmd;x", "call dir.cmd;x"),
+            ("dir.cmd,x", "call dir.cmd,x"),
+            ("dir.cmd=x", "call dir.cmd=x"),
+            ("@title.x.cmd", "@call title.x.cmd"),
+            ("cmd /c title.x.cmd", "cmd /c call title.x.cmd"),
+            ("cd sub && title.x.cmd", "cd sub && call title.x.cmd"),
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), expected);
+            assert!(
+                read(command, Cmd).programs.is_empty()
+                    || matches!(
+                        command,
+                        "cmd /c title.x.cmd" | "time.x.cmd" | "rem.x.cmd" | "rem.cmd+x"
+                    ),
+                "{command}"
+            );
+        }
+        // Only the `.cmd` file exists, or no file exists for the prefix cmd checks.
+        let bare = crate::temp::folder("shell", "builtin-bare");
+        std::fs::create_dir(bare.join("pushd")).unwrap();
+        std::fs::write(bare.join("dir.cmd"), "").unwrap();
+        std::fs::write(bare.join("dir+x.cmd"), "").unwrap();
+        std::fs::write(bare.join("pushd/both.cmd"), "").unwrap();
+        std::fs::write(bare.join("title.x.cmd"), "").unwrap();
+        for command in ["dir+x.cmd", "dir.cmd+x", "echo.a+b", "title.x"] {
+            assert_eq!(with_call(command, &bare).expect(command), command);
+        }
+        for command in ["cd..", "title.x", "dir.x", "cd.x"] {
+            assert_eq!(with_call(command, &root).expect(command), command);
+        }
+        for (command, reason) in [
+            ("title.x.cmd/1", "a space before the `/`"),
+            ("title.x.cmd/\"1\"", "a space before the `/`"),
+            ("call title.x.cmd/1", "a space before the `/`"),
+            ("dir.cmd+x/1", "a space before the `/`"),
+            ("call dir.cmd+x/1", "a space before the `/`"),
+            ("if a==a title.x.cmd", "behind `if` or `for`"),
+            ("if a==a dir.cmd+x", "behind `if` or `for`"),
+            ("tool || echo.a+b", "behind its last `||`"),
+            ("tool || echo.x.cmd", "behind its last `||`"),
+            ("tool & echo.x.cmd", "nothing behind one that can fail"),
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains(reason), "{command}: {error}");
+        }
+        assert!(
+            with_call("tool || echo.a+b", &bare)
+                .unwrap_err()
+                .to_string()
+                .contains("behind its last `||`")
+        );
+        // `\` is a folder separator only on Windows.
+        if cfg!(windows) {
+            for command in [
+                "cd\\check.cmd",
+                "chdir\\check.cmd",
+                "pushd\\check.cmd",
+                "popd\\check.cmd",
+                "cd\\both",
+                "chdir\\both",
+                "pushd\\both",
+                "popd\\both",
+            ] {
+                let error = with_call(command, &root).expect_err(command).to_string();
+                assert!(
+                    error.contains("cannot tell which word"),
+                    "{command}: {error}"
+                );
+                assert!(read(command, Cmd).programs.is_empty(), "{command}");
+            }
+            for command in ["cd\\check.cmd/1", "call cd\\check.cmd/1"] {
+                let error = with_call(command, &root).expect_err(command).to_string();
+                assert!(
+                    error.contains("a space before the `/`"),
+                    "{command}: {error}"
+                );
+            }
+            for command in ["cd\\onlycmd", "pushd\\onlycmd"] {
+                assert_eq!(with_call(command, &root).expect(command), command);
+            }
+            assert_eq!(with_call("pushd\\both", &bare).unwrap(), "pushd\\both");
+            let reading = read("cd\\check.cmd & curl", Cmd);
+            assert!(reading.programs.is_empty() && reading.partial);
+            for command in ["title.x.cmd", "dir.cmd+x", "cd.x.cmd", "call cd\\check.cmd"] {
+                let mut task = crate::task::Task::new(1, "check", "2026-01-01");
+                task.accept = Some(command.into());
+                let checked = super::super::programs::preflight(&task, &[], &root);
+                assert_eq!(checked.skip, None, "{command}");
+            }
+        }
+        assert_eq!(
+            programs("cd\\ & cargo test", Cmd),
+            (vec!["cargo".to_string()], false)
+        );
     }
 
     #[test]
