@@ -1403,8 +1403,11 @@ fn read_in(
             let left = left_over(raw);
             named = !matches!(left.as_str(), "" | "call");
             calling = left == "call" || calling && left.is_empty();
-            // `%A% if errorlevel 1 exit 1` can be an `if`.
-            argument |= named && plain && block(&without_variables(raw)).is_none();
+            // `%A% if errorlevel 1 exit 1` can be an `if`, and so can `%A% errorlevel 1 exit 1`.
+            argument |= named
+                && plain
+                && block(&without_variables(raw)).is_none()
+                && !follows_if(&left, raw);
         }
         let outside = depth == 0 && mode != Mode::Block;
         let name = raw.trim_start_matches(separates);
@@ -1768,8 +1771,28 @@ fn read_in(
                     // as a space, but not one inside a variable, as in `>%A:x=y%`.
                     let name = skipped + name_end(&raw[skipped..], true);
                     if raw.contains('^') || !raw.matches('%').count().is_multiple_of(2) {
-                        // It is not certain where the name ends.
+                        // It is not certain where the name ends, so the program can stand behind each
+                        // separator.
                         hidden = true;
+                        let mut from = skipped;
+                        while let Some(end) = unquoted(&raw[from..], separates) {
+                            let next = raw[from + end..].trim_start_matches(separates);
+                            from = raw.len() - next.len();
+                            if !calling {
+                                reading.starts.push(candidate(next));
+                            } else if next.starts_with('@') {
+                                reading.starts.push(Start {
+                                    role: Role::Skipped,
+                                    ..candidate(next)
+                                });
+                            } else if let Some(name) = joined_name(next) {
+                                reading.starts.push(Start {
+                                    names: names(&name),
+                                    role: Role::Joined,
+                                    ..candidate(next)
+                                });
+                            }
+                        }
                     } else if stream || name < raw.len() {
                         let next =
                             rest[if stream { 1 } else { name }..].trim_start_matches(separates);
@@ -2068,6 +2091,19 @@ fn is_label(raw: &str) -> bool {
 fn ends_parenthesis(rest: &str) -> bool {
     let next = rest.chars().next();
     next.is_none_or(|c| separates(c) || matches!(c, '&' | '|' | '<' | '>' | '('))
+}
+
+/// Whether the word `raw` of cmd, `left` as [`left_over`] gives it, can stand right behind an `if`.
+fn follows_if(left: &str, raw: &str) -> bool {
+    let words = [
+        "/i",
+        "not",
+        "exist",
+        "defined",
+        "errorlevel",
+        "cmdextversion",
+    ];
+    words.contains(&left) || raw.contains("==")
 }
 
 /// What is left of the word `raw` of cmd when its variables are empty, in lower case. The program can
@@ -2882,6 +2918,9 @@ mod tests {
             ("%A% >nul;check x", "cannot tell which word"),
             ("%A% >&2check", "cannot tell which word"),
             ("%A% >nul;x & %B:x=y% check", "cannot tell which word"),
+            ("%A% >n^ul;check", "cannot tell which word"),
+            ("%A% >100%;check", "cannot tell which word"),
+            ("%A% >n^ul;x;check", "cannot tell which word"),
             ("%A% %B%;check/x", "as in `call %B%;check` and a space"),
             ("%A% %B%\\later.cmd", "as in `call %B%\\later.cmd`"),
             ("%A% %B%check/x", "a space before the `/`"),
@@ -2949,6 +2988,7 @@ mod tests {
             "call %A% >nul;check/x",
             "%A% call >%B:x=y% check/x",
             "%A% call >nul^;x check/y",
+            "%A% call >n^ul;check/x",
             "call %A% \"check\"/x",
             "@call %A% check/x",
             "tool & call %A% check/x",
@@ -3241,6 +3281,7 @@ mod tests {
             "call %A% >nul;(check)",
             "call %A%@\"check",
             "%A% call >%B:x=y% @check",
+            "%A% call >n^ul;@check",
             "call %A% call @check",
             "call %A% @\"check",
             "(call %A% @check)",
@@ -3272,6 +3313,7 @@ mod tests {
             "call >nul(check)",
             "call %A% check @x",
             "call %A% >nul;check @x",
+            "call %A% >n^ul;check x",
             "call %A% tool (x)",
             "call tool %A% @x",
             "call %A%tool @x",
@@ -3525,6 +3567,9 @@ mod tests {
             "tool & %A% call exit 1 & echo done",
             "tool & %A% @ exit 1 & echo done",
             "tool & %A% if errorlevel 1 exit 1 & echo done",
+            "tool & %A% errorlevel 1 exit 1 & echo done",
+            "tool & %A% NOT exist x exit 1 & echo done",
+            "tool & %A% a==b exit 1 & echo done",
             "tool & %A% ;@i^f errorlevel 1 exit 1 & echo done",
             "tool & %A% >nul exit 1 & echo done",
             "tool & %A% >out(1).txt exit 1 & echo done",
