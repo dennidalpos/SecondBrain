@@ -58,6 +58,8 @@ pub(super) struct Found {
 struct Start {
     /// The word as written, without quotes unless it holds a variable.
     word: String,
+    /// The name of its file stands in quotes, at least a part of it.
+    quoted: bool,
     /// The names of files that it can stand for.
     names: Vec<String>,
     /// The folders it can be started in, relative to the checkout; empty when they are too many.
@@ -75,6 +77,7 @@ impl Start {
     fn deep(text: &str, at: usize) -> Self {
         Self {
             word: text.to_string(),
+            quoted: false,
             names: Vec::new(),
             folders: Vec::new(),
             at,
@@ -1568,6 +1571,8 @@ fn read_in(
             let names = names(raw);
             Start {
                 word: names.first().cloned().unwrap_or_default(),
+                // An argument right behind the name has quotes of its own, as in `check/"x"`.
+                quoted: raw[..unquoted(raw, |c| c == '/').unwrap_or(raw.len())].contains('"'),
                 names,
                 folders: dirs(),
                 at,
@@ -1805,6 +1810,7 @@ fn read_in(
                         }));
                     reading.starts.extend(inner.whole.map(|name| Start {
                         word: name.clone(),
+                        quoted: true,
                         names: vec![name],
                         folders: dirs(),
                         at,
@@ -2428,6 +2434,12 @@ fn quotes_command(raw: &str) -> bool {
     !ended && names_command(raw)
 }
 
+/// Whether `call` needs the file `name` in quotes: `call my check` looks for `my`, and `call date`
+/// runs the command of cmd when the file is not there.
+fn needs_quotes(name: &str) -> bool {
+    name.contains(|c| separates(c) || "&|<>()".contains(c)) || names_command(name)
+}
+
 /// Whether the word `raw`, or its part before an argument, is the name of a command of cmd, also in
 /// quotes.
 fn names_command(raw: &str) -> bool {
@@ -2804,7 +2816,7 @@ pub(super) fn checked(command: &str, root: &Path, dialect: Dialect) -> anyhow::R
             "the acceptance command ends with `&`: sh then starts it in the background and reports success at once, so a failed check would count as passed. Remove the `&`"
         ),
         Some(Passes::Echoed) => anyhow::bail!(
-            "the acceptance command has only `echo` behind its last `||`: sh then reports success also after a failure, so a failed check would count as passed. Remove the `|| echo`, or end with an exit code, as in `tool || {{ echo failed; exit 1; }}`"
+            "when a program of the acceptance command fails, only `echo` runs behind `||`: sh then reports success, so a failed check would count as passed. Remove the `|| echo`, or end with an exit code, as in `tool || {{ echo failed; exit 1; }}`"
         ),
         Some(Passes::Followed) => anyhow::bail!(
             "the acceptance command has only `echo` behind its last `;` or `&`: sh then reports success also after a failure, so a failed check would count as passed. Write `&&` instead of `;` or `&`, as in `tool && echo done`"
@@ -2878,34 +2890,39 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
             Some(_) => " and a space before the `/`",
             None => "",
         };
+        // A word with a variable still has its quotes.
+        let file = match start.quoted && !start.word.contains('"') && needs_quotes(name) {
+            true => format!("\"{name}\""),
+            false => name.clone(),
+        };
         // A variable can hold the folder of the file.
         let written = match start.word.strip_suffix(argument.unwrap_or_default()) {
-            Some(word) if word.contains('%') => word,
-            _ => name,
+            Some(word) if word.contains('%') && word != name => word,
+            _ => &file,
         };
         match start.role {
             Role::Block => anyhow::bail!(
                 "the acceptance command names the batch file {name} behind `if` or `for`, where sb does not add `call`. {LOST}. Write `call {written}`{space} in the command"
             ),
             Role::Joined => anyhow::bail!(
-                "the acceptance command starts the batch file {name} with an argument right behind its name. cmd.exe then does not always keep its exit code, not even after `call`, so a failed check could count as passed. Write `call {name}` and a space before the `/` in the command"
+                "the acceptance command starts the batch file {name} with an argument right behind its name. cmd.exe then does not always keep its exit code, not even after `call`, so a failed check could count as passed. Write `call {file}` and a space before the `/` in the command"
             ),
             Role::Nested | Role::Whole => anyhow::bail!(
-                "the acceptance command starts the batch file {name} through another `cmd`, where sb does not add `call`. {LOST}. Write `cmd /c call {name}`{space} in the command"
+                "the acceptance command starts the batch file {name} through another `cmd`, where sb does not add `call`. {LOST}. Write `cmd /c call {file}`{space} in the command"
             ),
             Role::Unclear => anyhow::bail!(
                 "the acceptance command names the batch file {name} where sb cannot tell which word is the program, so it does not add `call`. {LOST}. Write `call` before the program, as in `call {written}`{space}"
             ),
             Role::Program if command.contains(['^', '%']) => anyhow::bail!(
-                "the acceptance command starts the batch file {0}, whose exit code cmd.exe keeps only after `call`; sb adds `call` by itself, but not to a command with `^` or `%`, which `call` reads a second time. Write `call {0}` in the command and check these characters",
-                start.word
+                "the acceptance command starts the batch file {0}, whose exit code cmd.exe keeps only after `call`; sb adds `call` by itself, but not to a command with `^` or `%`, which `call` reads a second time. Write `call {1}` in the command and check these characters",
+                start.word,
+                if file == *name { &start.word } else { &file }
             ),
             Role::Program
                 if asks_for_help(&command_line(&command[start.at..], false).arguments) =>
             {
                 anyhow::bail!(
-                    "the acceptance command starts the batch file {0} with a `/?` without quotes. cmd.exe keeps its exit code only after `call`, which shows its own help for a `/?` and starts nothing. Write the argument in quotes, as in `call {0} \"/?\"`",
-                    name
+                    "the acceptance command starts the batch file {name} with a `/?` without quotes. cmd.exe keeps its exit code only after `call`, which shows its own help for a `/?` and starts nothing. Write the argument in quotes, as in `call {file} \"/?\"`"
                 )
             }
             Role::Program => places.push(start.at),
@@ -2918,7 +2935,7 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
             "the acceptance command ends with `&`, or has nothing behind one that can fail, such as `echo` or `rem`, or a `rem`, `:` or `)` at the start of a command makes cmd.exe ignore the rest of the line. cmd.exe then reports success in any case, so a failed check would count as passed. Remove that part, or write `&&` before an `echo`, as in `tool && echo done`"
         ),
         Some(Passes::Echoed) => anyhow::bail!(
-            "the acceptance command has only `echo` or `rem` behind its last `||`: cmd.exe then reports success also after a failure, so a failed check would count as passed. Remove the `|| echo` or `|| rem`, or end with an exit code, as in `tool || (echo failed & exit /b 1)`"
+            "when a program of the acceptance command fails, only `echo` or `rem` runs behind `||`: cmd.exe then reports success, so a failed check would count as passed. Remove the `|| echo` or `|| rem`, or end with an exit code, as in `tool || (echo failed & exit /b 1)`"
         ),
         // `Followed` is only for sh.
         Some(Passes::Followed) | None => {}
@@ -3154,6 +3171,61 @@ mod tests {
             std::fs::write(root.join(file), "").unwrap();
         }
         root
+    }
+
+    /// Without its quotes, `call my check` starts nothing, and `call date` runs the command of cmd
+    /// and reports success once the file is gone.
+    #[test]
+    fn a_proposed_call_keeps_the_quotes_that_the_name_needs() {
+        let root = checkout("quotes");
+        std::fs::write(root.join("my check.cmd"), "").unwrap();
+        for (command, proposed) in [
+            ("\"date\" \"a^b\"", "Write `call \"date\"` in"),
+            ("\"my check\" \"a^b\"", "Write `call \"my check\"` in"),
+            ("\"my check\";1 \"a^b\"", "Write `call \"my check\"` in"),
+            ("\"a b/in\" \"a^b\"", "Write `call \"a b/in\"` in"),
+            ("if a==a \"date\" x", "Write `call \"date\"` in"),
+            ("if a==a \"my check\" x", "Write `call \"my check\"` in"),
+            ("\"date\"/x", "Write `call \"date\"` and a space"),
+            ("\"my check\"/x", "Write `call \"my check\"` and a space"),
+            (
+                "call \"my check\"/x",
+                "Write `call \"my check\"` and a space",
+            ),
+            ("cmd /c \"date\"", "Write `cmd /c call \"date\"` in"),
+            ("cmd /c \"my check\"", "Write `cmd /c call \"my check\"` in"),
+            ("\"date\" /?", "as in `call \"date\" \"/?\"`"),
+            ("\"my check\" /?", "as in `call \"my check\" \"/?\"`"),
+            ("%A% \"my check\"", "as in `call \"my check\"`"),
+            // These need none, or keep what stands around the name.
+            ("\"check\" \"a^b\"", "Write `call check` in"),
+            ("check;1 \"a^b\"", "Write `call check` in"),
+            ("check/\"my x\"", "Write `call check` and a space"),
+            ("date.cmd \"a^b\"", "Write `call date.cmd` in"),
+            ("%A%\"date\" x", "Write `call %A%\"date\"` in"),
+            ("if a==a %A%check", "Write `call %A%check` in"),
+            ("cmd /c \"check\"", "Write `cmd /c call check` in"),
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains(proposed), "{command}: {error}");
+        }
+    }
+
+    /// Behind `|| echo x` another `||` can follow that never runs, so nothing is said of the last one.
+    #[test]
+    fn the_refusal_of_echo_names_what_runs_after_a_failure() {
+        let root = checkout("after-failure");
+        for command in ["tool || echo x", "tool || echo x || other"] {
+            for (dialect, runs) in [
+                (Sh, "only `echo` runs behind `||`"),
+                (Cmd, "only `echo` or `rem` runs behind `||`"),
+            ] {
+                let error = checked(command, &root, dialect).expect_err(command);
+                let error = error.to_string();
+                assert!(error.contains(runs), "{command}: {error}");
+                assert!(!error.contains("last"), "{command}: {error}");
+            }
+        }
     }
 
     /// What the real `cmd.exe` does with the lines of this test and the next two was compared by
@@ -3398,9 +3470,9 @@ mod tests {
             ("ti^me /t", "with `^` or `%`"),
             ("cmd /c \"time\"", "through another `cmd`"),
             // No file starts, but the failure of the program before it is still lost.
-            ("tool || rem.x", "behind its last `||`"),
+            ("tool || rem.x", "`rem` runs behind `||`"),
             ("check & rem.x", "nothing behind one that can fail"),
-            ("tool || echo.\"x\"", "behind its last `||`"),
+            ("tool || echo.\"x\"", "`rem` runs behind `||`"),
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
             assert!(error.contains(reason), "{command}: {error}");
@@ -3548,8 +3620,8 @@ mod tests {
             ("call dir.cmd+x/1", "a space before the `/`"),
             ("if a==a title.x.cmd", "behind `if` or `for`"),
             ("if a==a dir.cmd+x", "behind `if` or `for`"),
-            ("tool || echo.a+b", "behind its last `||`"),
-            ("tool || echo.x.cmd", "behind its last `||`"),
+            ("tool || echo.a+b", "`rem` runs behind `||`"),
+            ("tool || echo.x.cmd", "`rem` runs behind `||`"),
             ("tool & echo.x.cmd", "nothing behind one that can fail"),
         ] {
             let error = with_call(command, &root).expect_err(command).to_string();
@@ -3559,7 +3631,7 @@ mod tests {
             with_call("tool || echo.a+b", &bare)
                 .unwrap_err()
                 .to_string()
-                .contains("behind its last `||`")
+                .contains("`rem` runs behind `||`")
         );
         // `\` is a folder separator only on Windows.
         if cfg!(windows) {
