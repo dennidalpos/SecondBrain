@@ -2,9 +2,11 @@
 //! Unix, `cmd.exe` on Windows. This is not a full shell parser. Where it meets something it
 //! does not follow, it stops and says so, and never guesses a program.
 
+use regex::Regex;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::str::Chars;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Dialect {
@@ -36,6 +38,8 @@ enum Passes {
     Dropped,
     /// Only `echo`, or `rem` in cmd, runs after a failure, as in `tool || echo failed`.
     Echoed,
+    /// sh only: nothing but `echo` runs behind the last `;` or `&`, as in `tool; echo done`.
+    Followed,
 }
 
 #[derive(Debug, PartialEq)]
@@ -871,7 +875,8 @@ fn ignores_command(rest: &str) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 enum Ending {
     Other,
-    /// `||` came, or `&&` behind `|| echo …`: only another `echo` makes it one.
+    /// `||` came, or `&&` behind `|| echo …`: only another `echo` makes it one. For the lists of
+    /// `ends_in_echo` also a `;` or `&`.
     Open,
     /// Nothing but `echo` stands behind the last `||`.
     Echo,
@@ -994,18 +999,42 @@ fn first_hold(line: &str) -> usize {
     hold.map_or(line.len(), |(at, _)| at)
 }
 
+/// Whether an expansion in the word `raw` of `sh` can end the shell: `$[1/0]`, or a `${…}` other than
+/// the plain ones, such as `${A/x/y}`, which `dash` does not know.
+fn expansion_can_end(raw: &str) -> bool {
+    static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
+        let name = "(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)";
+        Regex::new(&format!(
+            "^(?:[?#@*$!-]|#?{name}|{name}(?::?[-+]|[#%])[^}}]*)\\}}"
+        ))
+        .unwrap()
+    });
+    raw.contains("$[") || !raw.split("${").skip(1).all(|rest| PLAIN.is_match(rest))
+}
+
+/// Whether `text` can name an element of an array, as `A[1/0]`: `bash` ends when it cannot compute
+/// the index.
+fn is_indexed(text: &str) -> bool {
+    let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.split('[')
+        .rev()
+        .skip(1)
+        .any(|part| part.ends_with(named))
+}
+
 /// Whether `command` of `sh` ends with `|| echo …` outside groups, `if` and loops, so that it cannot
+/// fail. With `lists` also whether it ends with `; echo …` or `& echo …` behind something that can
 /// fail. The answer is no where a part is not read, and where a command before it can end the
 /// shell.
-fn ends_in_echo(command: &str) -> bool {
+fn ends_in_echo(command: &str, lists: bool) -> bool {
     // They end the shell, or do so in some shells when they fail, or change what a failure does.
     const ENDS: &[&str] = &[
         ".", ":", "break", "builtin", "continue", "declare", "eval", "exec", "exit", "export",
         "kill", "local", "readonly", "return", "set", "shift", "shopt", "source", "times", "trap",
         "typeset", "unset",
     ];
-    // Another line can follow a comment.
-    if command.contains('\n') {
+    // Another line can follow a comment. A `\` at the end belongs to the last word.
+    if command.contains('\n') || lists && command.ends_with('\\') {
         return false;
     }
     let mut lexer = Lexer {
@@ -1036,9 +1065,18 @@ fn ends_in_echo(command: &str) -> bool {
     // Something since the last `||` that counts can make its `echo` fail, as a file that cannot be
     // written. What follows another `||` can then run.
     let mut risky = false;
+    // The command is built into the shell, which can read its arguments as elements of an array.
+    let mut builtin = false;
     while let Some(token) = lexer.next(false) {
         let at = command.len() - lexer.left;
         let raw = &command[at..command.len() - lexer.remaining()];
+        if lists
+            && ending != Ending::Skipped
+            && let Token::Word { text, variable, .. } = &token
+            && (*variable && expansion_can_end(raw) || (start || builtin) && is_indexed(text))
+        {
+            return false;
+        }
         if ending != Ending::Skipped {
             risky |= raw.contains("${") || raw.contains("$[");
             risky |= target && !is_safe_target(command[..at].trim_end(), raw, Dialect::Sh);
@@ -1086,11 +1124,27 @@ fn ends_in_echo(command: &str) -> bool {
                     ending = Ending::Open;
                 }
                 (target, empty) = (true, false);
+                // `dash` does not know `&>`: in `echo x &>log tool` it starts `tool`.
+                start |= lists && ending == Ending::Echo && raw.starts_with("&>");
             }
             Token::Next { .. } if empty => return false,
             Token::Next { .. } => {
+                let unsure = ending == Ending::Echo && risky;
                 ending = ending.after(raw, depth == 0 && can_fail, Dialect::Sh);
                 risky &= !(raw == "||" && ending == Ending::Open);
+                match raw {
+                    // The result so far is dropped: only the next list decides.
+                    ";" | "&" if lists && depth == 0 && can_fail => {
+                        risky = false;
+                        // Behind `echo x;` nothing has to follow.
+                        if ending != Ending::Echo {
+                            ending = Ending::Open;
+                        }
+                    }
+                    // What follows can run.
+                    "||" if lists && unsure => ending = Ending::Other,
+                    _ => {}
+                }
                 (start, empty, closed, by_command) = (true, true, false, false);
             }
             Token::Open if !empty => return false,
@@ -1114,7 +1168,9 @@ fn ends_in_echo(command: &str) -> bool {
                 if ending != Ending::Skipped {
                     ending = Ending::Other;
                 }
-                match kind(word, quoted, Dialect::Sh) {
+                let kind = kind(word, quoted, Dialect::Sh);
+                builtin = !matches!(kind, Kind::Program) && word != "echo";
+                match kind {
                     Kind::Prefix => {
                         if word != "!" {
                             ending = Ending::Other;
@@ -1131,6 +1187,9 @@ fn ends_in_echo(command: &str) -> bool {
                         // `"A=1"` is the name of a program too.
                         if !fixed && !by_command && super::programs::is_assignment(raw) {
                             ending = open;
+                        }
+                        if lists && fixed && ending != Ending::Skipped {
+                            return false;
                         }
                     }
                     _ if ENDS.contains(&word) && dead => start = false,
@@ -2151,8 +2210,10 @@ fn read_in(
             .or(cut)
     } else if background || ends_in_background(command) {
         Some(Passes::Dropped)
+    } else if ends_in_echo(command, false) {
+        Some(Passes::Echoed)
     } else {
-        ends_in_echo(command).then_some(Passes::Echoed)
+        ends_in_echo(command, true).then_some(Passes::Followed)
     };
     reading
 }
@@ -2522,6 +2583,9 @@ pub(super) fn checked(command: &str, root: &Path, dialect: Dialect) -> anyhow::R
         Some(Passes::Echoed) => anyhow::bail!(
             "the acceptance command has only `echo` behind its last `||`: sh then reports success also after a failure, so a failed check would count as passed. Remove the `|| echo`, or end with an exit code, as in `tool || {{ echo failed; exit 1; }}`"
         ),
+        Some(Passes::Followed) => anyhow::bail!(
+            "the acceptance command has only `echo` behind its last `;` or `&`: sh then reports success also after a failure, so a failed check would count as passed. Write `&&` instead of `;` or `&`, as in `tool && echo done`"
+        ),
         None => Ok(command.to_string()),
     }
 }
@@ -2630,7 +2694,8 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
         Some(Passes::Echoed) => anyhow::bail!(
             "the acceptance command has only `echo` or `rem` behind its last `||`: cmd.exe then reports success also after a failure, so a failed check would count as passed. Remove the `|| echo` or `|| rem`, or end with an exit code, as in `tool || (echo failed & exit /b 1)`"
         ),
-        None => {}
+        // `Followed` is only for sh.
+        Some(Passes::Followed) | None => {}
     }
     let mut text = command.to_string();
     places.sort_unstable();
@@ -4010,7 +4075,6 @@ mod tests {
             "tool '&'",
             "tool # x &",
             "tool 2>&1",
-            "tool & echo done",
         ] {
             assert_eq!(checked(command, root, Dialect::Sh).unwrap(), command);
         }
@@ -4450,7 +4514,6 @@ mod tests {
             "tool || echo x; ! echo y",
             "tool || echo x; echo y && tool",
             "tool || echo x; echo y | tool",
-            "tool || echo x; tool; echo y",
             "tool || command -v echo",
             "tool || command A=1 echo x",
             "tool || \"A=1\" echo x",
@@ -4539,7 +4602,6 @@ mod tests {
             "tool || { echo x; }",
             "tool || echo x || (tool)",
             "tool || echo x || { exit 1; }",
-            "tool; echo x",
             "if tool; then tool || echo x; fi",
             "if tool; then tool; else tool || echo x; fi",
             "for i in a; do tool || echo x; done",
@@ -4550,7 +4612,6 @@ mod tests {
             "(tool) } || echo x",
             "(tool) then tool || echo x",
             "tool; ; tool || echo x",
-            "(tool ||); echo x",
             "tool || echo x &&",
             "tool || echo x >",
             "tool || echo x )",
@@ -4558,6 +4619,174 @@ mod tests {
             "{ tool || echo x",
         ] {
             assert_eq!(checked(command, root, Sh).expect(command), command);
+        }
+    }
+
+    #[test]
+    fn a_command_of_sh_that_ends_in_a_list_of_echo_is_refused() {
+        let root = Path::new("");
+        for command in [
+            "tool; echo done",
+            "tool;echo done;",
+            "tool & echo done",
+            "tool&echo done",
+            "tool; echo done # x",
+            "tool; echo done >&2",
+            "tool; echo $?",
+            "tool; echo exit $?",
+            "tool; echo \"$A ${B}: ${?}\"",
+            "tool; \"echo\" x",
+            "tool; echo a[0]",
+            "tool; echo x; echo y",
+            "tool; echo x && echo y",
+            "tool; tool; echo x",
+            "tool && tool; echo x",
+            "tool || tool; echo x",
+            "tool | tool; echo x",
+            "tool & tool & echo x",
+            "tool & wait; echo x",
+            "tool & wait $!; echo x",
+            "tool || echo x; tool; echo y",
+            "tool || echo x & echo y",
+            "tool | echo x; echo y",
+            "! tool; echo x",
+            "tool; A=1 echo x",
+            "tool; A=1; echo x",
+            "tool; command echo x",
+            "A=1; tool; echo x",
+            "A=1 tool; echo x",
+            "$TOOL x; echo exit",
+            "tool ${A:-1} ${B%.x} ${#C} $1; echo x",
+            "tool 'a[1/0]'; echo x",
+            "tool \"a; echo x\"; echo y",
+            "tool >log 2>&1; echo x",
+            "tool &>log; echo x",
+            // As with `|| echo`: a failure of `tool` is lost, whatever the file does.
+            "tool; echo x >log",
+            "tool; >log echo x",
+            "tool; echo x &>/dev/null",
+            "cd sub; echo x",
+            "test -f x; echo x",
+            "[[ -f x && -f y ]]; echo x",
+            "(tool); echo x",
+            "{ tool; echo x; }; echo y",
+            "if tool; then echo x; fi; echo done",
+            "for i in a b; do tool $i; done; echo done",
+            "while tool; do tool; done & echo done",
+            // What follows this `||` never runs.
+            "tool; echo x || exit 1",
+            "tool; echo x >&2 || exit 1",
+            "tool >log; echo x || exit 1",
+            "tool; echo x || tool",
+            "tool; echo x || exit 1; echo y",
+            "tool || echo x >log; echo y || exit 1",
+            "tool; echo x || A[1]=x ${B/x/y}",
+            // sh refuses it itself.
+            "(tool ||); echo x",
+        ] {
+            let error = checked(command, root, Sh).expect_err(command).to_string();
+            assert!(error.contains("Write `&&`"), "{command}: {error}");
+        }
+        // The other reasons keep their own advice.
+        for (command, advice) in [
+            ("tool; tool || echo x", "Remove the `|| echo`"),
+            ("tool; echo x || echo y", "Remove the `|| echo`"),
+            ("tool; echo x &", "Remove the `&`"),
+        ] {
+            let error = checked(command, root, Sh).expect_err(command).to_string();
+            assert!(error.contains(advice), "{command}: {error}");
+        }
+        for command in [
+            "tool; tool",
+            "tool && echo done",
+            "tool;",
+            "tool; # echo x",
+            "tool # ; echo x",
+            "tool '; echo x'",
+            "tool \\; echo x",
+            "tool; echo x\ntool",
+            // Nothing before it can fail.
+            "echo x; echo y",
+            "echo x & echo y",
+            "A=1; echo x",
+            // The last list can fail.
+            "tool; ! echo x",
+            "tool; echo\\",
+            "tool; echo x && tool",
+            "tool; echo x | tool",
+            "tool; echo x; tool",
+            "tool & echo x; wait $!",
+            "tool; echo x >log || tool",
+            "tool; echo x >log || exit 1",
+            "tool; echo x || tool && tool",
+            "tool; echo x &>log tool",
+            // The shell can end before it.
+            "set -e; tool; echo x",
+            "tool || exit 1; echo x",
+            "tool || { echo failed; exit 1; }; echo x",
+            "(tool || exit 1); echo x",
+            "tool; echo x; exit 1",
+            "trap 'exit 3' EXIT; tool; echo x",
+            "exec tool; echo x",
+            ". ./tool; echo x",
+            "eval \"$A\"; echo x",
+            "$A exit 1; echo x",
+            "A=exit; tool; $A 1; echo x",
+            "tool ${A:?}; echo x",
+            "tool ${A/x/y}; echo x",
+            "tool ${!A}; echo x",
+            "tool ${#A%x}; echo x",
+            "tool ${A[1]}; echo x",
+            "tool ${1A}; echo x",
+            "tool ${1:=x}; echo x",
+            "tool $[1/0]; echo x",
+            "tool; echo ${A/x/y}",
+            "UID=1; tool; echo x",
+            "tool; UID=1; echo x",
+            "A[1/0]=x; tool; echo x",
+            "test -v 'A[1/0]'; echo x",
+            "[[ A[1/0] -eq 1 ]]; echo x",
+            "printf -v A[1/0] x; echo x",
+            // Not read.
+            "tool $(x); echo x",
+            "tool `x`; echo x",
+            "f() { tool; }; f; echo x",
+            "case x in x) tool;; esac; echo x",
+            "tool <<x; echo x",
+            // Known limits: groups, `if` and loops, and `echo` in a pipe.
+            "(tool; echo x)",
+            "{ tool; echo x; }",
+            "if tool; then tool; echo x; fi",
+            "for i in a; do tool; echo x; done",
+            "tool; (echo x)",
+            "tool; echo x | echo y",
+            // sh refuses these itself.
+            "; echo x",
+            "tool; ; echo x",
+            "tool & ; echo x",
+            "tool; echo x )",
+            "(tool; echo x",
+            "tool; echo x >",
+        ] {
+            assert_eq!(checked(command, root, Sh).expect(command), command);
+        }
+    }
+
+    #[test]
+    fn a_long_command_of_sh_is_read_at_once() {
+        for word in [
+            "tool; ",
+            "tool & ",
+            "echo x || ",
+            "tool ${A:-1} a[1]; ",
+            "(",
+            "{ ",
+            "$A[",
+        ] {
+            let command = word.repeat(8000 / word.len()) + "tool; echo x";
+            let before = std::time::Instant::now();
+            read(&command, Sh);
+            assert!(before.elapsed().as_secs() < 5, "{word}");
         }
     }
 
