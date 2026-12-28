@@ -65,6 +65,9 @@ struct Start {
     /// Where the word starts in the command, in bytes, with its quote.
     at: usize,
     role: Role,
+    /// Set when cmd runs its own command here and no file, see [`own_command`]: the file that has to
+    /// exist for cmd to look for a program after all. Empty when none does.
+    own: Option<String>,
 }
 
 impl Start {
@@ -76,6 +79,7 @@ impl Start {
             folders: Vec::new(),
             at,
             role: Role::Deep,
+            own: None,
         }
     }
 }
@@ -175,6 +179,10 @@ const CMD_BUILTINS: &[&str] = &[
     "popd", "prompt", "pushd", "rd", "ren", "rename", "rmdir", "set", "setlocal", "shift", "title",
     "type", "ver", "verify", "vol",
 ];
+
+/// The other commands of `cmd.exe`, without `if` and `for`. `kind` does not take each of them for one,
+/// or not with an argument right behind it.
+const CMD_OTHERS: &[&str] = &["call", "rem", "start", "time", "dpath", "keys"];
 
 /// How many words of a command are looked up as batch files. A lookup goes through the folders of
 /// the PATH.
@@ -1490,6 +1498,7 @@ fn read_in(
                     Mode::Block => Role::Block,
                     _ => Role::Unclear,
                 },
+                own: None,
             }
         };
         // The same for a word with variables, by what is left of it when they are empty. None when
@@ -1705,6 +1714,7 @@ fn read_in(
                         folders: dirs(),
                         at,
                         role: Role::Whole,
+                        own: None,
                     }));
                 }
             }
@@ -2090,6 +2100,13 @@ fn read_in(
                 }
                 let kind = kind(&word, quoted, dialect);
                 let starts_file = matches!(kind, Kind::Program | Kind::Unknown);
+                // Here it is certain that the word is the command.
+                let own = (cmd && !part).then_some(rest);
+                let own = own.and_then(|rest| own_command(rest, depth > 0));
+                let candidate = |raw: &str| Start {
+                    own: own.clone(),
+                    ..candidate(raw)
+                };
                 // In quotes, the name of a command of cmd starts a file with this name.
                 if cmd && !called && !starts_file && raw.contains('"') {
                     let role = match mode {
@@ -2247,12 +2264,10 @@ fn quotes_command(raw: &str) -> bool {
 /// Whether the word `raw`, or its part before an argument, is the name of a command of cmd, also in
 /// quotes.
 fn names_command(raw: &str) -> bool {
-    // `kind` does not take these for commands, or not with an argument right behind them.
-    let others = ["call", "rem", "if", "for", "start", "time", "dpath", "keys"];
     names(raw).iter().any(|name| {
         let lower = name.to_ascii_lowercase();
         // `start\tool.exe` is a file in a folder.
-        let other = others.iter().any(|other| {
+        let other = ["if", "for"].iter().chain(CMD_OTHERS).any(|other| {
             lower == *other || is_glued(&lower, other) && !lower[other.len()..].starts_with('\\')
         });
         other
@@ -2260,6 +2275,30 @@ fn names_command(raw: &str) -> bool {
                 kind(name, true, Dialect::Cmd),
                 Kind::Program | Kind::Unknown
             )
+    })
+}
+
+/// Whether cmd runs a command of its own for the name that `rest` starts with, in a group or not, and
+/// not a file with that name, as for `time /t`, `rem.x` and `time\x`, but not for `"time"` or `time-x`.
+/// When this gives a name, cmd looks for a program after all if that file exists as written, as for
+/// `time.cmd`, or for `time\x` with a file `x` without an ending. None where it is not a command of cmd,
+/// or that is not certain. `if` and `for` are not here: `if/i` and `for.x` start files.
+fn own_command(rest: &str, group: bool) -> Option<String> {
+    let rest = rest.trim_start_matches(|c| c == '@' || separates(c));
+    // Outside a group, `)` belongs to the name.
+    let ends = |c| separates(c) || "\n&|<>(/+[]".contains(c) || group && c == ')';
+    let name = &rest[..unquoted(rest, ends).unwrap_or(rest.len())];
+    if name.contains(['^', '%']) {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let mut commands = CMD_BUILTINS.iter().chain(CMD_OTHERS);
+    commands.find_map(|command| match lower.strip_prefix(command)? {
+        "" => Some(String::new()),
+        after if !after.starts_with(['.', ':', '\\']) => None,
+        // With one of these it is never a file.
+        after if after.contains(['"', ':']) => Some(String::new()),
+        _ => Some(name.to_string()),
     })
 }
 
@@ -2571,6 +2610,18 @@ fn is_batch(word: &str, folders: &[PathBuf], root: &Path, ending: bool) -> bool 
     !known && ending && ends_as_batch(Path::new(word))
 }
 
+/// Whether cmd runs its own command in each of `folders` of the checkout, where `own` is as in
+/// [`Start`].
+fn runs_own(own: &str, folders: &[PathBuf], root: &Path) -> bool {
+    if own.is_empty() {
+        return true;
+    }
+    // cmd looks for it only in the current folder. A batch file with its ending that is nowhere can
+    // still be made before cmd gets there.
+    let exists = folders.iter().any(|dir| root.join(dir).join(own).is_file());
+    !exists && (!ends_as_batch(Path::new(own)) || is_batch(own, folders, root, false))
+}
+
 /// `command` as the shell `dialect` gets it, or why its result would tell nothing.
 pub(super) fn checked(command: &str, root: &Path, dialect: Dialect) -> anyhow::Result<String> {
     if dialect == Dialect::Cmd {
@@ -2595,7 +2646,8 @@ pub(super) fn checked(command: &str, root: &Path, dialect: Dialect) -> anyhow::R
 /// `call` reads `^` and `%` a second time, so a command that holds one of them is refused: only
 /// its author can tell what it should become. A command is refused as well where it is not clear
 /// which word is the program, as behind an `if` or `for`, or where `call` would not help, and
-/// when it cannot fail.
+/// when it cannot fail. Where cmd runs a command of its own, as for `time /t`, the line stays as it is,
+/// because `call` would start a file with that name.
 fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
     const LOST: &str = "Without it cmd.exe does not always keep the exit code of a batch file, so a failed check could count as passed";
     let crowded = || {
@@ -2627,13 +2679,15 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
         let ending = start.role != Role::Whole;
         let mut name = None;
         for found in &start.names {
-            let key = (found.clone(), start.folders.clone(), ending);
+            let (folders, own) = (&start.folders, &start.own);
+            let key = (found.clone(), folders.clone(), ending, own.clone());
             if known.len() == MOST_WORDS && !known.contains_key(&key) {
                 return Err(crowded());
             }
-            let batch = known
-                .entry(key)
-                .or_insert_with(|| is_batch(found, &start.folders, root, ending));
+            let batch = known.entry(key).or_insert_with(|| {
+                let own = own.as_ref().is_some_and(|own| runs_own(own, folders, root));
+                !own && is_batch(found, folders, root, ending)
+            });
             if *batch {
                 name = Some(found);
                 break;
@@ -2998,8 +3052,6 @@ mod tests {
             ("date.cmd;1", "call date.cmd;1"),
             ("\"date.cmd\";1", "call \"date.cmd\";1"),
             ("\"date\" x", "call \"date\" x"),
-            // Here the quotes belong to the argument.
-            ("date/\"t\"", "call date/\"t\""),
             ("cd,a b & in", "cd,a b & call in"),
             ("cd/da b & in", "cd/da b & call in"),
             ("cd /da b & in", "cd /da b & call in"),
@@ -3045,6 +3097,157 @@ mod tests {
             ),
         ] {
             assert_eq!(with_call(command, &root).expect(command), expected);
+        }
+    }
+
+    /// In the real `cmd.exe` none of the lines that stay starts a file of the checkout, and with
+    /// `call` most of them do.
+    #[test]
+    fn a_command_of_cmd_gets_no_call_when_a_file_has_its_name() {
+        let root = checkout("own");
+        std::fs::create_dir(root.join("time")).unwrap();
+        for file in [
+            "time.cmd",
+            "time.x.cmd",
+            "time[x.cmd",
+            "time-x.cmd",
+            "rem.x.cmd",
+            "rem+x.cmd",
+            "start.cmd",
+            "dpath.cmd",
+            "keys.cmd",
+            "call.x.cmd",
+            "dir[x.cmd",
+            "echo.x.cmd",
+            "sub/time.cmd",
+            "time/x.cmd",
+            "time/both",
+            "time/both.cmd",
+        ] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        for command in [
+            "time /t",
+            "TIME /T",
+            "time/t",
+            "@time /t",
+            "@ @time /t",
+            ";time /t",
+            "time;/t",
+            "time,/t",
+            "time",
+            "time /?",
+            "time/\"t\"",
+            "time.x /t",
+            "time.\"x.cmd\" /t",
+            "time:x /t",
+            "time:x.cmd /t",
+            "time[x /t",
+            "time(x) /t",
+            "(time /t)",
+            "(time)",
+            "((@time/t) & tool)",
+            "cd sub & time /t",
+            "cd sub && time /t",
+            "tool && time /t",
+            "tool || time /t",
+            "tool | time /t",
+            "time /t | tool",
+            ">nul time /t",
+            ">nul;time /t",
+            "time>nul /t",
+            "time /t && tool %A%",
+            "cmd /c time /t",
+            "cmd /c \"time /t\"",
+            "call cmd /c time /t",
+            "if a==a time /t",
+            "if a==b (tool) else time /t",
+            "for %i in (a) do @time /t",
+            "for /f %i in ('time /t') do echo %i",
+            "rem.x",
+            "REM.x y",
+            "@rem.x",
+            "(rem.x)",
+            "rem+x",
+            "rem.x & tool",
+            "cd sub & rem.x & tool",
+            "if a==a rem.x",
+            "start /b tool",
+            "start/b tool",
+            "dpath x",
+            "dpath/x",
+            "keys",
+            "keys/x",
+            "call.x",
+            "dir[x",
+            "echo.\"x\"",
+            // The author wrote `call`.
+            "call time /t",
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), command);
+        }
+        for (command, expected) in [
+            ("time /t && check", "time /t && call check"),
+            ("check & time /t", "call check & time /t"),
+            ("rem.x & check", "rem.x & call check"),
+            ("time.x /t && time.cmd", "time.x /t && call time.cmd"),
+            // Here cmd starts the file.
+            ("time.cmd", "call time.cmd"),
+            ("time.cmd /t", "call time.cmd /t"),
+            ("@Time.CMD /t", "@call Time.CMD /t"),
+            ("time.cmd;1", "call time.cmd;1"),
+            ("time.x.cmd /t", "call time.x.cmd /t"),
+            ("cd sub & time.cmd", "cd sub & call time.cmd"),
+            ("\"time\" /t", "call \"time\" /t"),
+            ("\"time.x\" /t", "call \"time.x\" /t"),
+            ("ti\"me\" /t", "call ti\"me\" /t"),
+            ("time-x /t", "call time-x /t"),
+            ("rem.x.cmd", "call rem.x.cmd"),
+            ("\"rem.x\"", "call \"rem.x\""),
+            ("start.cmd", "call start.cmd"),
+            // It can still be made before cmd gets there.
+            ("rem.later.cmd", "call rem.later.cmd"),
+        ] {
+            // Linux tells `time.CMD` from `time.cmd`.
+            if cfg!(windows) || !command.contains("CMD") {
+                assert_eq!(with_call(command, &root).expect(command), expected);
+            }
+        }
+        for (command, reason) in [
+            ("time.cmd/t", "a space before the `/`"),
+            ("\"time\"/t", "a space before the `/`"),
+            ("call time/t", "a space before the `/`"),
+            ("if a==a time.cmd", "behind `if` or `for`"),
+            ("if a==a \"time\" /t", "behind `if` or `for`"),
+            // Here the variable can hold the folder of the file, or a program.
+            ("%A%time /t", "with `^` or `%`"),
+            ("%A% time /t", "cannot tell which word"),
+            // This is not certain either.
+            ("ti^me /t", "with `^` or `%`"),
+            ("cmd /c \"time\"", "through another `cmd`"),
+            // No file starts, but the failure of the program before it is still lost.
+            ("tool || rem.x", "behind its last `||`"),
+            ("check & rem.x", "nothing behind one that can fail"),
+            ("tool || echo.\"x\"", "behind its last `||`"),
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(error.contains(reason), "{command}: {error}");
+        }
+        // Elsewhere a `\` parts no folders.
+        if cfg!(windows) {
+            for command in ["time\\x /t", "time\\\"both\" /t", "time\\sub\\x /t"] {
+                assert_eq!(with_call(command, &root).expect(command), command);
+            }
+            for command in [
+                ".\\time /t",
+                "sub\\time",
+                "time\\x.cmd",
+                // cmd finds a file with this name, and then looks for a program.
+                "time\\both /t",
+            ] {
+                let expected = format!("call {command}");
+                assert_eq!(with_call(command, &root).expect(command), expected);
+            }
         }
     }
 
@@ -5213,6 +5416,8 @@ mod tests {
             "echo a;b",
             "date",
             "date/t",
+            // Here the quotes belong to the argument.
+            "date/\"t\"",
             "%A%date x",
             "%A%date/\"t\"",
             "\"date\"x",
