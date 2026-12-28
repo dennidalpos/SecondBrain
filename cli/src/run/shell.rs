@@ -1323,7 +1323,7 @@ fn read_in(
                 }
                 head
             };
-            (called, calling, unsure) = (false, false, head.is_none());
+            (called, calling, named, unsure) = (false, false, false, head.is_none());
             match head {
                 None => lexer.chars = Text(after.chars()),
                 Some(Some(inner)) if level < DEEPEST => {
@@ -1505,7 +1505,9 @@ fn read_in(
                 !quoted && text.trim_start_matches(separates).starts_with(['@', '('])
             }
             // With a missing closing quote.
-            Token::Unknown => rest.trim_start_matches('^').starts_with(['@', '(']),
+            Token::Unknown => without_variables(rest)
+                .trim_start_matches(|c| c == '^' || separates(c))
+                .starts_with(['@', '(']),
             _ => false,
         };
         if behind && skipped {
@@ -1732,7 +1734,7 @@ fn read_in(
                 // Only the `else` of an `if` can follow, or the parentheses were text.
                 let block = mode == Mode::Block;
                 (start, target, changing, changed) = (block, false, false, None);
-                (called, calling, unsure) = (false, false, block);
+                (called, calling, named, unsure) = (false, false, false, block);
             }
             Token::Word { .. } if target => {
                 (target, previous) = (false, Previous::Target);
@@ -1744,8 +1746,7 @@ fn read_in(
                     continue;
                 }
                 // The name ends at a separator, the number of a stream after its digit: a
-                // command can follow at once, as in `>nul;check` and `>&2check`, also while the
-                // words before it can all be empty.
+                // command can follow at once, as in `>nul;check` and `>&2check`.
                 let stream = command[..at].trim_end().ends_with('&')
                     && raw.len() > 1
                     && raw.starts_with(|c: char| c.is_ascii_digit());
@@ -1755,13 +1756,26 @@ fn read_in(
                     unquoted(&raw[skipped..], separates).map(|end| skipped + end)
                 };
                 if cmd
-                    && (start || !named)
+                    && start
                     && let Some(end) = end
                 {
                     lexer.chars = Text(rest[end..].chars());
                     // `^` can make the separator a part of the name.
-                    unsure = !start && unsure || raw.contains('^');
+                    unsure = raw.contains('^');
                     mode = mode.unlisted();
+                } else if cmd && !named && end.is_some() {
+                    // The same while the words before it can all be empty. The separator then counts
+                    // as a space, but not one inside a variable, as in `>%A:x=y%`.
+                    let name = skipped + name_end(&raw[skipped..], true);
+                    if raw.contains('^') || !raw.matches('%').count().is_multiple_of(2) {
+                        // It is not certain where the name ends.
+                        hidden = true;
+                    } else if stream || name < raw.len() {
+                        let next =
+                            rest[if stream { 1 } else { name }..].trim_start_matches(separates);
+                        lexer.chars = Text(next.chars());
+                        (previous, redirected) = (Previous::Other, true);
+                    }
                 }
             }
             Token::Word {
@@ -2375,20 +2389,20 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
         let Some(name) = name else {
             continue;
         };
-        let space = if without_variables(&start.word)
-            .replace('"', "")
+        // What stands right behind the name, as `/x` in `%A%check/x`.
+        let left = without_variables(&start.word).replace('"', "");
+        let argument = left
+            .trim_start_matches(separates)
             .strip_prefix(name.as_str())
-            .is_some_and(|rest| rest.starts_with('/'))
-        {
-            " and a space before the `/`"
-        } else {
-            ""
+            .filter(|rest| rest.starts_with('/'));
+        let space = match argument {
+            Some(_) => " and a space before the `/`",
+            None => "",
         };
         // A variable can hold the folder of the file.
-        let written = if start.word.contains('%') && space.is_empty() {
-            &start.word
-        } else {
-            name
+        let written = match start.word.strip_suffix(argument.unwrap_or_default()) {
+            Some(word) if word.contains('%') => word,
+            _ => name,
         };
         match start.role {
             Role::Block => anyhow::bail!(
@@ -2867,6 +2881,8 @@ mod tests {
             ("%A% %B% >nul %A%check", "cannot tell which word"),
             ("%A% >nul;check x", "cannot tell which word"),
             ("%A% >&2check", "cannot tell which word"),
+            ("%A% >nul;x & %B:x=y% check", "cannot tell which word"),
+            ("%A% %B%;check/x", "as in `call %B%;check` and a space"),
             ("%A% %B%\\later.cmd", "as in `call %B%\\later.cmd`"),
             ("%A% %B%check/x", "a space before the `/`"),
             ("%A% %B%\"date\" x", "cannot tell which word"),
@@ -2931,6 +2947,8 @@ mod tests {
             "call %A% %B%check/x",
             "call %A% >nul check/x",
             "call %A% >nul;check/x",
+            "%A% call >%B:x=y% check/x",
+            "%A% call >nul^;x check/y",
             "call %A% \"check\"/x",
             "@call %A% check/x",
             "tool & call %A% check/x",
@@ -3220,6 +3238,9 @@ mod tests {
             "call %A% %B%@check",
             "call %A% >nul @check",
             "call %A% >nul;@check",
+            "call %A% >nul;(check)",
+            "call %A%@\"check",
+            "%A% call >%B:x=y% @check",
             "call %A% call @check",
             "call %A% @\"check",
             "(call %A% @check)",
@@ -3647,6 +3668,7 @@ mod tests {
         let root = checkout("fallback");
         for command in [
             "tool || echo failed",
+            "tool && %A% >nul;@tool || echo x",
             "tool||echo x",
             "check || echo x",
             "tool x 2>&1 || echo x >log 2>&1",
@@ -4216,6 +4238,7 @@ mod tests {
             ("call %SB_BLANK% check/x", (Some(0), true)),
             ("call %SB_BLANK% >nul;check/x", (Some(0), true)),
             ("%SB_BLANK% >nul;check x", (Some(0), true)),
+            ("tool && %SB_BLANK% >nul;@check || echo x", (Some(0), false)),
             ("call %SB_BLANK% @check", (Some(0), false)),
             ("call %SB_BLANK% (check)", (Some(0), false)),
             ("%SB_BLANK% call %SB_BLANK% @check", (Some(0), false)),
@@ -4707,6 +4730,8 @@ mod tests {
             "call %A% >nul \"echo\" x && curl",
             "%A% call %B% \"echo\" x && curl",
             "%A% >nul;\"echo\" x && curl",
+            // Where the name ends is not certain.
+            "%A% >nul^;\"echo\" x && curl",
             "call %A% >nul;\"echo\" x && curl",
             "%A% call %B% >nul,\"cd\" sub && curl",
             "%A% >&2\"echo\" x && curl",
@@ -4739,6 +4764,8 @@ mod tests {
                 ("%A% x && \"cd\" sub && curl", &[], true),
                 ("%A% x >nul;\"echo\" x && curl", &["curl"], true),
                 ("%A% >nul && curl", &["curl"], true),
+                ("%A% >nul;x && curl", &["curl"], true),
+                ("%A% >%B:x=y% && curl", &["curl"], true),
                 ("call %A% >nul 2>&1 && curl", &["curl"], true),
                 ("%A% x && %A% \"cd\" sub && curl", &[], true),
                 ("start/\"wait\" x && curl", &["start/wait", "curl"], false),
@@ -4923,6 +4950,7 @@ mod tests {
             "if a==a \"%A%check",
             "if a==a %A%\\later.cmd",
             "if %C% %A%check",
+            "if a==b (tool) else if %C% %A%check",
             "for %i in (a) do %A%check %i",
             "for %i in (check) do %i.cmd",
         ] {
