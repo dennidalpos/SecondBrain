@@ -101,6 +101,8 @@ enum Role {
     Unclear,
     /// It lies in too many other commands to be read.
     Deep,
+    /// It stands among more than [`MOST_WORDS`] words that can each be the program.
+    Crowded,
 }
 
 /// How much of a command of cmd is understood. It only goes down the list.
@@ -169,6 +171,10 @@ const CMD_BUILTINS: &[&str] = &[
     "popd", "prompt", "pushd", "rd", "ren", "rename", "rmdir", "set", "setlocal", "shift", "title",
     "type", "ver", "verify", "vol",
 ];
+
+/// How many words of a command are looked up as batch files. A lookup goes through the folders of
+/// the PATH.
+const MOST_WORDS: usize = 256;
 
 /// How the files end that cmd starts as programs.
 const ENDINGS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
@@ -1774,7 +1780,15 @@ fn read_in(
                         // It is not certain where the name ends, so the program can stand behind each
                         // separator.
                         hidden = true;
-                        let mut from = skipped;
+                        // Each one reads the rest of the word again.
+                        let crowded = raw.matches(separates).count() > MOST_WORDS;
+                        if crowded {
+                            reading.starts.push(Start {
+                                role: Role::Crowded,
+                                ..candidate("")
+                            });
+                        }
+                        let mut from = if crowded { raw.len() } else { skipped };
                         while let Some(end) = unquoted(&raw[from..], separates) {
                             let next = raw[from + end..].trim_start_matches(separates);
                             from = raw.len() - next.len();
@@ -2383,8 +2397,11 @@ pub(super) fn checked(command: &str, root: &Path, dialect: Dialect) -> anyhow::R
 /// when it cannot fail.
 fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
     const LOST: &str = "Without it cmd.exe does not always keep the exit code of a batch file, so a failed check could count as passed";
-    // A lookup goes through the folders of the PATH.
-    const MOST: usize = 256;
+    let crowded = || {
+        anyhow::anyhow!(
+            "the acceptance command holds more than {MOST_WORDS} words that can name a batch file, too many for sb to look up. {LOST}. Put the commands in a batch file and write `call` before each batch file in it and before its own name"
+        )
+    };
     let (mut places, mut known) = (Vec::new(), HashMap::new());
     let reading = read_from(command, Dialect::Cmd, Some(root));
     for start in reading.starts {
@@ -2395,6 +2412,7 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
             Role::Skipped => anyhow::bail!(
                 "the acceptance command has a `@` or `(` right behind `call`, or behind a variable there that can be empty: cmd.exe then starts nothing and reports success, so the check would count as passed without having run. Write `call` right before the program, as in `@call check` or `(call check)`, and an argument in quotes, as in `call %TOOL% \"@file\"`"
             ),
+            Role::Crowded => return Err(crowded()),
             Role::Open => anyhow::bail!(
                 "the acceptance command starts `cmd /k`, which stays open and does not hand on the exit code of what it runs, so a failed check could count as passed. Write `cmd /c`, and `call` before a batch file, as in `cmd /c call check`"
             ),
@@ -2409,10 +2427,8 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
         let mut name = None;
         for found in &start.names {
             let key = (found.clone(), start.folders.clone(), ending);
-            if known.len() == MOST && !known.contains_key(&key) {
-                anyhow::bail!(
-                    "the acceptance command holds more than {MOST} words that can name a batch file, too many for sb to look up. {LOST}. Put the commands in a batch file and write `call` before each batch file in it and before its own name"
-                );
+            if known.len() == MOST_WORDS && !known.contains_key(&key) {
+                return Err(crowded());
             }
             let batch = known
                 .entry(key)
@@ -2467,7 +2483,7 @@ fn with_call(command: &str, root: &Path) -> anyhow::Result<String> {
             }
             Role::Program => places.push(start.at),
             // Refused above.
-            Role::Help | Role::Skipped | Role::Open | Role::Deep => {}
+            Role::Help | Role::Skipped | Role::Open | Role::Deep | Role::Crowded => {}
         }
     }
     match reading.always_passes {
@@ -4647,6 +4663,12 @@ mod tests {
         refused(&format!("%A%{words}"));
         let words = format!("tool{words}");
         assert_eq!(with_call(&words, &root).unwrap(), words);
+        // Behind each `;` the program can stand, and nothing is kept for one of them.
+        for start in ["%A% >n^", "%A% call >n^", "%A% >100%"] {
+            let command = format!("{start}{} x", ";y".repeat(4_000));
+            refused(&command);
+            assert!(read(&command, Cmd).starts.len() < 5, "{start}");
+        }
         // Nothing is read again and again, also where every word could be another `cmd` or `call`.
         for part in [
             "cmd /c if a==a ",
