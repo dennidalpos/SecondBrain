@@ -945,6 +945,40 @@ x
         }
     }
 
+    /// cmd looks for `@echo`, and `call` shows its help: no program has to be there.
+    #[cfg(windows)]
+    #[test]
+    fn a_message_that_fails_is_not_a_missing_program() {
+        let root = Path::new("no-checkout");
+        let mut t = Task::new(1, "x", "2026-01-01");
+        for command in [
+            "cargo test || >nul @echo x",
+            "cargo test || ^@echo x",
+            "cargo test || ^@echo.x",
+            "cargo test || call rem/?",
+            "cargo test || call rem.x /?",
+            "cargo test || @call call rem.x /?",
+        ] {
+            t.accept = Some(command.into());
+            let found = preflight(&t, &[], root);
+            assert_eq!(found.skip, None, "{command}");
+            let missing = found.notes.iter().any(|note| note != PARTLY_READ);
+            assert!(!missing, "{command}: {:?}", found.notes);
+            assert_eq!(allowed_programs(&t, &[], root), ["cargo"], "{command}");
+        }
+        // Elsewhere the same words name programs.
+        for command in [
+            "cargo test && ^@echo x",
+            "^@echo x",
+            "cargo test && rem.x.cmd",
+            "cargo test || sb-no-such-program",
+        ] {
+            t.accept = Some(command.into());
+            let found = preflight(&t, &[], root);
+            assert!(found.skip.is_some() || !found.notes.is_empty(), "{command}");
+        }
+    }
+
     #[test]
     fn a_task_cannot_grant_command_runners_or_script_hosts() {
         let mut t = Task::new(1, "x", "2026-01-01");

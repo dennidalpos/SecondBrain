@@ -718,6 +718,76 @@ fn joined_name(raw: &str) -> Option<String> {
     (file && raw[end..].starts_with('/')).then_some(name)
 }
 
+/// Where the name of the file can end in the target `raw` of a redirection, which follows the text
+/// `before`: at a separator, or behind the digit of a stream. A `^` makes the next separator a part of
+/// the name. Behind a `%` without a second one the name can end at each of them.
+fn target_ends(before: &str, raw: &str) -> Vec<usize> {
+    if before.trim_end().ends_with('&') && raw.starts_with(|c: char| c.is_ascii_digit()) {
+        return vec![1];
+    }
+    // Separators before the name do not count.
+    let start = raw.len() - raw.trim_start_matches(separates).len();
+    let raw = &raw[start..];
+    let lone = !raw.matches('%').count().is_multiple_of(2);
+    let (mut quoted, mut variable, mut escaped) = (false, false, false);
+    let ends = raw.char_indices().filter(|&(_, c)| {
+        let literal = escaped;
+        escaped = c == '^' && !quoted && !literal;
+        if literal {
+            return false;
+        }
+        quoted ^= c == '"';
+        variable ^= !lone && c == '%';
+        !quoted && !variable && separates(c)
+    });
+    let most = if lone { usize::MAX } else { 1 };
+    ends.map(|(at, _)| start + at).take(most).collect()
+}
+
+/// Whether the words `rest` behind the target of a redirection hold a `call` that starts nothing, and
+/// whether they end in one, so that what follows decides. With `calling` one stands before them.
+fn calls_nothing(mut rest: &str, calling: bool) -> (bool, bool) {
+    let mut calls = calling;
+    loop {
+        rest = rest.trim_start_matches(separates);
+        if rest.is_empty() {
+            return (false, calls);
+        }
+        let (word, after) = rest.split_at(unquoted(rest, separates).unwrap_or(rest.len()));
+        // cmd takes a `@` behind a redirection for a part of the name.
+        let name = without_variables(word);
+        let name = name.strip_prefix('^').unwrap_or(&name);
+        if name.starts_with(['@', '(']) {
+            return (calls, false);
+        }
+        match left_over(word).as_str() {
+            "" => {}
+            "call" => calls = true,
+            _ => return (false, false),
+        }
+        rest = after;
+    }
+}
+
+/// Whether `text`, the last command of a line of cmd, is a `call` that can only show its help and so
+/// always fails: a `rem` with a `/?` behind it. Nobody meant to run that, unlike `call check /?`.
+fn is_failing_help(text: &str) -> bool {
+    if text.contains(['^', '%', '"', '(', ')', '\n']) {
+        return false;
+    }
+    // The `/?` has to stand before a redirection.
+    let head = text.split(['<', '>']).next().unwrap_or_default();
+    let mut words = head.trim_start_matches(['@', ' ', '\t']);
+    let mut called = false;
+    while let Some((name, rest)) = words.split_once([' ', '\t'])
+        && name.eq_ignore_ascii_case("call")
+    {
+        (words, called) = (rest.trim_start_matches([' ', '\t']), true);
+    }
+    let name = words.split(separates).next().unwrap_or_default();
+    called && (name.eq_ignore_ascii_case("rem") || is_remark(name, true)) && asks_for_help(words)
+}
+
 /// What its arguments let a cmd run.
 fn inner_command(line: &Line) -> Option<Inner> {
     let (line, arguments) = (&line.text, &line.arguments);
@@ -1342,6 +1412,11 @@ fn read_in(
     // cmd only: a `call` came, and since then only words that are nothing when their variables are
     // empty. The next word can be what it starts.
     let mut calling = false;
+    // cmd only: the same behind a redirection whose file can end before a `call`, as in
+    // `%A% >n^ul;call @check`.
+    let mut doubted = false;
+    // cmd only: up to where a `call` only shows its help, as the message of a failure.
+    let mut told = 0;
     // cmd only: up to where the text was read as the command of another cmd, and as the arguments
     // of a `call`. Nothing is read twice for the same reason: each cmd in a cmd would double the
     // work.
@@ -1628,12 +1703,27 @@ fn read_in(
         // The same for `echo."x"`.
         can_fail |= quoted && passes && dropped.is_none();
         quiet |= quoted;
+        // All that stands before the last `||` can fail, so what follows it can run. In doubt the answer
+        // is no.
+        let fallible = certain && chain.reached;
         // `call` stays as its author wrote it, but does not help in each case.
         if begins && called && at >= helped {
             let line = command_line(rest, depth > 0);
             helped = at + line.end;
             helps = asks_for_help(&line.arguments);
-            if helps {
+            // `tool || call rem/?` fails after a failure of `tool`. For another cmd, or the one of a
+            // `for /f`, what its command gives may not be the result of the line.
+            let message = level == 0
+                && outside
+                && operator == "||"
+                && fallible
+                && rest[line.end..].trim().is_empty()
+                && command[..at]
+                    .rfind("||")
+                    .is_some_and(|or| is_failing_help(&command[or + 2..]));
+            if message {
+                told = helped;
+            } else if helps {
                 reading.starts.push(Start {
                     role: Role::Help,
                     ..candidate(raw)
@@ -1664,11 +1754,14 @@ fn read_in(
                 .starts_with(['@', '(']),
             _ => false,
         };
-        if behind && skipped {
+        if (behind || doubted && !target) && skipped {
             reading.starts.push(Start {
                 role: Role::Skipped,
                 ..candidate(raw)
             });
+        }
+        if word && !target {
+            doubted &= left_over(raw).is_empty();
         }
         // What another cmd starts, when the program is one, and whether that never fails.
         let mut hollow = false;
@@ -1753,12 +1846,19 @@ fn read_in(
             held |= tied && (marked || !redirected);
             marked |= matches!(operator, "&&" | "|");
         }
+        // This `echo` fails although it stands behind the last `||`.
+        let mut lost = false;
         if begins {
             // In a pipe cmd does not know `rem/x` either.
             remark = (result == Outcome::Remark).then_some(quoted);
             absent |= part || missing || remark == Some(false) || quotes_command(raw);
             calm &= !part && !missing;
             let echo = result == Outcome::Echo && !missing;
+            // `tool || >nul @echo x` fails after a failure of `tool`, because cmd looks for a program
+            // `@echo`. A `@` or variable behind an earlier `|` can hold this command: cmd then writes it
+            // anew, as `@echo x >nul`, and finds `echo`.
+            let open = ending == Ending::Open;
+            lost = open && absent && echo && !called && fallible && hold >= at;
             doubt |= absent && (echo || operator == "|");
         }
         let after = &rest[raw.len()..];
@@ -1795,6 +1895,7 @@ fn read_in(
             ending = match ending {
                 Ending::Skipped if outside || dead => Ending::Skipped,
                 Ending::Open if can_fail && !silent || missing || held || !outside => Ending::Other,
+                Ending::Open if lost => Ending::Other,
                 Ending::Open if doubt && (silent || marked || closed) => Ending::Other,
                 Ending::Open if doubt => Ending::Unsure,
                 Ending::Open => Ending::Echo,
@@ -1807,6 +1908,22 @@ fn read_in(
                 if begins && !called {
                     reading.starts.push(candidate(rest));
                     reading.starts.extend(without(rest).filter(|_| free));
+                }
+                if cmd && target && !named {
+                    // Too many are refused, as below.
+                    let crowded = raw.matches(separates).count() > MOST_WORDS;
+                    let mut ends = target_ends(&command[..at], raw).into_iter();
+                    if crowded || ends.any(|end| calls_nothing(&raw[end..], calling).0) {
+                        let role = if crowded {
+                            Role::Crowded
+                        } else {
+                            Role::Skipped
+                        };
+                        reading.starts.push(Start {
+                            role,
+                            ..candidate("")
+                        });
+                    }
                 }
                 reading.partial = true;
                 break;
@@ -1853,7 +1970,7 @@ fn read_in(
                 certain &= raw != "\n";
                 (start, target, changing, changed) = (true, false, false, None);
                 (called, calling, unsure, named) = (false, false, false, false);
-                (plain, argument) = (true, false);
+                (plain, argument, doubted) = (true, false, false);
                 doubt |= absent && raw == "|";
                 (operator, redirected, absent) = (raw, false, false);
                 background = raw == "&";
@@ -1921,6 +2038,7 @@ fn read_in(
                 let block = mode == Mode::Block;
                 (start, target, changing, changed) = (block, false, false, None);
                 (called, calling, named, unsure) = (false, false, false, block);
+                doubted = false;
             }
             Token::Word { .. } if target => {
                 (target, previous) = (false, Previous::Target);
@@ -1964,6 +2082,22 @@ fn read_in(
                                 role: Role::Crowded,
                                 ..candidate("")
                             });
+                        }
+                        let ends = if crowded {
+                            Vec::new()
+                        } else {
+                            target_ends(&command[..at], raw)
+                        };
+                        let group = rest[raw.len()..].starts_with('(');
+                        for end in ends {
+                            let (nothing, calls) = calls_nothing(&raw[end..], calling);
+                            doubted |= calls;
+                            if nothing || calls && group {
+                                reading.starts.push(Start {
+                                    role: Role::Skipped,
+                                    ..candidate("")
+                                });
+                            }
                         }
                         let mut from = if crowded { raw.len() } else { skipped };
                         while let Some(end) = unquoted(&raw[from..], separates) {
@@ -2202,7 +2336,8 @@ fn read_in(
                         if cmd && starts_with_stream(&command[end..]) {
                             // Found only for `call`.
                             reading.partial = true;
-                        } else if mode == Mode::Listed && !hidden {
+                        } else if mode == Mode::Listed && !hidden && !lost && at >= told {
+                            // `^@echo` and `call rem.x /?` are messages: no program has to be there.
                             reading.programs.push(Found {
                                 word,
                                 dir: dir.clone(),
@@ -3738,6 +3873,32 @@ mod tests {
             "%A% call >n^ul;@check",
             "%A% call;@check",
             "%A% call;@tool",
+            // cmd ends the name of the file at the separator.
+            "%A% >nul;call;@tool",
+            "%A% >n^ul;call;@tool",
+            "%A% >n^ul,call,@tool",
+            "%A% >n^ul=call=(tool)",
+            "%A% >n^ul;call;(tool)",
+            "%A% >n^ul;call(tool)",
+            "%A% >n^ul;call @tool",
+            "%A% >n^ul;call (tool)",
+            "%A% >n^ul;call %B% @tool",
+            "%A% >n^ul;call >nul @tool",
+            "%A% >n^ul;c^all;^@tool",
+            "%A% >n^ul;%B%;call;@tool",
+            "%A% >n^ul;call;@check",
+            "%A% >n^;x;call;@tool",
+            "%A% > ;n^ul;call;@tool",
+            "%A% 2>n^ul;call;@tool",
+            "%A% >&2c^all;@tool",
+            "%A% >nul%;call;@tool",
+            "%A% >nul%;x;call;@tool",
+            "%A% >nul;call;@\"tool",
+            "%A% >n^ul;call;@\"tool",
+            "%A% call >n^ul;(tool)",
+            "%A% call >n^ul;^@tool",
+            "(%A% >n^ul;call;@tool)",
+            "cmd /c \"%A% >n^ul;call;@tool\"",
             "%A%;call;(check)",
             "call;%A%;@check",
             "call %A% call @check",
@@ -3772,6 +3933,16 @@ mod tests {
             "call %A% check @x",
             "call %A% >nul;check @x",
             "call %A% >n^ul;check x",
+            "%A% >n^ul;call tool",
+            "%A% >n^ul;call;tool",
+            "%A% >n^ul;call tool @x",
+            "%A% >n^ul;tool (x)",
+            "%A% >n^ul;x;call;@tool",
+            "%A% >n^ul;call & @tool",
+            "%A% >n^ul;call >out(1).txt",
+            // Behind a redirection `@call` is the name of a program.
+            "%A% >n^ul;@call;@tool",
+            "%A% x >n^ul;call;@tool",
             "call %A% tool (x)",
             "call tool %A% @x",
             "call %A%tool @x",
@@ -4228,10 +4399,16 @@ mod tests {
             "/x ^/?",
             "/x >nul /?",
         ] {
+            // Without anything behind it, only a plain form is certain.
+            let plain = !end.contains('^') && !end.contains('>');
             for call in ["call", "@call", "call call", "call >nul"] {
                 for then in ["", " || exit 5"] {
                     let command = format!("tool || {call} rem{end}{then}");
                     assert_eq!(read(&command, Cmd).always_passes, None, "{command}");
+                    if plain && then.is_empty() && call != "call >nul" {
+                        assert_eq!(with_call(&command, &root).expect(&command), command);
+                        continue;
+                    }
                     let error = with_call(&command, &root).unwrap_err().to_string();
                     assert!(
                         error.contains("a `/?` without quotes"),
@@ -4247,6 +4424,80 @@ mod tests {
         }
         for command in ["tool || call rem/x \"/?\"", "tool || call rem x //?"] {
             assert_eq!(read(command, Cmd).always_passes, Some(Passes::Echoed));
+        }
+    }
+
+    /// `tool || call rem/?` is a check with a message: the help sets the exit code to 1.
+    #[test]
+    fn the_help_of_call_is_accepted_only_as_the_message_of_a_failure() {
+        let root = checkout("message");
+        for command in [
+            "tool || call rem/?",
+            "tool||call rem /?",
+            "tool || CALL REM /? x",
+            "tool || call rem x /? ",
+            "tool || call rem.x /?",
+            "tool || call rem/? >&2",
+            "tool && tool || call rem/?",
+            "tool && @tool || call rem/?",
+            "tool | tool || call rem/?",
+            "tool & tool || call rem/?",
+            "tool || tool || call rem/?",
+            "tool && echo x || call rem/?",
+            "(tool) || call rem/?",
+            "tool %A% || call rem/?",
+        ] {
+            assert_eq!(with_call(command, &root).expect(command), command);
+        }
+        assert_eq!(
+            with_call("check || call rem/?", &root).unwrap(),
+            "call check || call rem/?"
+        );
+        for command in [
+            // Something was meant to run.
+            "tool || call check /?",
+            "tool || call tool /?",
+            "tool || call rem.cmd /?",
+            "tool || call rem/x.cmd /?",
+            "tool || call remx /?",
+            "tool && call check /?",
+            // It is not the end of the line.
+            "tool || call rem/? || echo x",
+            "tool || call rem/? || tool",
+            "tool || call rem/? && tool",
+            "tool || call rem/? & echo x",
+            "tool || call rem/? | tool",
+            "(tool || call rem/?)",
+            "tool || (call rem/?)",
+            "cmd /c \"tool || call rem/?\"",
+            "for /f %i in ('tool || call rem/?') do echo %i",
+            "if exist x tool || call rem/?",
+            // Nothing before it can fail, or that is not certain.
+            "call rem/?",
+            "tool && call rem/?",
+            "echo x || call rem/?",
+            "echo.\"x\" || call rem/?",
+            "rem/x || call rem/?",
+            "ver || call rem/?",
+            "tool & echo x || call rem/?",
+            "tool || echo x || call rem/?",
+            "(tool || echo x) || call rem/?",
+            "%A% || call rem/?",
+            // It is not certain what stands there.
+            "tool || %A% call rem/?",
+            "tool || call %A% rem/?",
+            "tool || \"call\" rem/?",
+            "tool || call \"rem\"/?",
+            "tool || call @rem/?",
+            "tool || call;rem/?",
+            "tool || call rem ^/?",
+            "tool || call rem >nul /?",
+        ] {
+            let error = with_call(command, &root).expect_err(command).to_string();
+            assert!(
+                error.contains("a `/?` without quotes"),
+                "{command}: {error}"
+            );
         }
     }
 
@@ -4420,8 +4671,17 @@ mod tests {
             "tool && >nul @tool || echo x",
             "tool && 2>nul @tool || echo x",
             "tool && ^@tool || echo x",
-            "tool || >nul @echo x",
+            "tool || >nul @echo x || echo y",
             "tool || ^@echo x || echo y",
+            "tool || >nul @echo x && echo y || echo z",
+            "tool || echo x || >nul @echo y",
+            "tool || @@echo x",
+            // Nothing before the `||` can fail, or that is not certain.
+            "tool || ver || >nul @echo x",
+            "cmd /c tool | echo x || >nul @echo y",
+            "%A%tool || >nul @echo x",
+            // A `@` in the variable makes it `tool | (tool || >nul @echo x)`, which cannot fail.
+            "tool | %A%tool || >nul @echo x",
             "(tool) || echo x",
             "(tool && tool) || echo x",
             "type x || echo x",
@@ -4551,6 +4811,17 @@ mod tests {
             "rem/x | tool && @tool || echo y",
             "tool && %A% @tool || echo x",
             // Here cmd looks for a program `@echo`, or stops at one that it does not find.
+            "tool || >nul @echo x",
+            "tool || >nul;@echo x",
+            "tool || 2>nul @echo.x",
+            "tool || >nul @@echo x",
+            "tool || >nul @echo x >nul",
+            "tool || ^@echo x",
+            "tool || @^@echo x",
+            "tool && tool || >nul @echo x",
+            "tool | tool || ^@echo x",
+            "tool || >nul @echo x && echo y",
+            "tool || echo x && ^@echo y",
             "tool || >nul @echo x || tool",
             "tool || >nul @echo.)",
             "tool || @ >nul @echo.)",
@@ -5116,6 +5387,12 @@ mod tests {
             ("call %SB_BLANK% call;check/x", (Some(0), true)),
             ("call^;check/x", (Some(0), true)),
             ("%SB_BLANK% call;@check", (Some(0), false)),
+            ("%SB_BLANK% >n^ul;call;@check", (Some(0), false)),
+            ("%SB_BLANK% >n^ul,call=(check)", (Some(0), false)),
+            ("%SB_BLANK% >n^ul;call(check)", (Some(0), false)),
+            ("%SB_BLANK% >n^ul;call @check", (Some(0), false)),
+            ("%SB_BLANK% >nul;call;@\"check", (Some(0), false)),
+            ("%SB_BLANK% call >n^ul;(check)", (Some(0), false)),
             // Behind a `rem` nothing runs.
             ("rem x & call check", (Some(0), false)),
             ("rem&call check", (Some(0), false)),
@@ -5312,6 +5589,15 @@ mod tests {
             "call check || \"call\" rem/x",
             "call check || >nul @echo.)",
             "call check || ^@echo.)",
+            "call check || >nul @echo x",
+            "call check || >nul;@echo x",
+            "call check || >nul @echo x && echo y",
+            "call check || ^@echo x",
+            "ver | call check || ^@echo x",
+            "call check || call rem/?",
+            "call check || @call rem x /?",
+            "call check || call rem.x /? >&2",
+            "ver & call check || call rem/?",
             "call check || echo x && >nul @echo y",
             "call check || (echo failed & exit /b 1)",
             "echo x && call check || (echo failed & exit /b 1)",
@@ -5586,6 +5872,19 @@ mod tests {
         }
         // Too many `cmd` in each other behind it are refused.
         refused(&format!("%A% call;{}tool", "cmd /c ".repeat(9)));
+        // The file of a redirection that can end before many words, and a long message.
+        for line in [
+            format!("%A% >nul%{};x", ";call^".repeat(250)),
+            format!("%A% >nul%{}\"x", ";%B%".repeat(2_000)),
+            format!("%A% >n^ul;call{}@x", " %B%".repeat(1_000)),
+            format!("tool || {}rem/?", "call ".repeat(1_600)),
+            format!("tool{} /?", " || call rem x".repeat(600)),
+        ] {
+            // Only the reading: how long the lookups take depends on the PATH of the computer.
+            let started = std::time::Instant::now();
+            read_from(&line, Cmd, Some(&root));
+            assert!(started.elapsed().as_secs() < 5, "{}", &line[..20]);
+        }
         // One word, however long.
         for word in ["/", " ", ";"] {
             let command = format!("\"x{}", word.repeat(8_000));
