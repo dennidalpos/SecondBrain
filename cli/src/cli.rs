@@ -80,6 +80,9 @@ pub enum Cmd {
         /// Enable greenfield mode for this repository (pause new database migrations; existing migrations stay untouched)
         #[arg(long)]
         greenfield: bool,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Remove the SecondBrain block and pointer files from a repository (the dossier stays)
     Unlink {
@@ -111,6 +114,9 @@ pub enum Cmd {
         /// Repository identity, name or folder (default: current checkout)
         #[arg(long)]
         repo: Option<String>,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Show repository notes, tasks and Git recovery, or replace notes with --set (reads stdin)
     Context {
@@ -123,6 +129,9 @@ pub enum Cmd {
         /// Save initial context only if the dossier still has none (requires --set)
         #[arg(long, requires = "set")]
         if_empty: bool,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR", requires = "set")]
+        by: Option<String>,
         /// Keep the output within about this many tokens (a large state loses whole sections)
         #[arg(long, value_name = "TOKENS", conflicts_with = "set")]
         budget: Option<usize>,
@@ -137,6 +146,9 @@ pub enum Cmd {
         /// Repository identity, name or folder (default: current checkout)
         #[arg(long)]
         repo: Option<String>,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Manage tasks, claims and unattended handoffs
     Task {
@@ -375,6 +387,9 @@ pub enum KbCmd {
         /// Keep the source although its text, title, summary or origin looks like it holds secrets or personal data
         #[arg(long)]
         allow_sensitive: bool,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// List the current sources
     List {
@@ -540,6 +555,9 @@ pub enum TaskCmd {
         /// A one-line command that must exit 0 before an unattended run marks the task done
         #[arg(long, value_name = "COMMAND")]
         accept: Option<String>,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// List open tasks (--all includes done ones)
     List {
@@ -571,6 +589,9 @@ pub enum TaskCmd {
     Release {
         /// Task number in the repository
         id: u32,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Show one task
     Show {
@@ -581,6 +602,9 @@ pub enum TaskCmd {
     Done {
         /// Task number in the repository
         id: u32,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Move old done tasks and old decisions to the archive (still searchable)
     Archive {
@@ -592,6 +616,9 @@ pub enum TaskCmd {
     Prepare {
         /// Task number in the repository
         id: u32,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Change a task
     Set {
@@ -618,6 +645,9 @@ pub enum TaskCmd {
         /// The acceptance command (empty clears)
         #[arg(long, value_name = "COMMAND")]
         accept: Option<String>,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
 }
 
@@ -640,6 +670,9 @@ pub enum FindingCmd {
         /// Turn this open task into a finding; it keeps its number and text
         #[arg(long, value_name = "ID", conflicts_with_all = ["title", "body", "found_in", "stops"])]
         move_task: Option<u32>,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// List the stored findings (--all includes dropped ones)
     List {
@@ -662,11 +695,17 @@ pub enum FindingCmd {
         /// Why the work cannot go on without it: task, build, data or security
         #[arg(long, value_name = "REASON", value_parser = values::stops(), hide_possible_values = true)]
         stops: Option<String>,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Discard a finding; it stays readable with sb finding list --all
     Drop {
         /// Finding number in the repository
         id: u32,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
 }
 
@@ -717,6 +756,9 @@ pub enum RulesCmd {
         /// Replace the general rules (rules.md) instead
         #[arg(long)]
         general: bool,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Refresh managed instructions in linked repositories or explicit agent files
     Sync {
@@ -993,12 +1035,14 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             files,
             no_files,
             greenfield,
+            by,
         } => ops::link_checkout(
             &home,
             path.as_deref().unwrap_or(cwd),
             if no_files { &[] } else { &files },
             false,
             greenfield,
+            by.as_deref(),
         ),
         Cmd::Unlink { path } => {
             home.require()?;
@@ -1022,12 +1066,13 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             home.require()?;
             ops::repos_text(&home)
         }
-        Cmd::Greenfield { state, repo } => {
+        Cmd::Greenfield { state, repo, by } => {
             let d = home.resolve_repo(repo.as_deref(), cwd)?;
+            let actor = crate::actor::from_cli(by.as_deref());
             match state.as_deref().map(str::to_ascii_lowercase).as_deref() {
                 None => Ok(ops::greenfield_status(&d)),
-                Some("on") => ops::set_greenfield(&d, true),
-                Some("off") => ops::set_greenfield(&d, false),
+                Some("on") => ops::set_greenfield_by(&d, true, &actor),
+                Some("off") => ops::set_greenfield_by(&d, false, &actor),
                 _ => unreachable!("validated by clap"),
             }
         }
@@ -1035,18 +1080,20 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             repo,
             set,
             if_empty,
+            by,
             budget,
             compact,
         } => {
             let d = home.resolve_repo(repo.as_deref(), cwd)?;
             if set {
+                let actor = crate::actor::from_cli(by.as_deref());
                 let mut text = String::new();
                 std::io::stdin().read_to_string(&mut text)?;
                 if if_empty {
-                    d.set_initial_context(&text)?;
+                    d.set_initial_context_by(&text, &actor)?;
                     return Ok(format!("Initial context of {} saved.\n", d.meta.identity));
                 }
-                d.set_context(&text)?;
+                d.set_context_by(&text, &actor)?;
                 return Ok(format!("Context of {} replaced.\n", d.meta.identity));
             }
             ops::context_at(
@@ -1057,9 +1104,10 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 crate::checkpoint::location(cwd, repo.as_deref()),
             )
         }
-        Cmd::Decide { text, repo } => {
+        Cmd::Decide { text, repo, by } => {
             let d = home.resolve_repo(repo.as_deref(), cwd)?;
-            Ok(format!("Recorded {}\n", d.add_decision(&text)?))
+            let actor = crate::actor::from_cli(by.as_deref());
+            Ok(format!("Recorded {}\n", d.add_decision_by(&text, &actor)?))
         }
         Cmd::Prepare { id, json, repo } => {
             let d = home.resolve_task_repo(repo.as_deref(), cwd)?;
@@ -1094,22 +1142,29 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             match cmd {
                 FindingCmd::Add {
                     move_task: Some(id),
+                    by,
                     ..
-                } => Ok(format!(
-                    "Moved to the findings: {}\n",
-                    findings::summary(&d.move_to_findings(id)?)
-                )),
+                } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
+                    Ok(format!(
+                        "Moved to the findings: {}\n",
+                        findings::summary(&d.move_to_findings_by(id, &actor)?)
+                    ))
+                }
                 FindingCmd::Add {
                     title,
                     body,
                     found_in,
                     stops,
                     move_task: None,
+                    by,
                 } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
                     let details = findings::Details {
                         body: body.unwrap_or_default(),
                         found_in,
                         stops,
+                        by: Some(actor),
                     };
                     let finding = d.add_finding(&title.unwrap_or_default(), &details)?;
                     Ok(format!("Stored {}\n", findings::summary(&finding)))
@@ -1122,14 +1177,18 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     Ok(findings::list_text(&found))
                 }
                 FindingCmd::Show { id } => Ok(findings::text(&d.finding(id)?)),
-                FindingCmd::Promote { id, stops } => {
-                    let (task, joined) = d.promote_finding(id, stops.as_deref())?;
+                FindingCmd::Promote { id, stops, by } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
+                    let (task, joined) = d.promote_finding_by(id, stops.as_deref(), &actor)?;
                     Ok(findings::promoted_text(&task, joined, d.round()?.is_some()))
                 }
-                FindingCmd::Drop { id } => Ok(format!(
-                    "Dropped {}\n",
-                    findings::summary(&d.drop_finding(id)?)
-                )),
+                FindingCmd::Drop { id, by } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
+                    Ok(format!(
+                        "Dropped {}\n",
+                        findings::summary(&d.drop_finding_by(id, &actor)?)
+                    ))
+                }
             }
         }
         Cmd::Task { repo, cmd } => {
@@ -1142,11 +1201,15 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     needs_user,
                     blocked_by,
                     accept,
+                    by,
                 } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
                     let (t, stored) = d.create_task(&title, |task| {
                         task.body = body.as_deref().unwrap_or_default().trim().to_string();
                         task.priority = priority;
                         task.needs_user = needs_user;
+                        task.created_by = Some(actor.clone());
+                        task.updated_by = Some(actor);
                         if let Some(ids) = blocked_by {
                             task.blocked_by = parse_ids(&ids)?;
                         }
@@ -1177,8 +1240,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     );
                     Ok(out)
                 }
-                TaskCmd::Release { id } => {
-                    let t = d.release_task(id)?;
+                TaskCmd::Release { id, by } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
+                    let t = d.release_task_with_actor(id, None, &actor)?;
                     let mut out = format!("Released {}\n", t.summary());
                     crate::checkpoint::after_task(
                         &d,
@@ -1216,18 +1280,23 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     }
                     Ok(out)
                 }
-                TaskCmd::Prepare { id } => crate::prepare::run(
-                    &d,
-                    id,
-                    crate::checkpoint::location(cwd, repo.as_deref()),
-                    &mut std::io::stdin().lock(),
-                    &mut crate::style::Shown {
-                        terminal: std::io::stderr().is_terminal(),
-                        inner: std::io::stderr().lock(),
-                    },
-                ),
-                TaskCmd::Done { id } => {
-                    let t = d.set_status(id, Status::Done)?;
+                TaskCmd::Prepare { id, by } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
+                    crate::prepare::run(
+                        &d,
+                        id,
+                        crate::checkpoint::location(cwd, repo.as_deref()),
+                        &actor,
+                        &mut std::io::stdin().lock(),
+                        &mut crate::style::Shown {
+                            terminal: std::io::stderr().is_terminal(),
+                            inner: std::io::stderr().lock(),
+                        },
+                    )
+                }
+                TaskCmd::Done { id, by } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
+                    let t = d.set_status_by(id, Status::Done, &actor)?;
                     let mut out = format!("Done: {}\n", t.summary());
                     crate::checkpoint::after_task(
                         &d,
@@ -1246,6 +1315,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     body,
                     blocked_by,
                     accept,
+                    by,
                 } => {
                     if status.is_none()
                         && title.is_none()
@@ -1259,8 +1329,10 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                             "nothing to change: pass --status, --title, --priority, --needs-user, --body, --blocked-by or --accept"
                         );
                     }
+                    let actor = crate::actor::from_cli(by.as_deref());
                     let status_changed = status.is_some();
                     let t = d.update_task(id, |t| {
+                        t.updated_by = Some(actor);
                         if let Some(ids) = blocked_by {
                             t.blocked_by = parse_ids(&ids)?;
                             t.blocker_keys.clear();
@@ -1334,8 +1406,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 };
                 ops::rules_text(&home, d.as_ref())
             }
-            RulesCmd::Set { repo, general } => {
+            RulesCmd::Set { repo, general, by } => {
                 home.require()?;
+                let actor = crate::actor::from_cli(by.as_deref());
                 let mut text = String::new();
                 std::io::stdin().read_to_string(&mut text)?;
                 if general {
@@ -1343,7 +1416,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     return Ok("General rules replaced; run `sb rules sync` to update the linked repositories.\n".into());
                 }
                 let d = home.resolve_repo(repo.as_deref(), cwd)?;
-                d.set_rules(&text)?;
+                d.set_rules_by(&text, &actor)?;
                 Ok(format!("Rules of {} replaced.\n", d.meta.identity))
             }
         },
@@ -1361,7 +1434,9 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     task,
                     summary,
                     allow_sensitive,
+                    by,
                 } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
                     let text = match text_file {
                         Some(f) => {
                             let f = cwd.join(f);
@@ -1400,7 +1475,7 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                             tags: kb::parse_tags(&tag)?,
                             summary: summary.as_deref(),
                             task,
-                            by: Some("cli"),
+                            by: Some(&actor),
                             allow_sensitive,
                         },
                     )?;

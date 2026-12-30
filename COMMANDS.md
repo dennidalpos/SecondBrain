@@ -50,6 +50,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `--files <FILES>` | Files to link: agents, claude, gemini (default: agents,claude,gemini) | `sb add --files agents,gemini` |
 | ↳ `--no-files` | Do not write any file in the working tree (the pre-push hook in the Git folder is still installed) | `sb add --no-files` |
 | ↳ `--greenfield` | Enable greenfield mode for this repository (pause new database migrations; existing migrations stay untouched) | `sb add --greenfield` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb add --by "anthropic -> sonnet 5.6"` |
 | `sb unlink` | Remove the SecondBrain block and pointer files from a repository (the dossier stays) | `sb unlink` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb unlink ./sample-project` |
 | `sb relink` | Point a dossier at the folder it moved to, or rename it after its GitHub remote was added or removed | `sb relink sample-project` |
@@ -62,6 +63,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | `sb greenfield` | Enable, disable or show greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched) | `sb greenfield` |
 | ↳ `<STATE>` | on or off (omit to show the current state) | `sb greenfield on` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb greenfield --repo sample-project` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb greenfield --by "anthropic -> sonnet 5.6"` |
 | `sb doctor` | Find what drifted (folders, links, blocks, MCP registrations, recorded client profiles); --fix repairs the safe ones (exit 2 if problems remain) | `sb doctor` |
 | ↳ `--fix` | Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported | `sb doctor --fix` |
 
@@ -79,11 +81,13 @@ Run `sb init` once per machine. After linking a checkout, use `sb guide onboardi
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb context --repo sample-project` |
 | ↳ `--set` | Replace the context with non-blank text read from standard input | `echo "The API starts in src/main.rs" \| sb context --set` |
 | ↳ `--if-empty` | Save initial context only if the dossier still has none (requires --set) | `echo "The API starts in src/main.rs" \| sb context --set --if-empty` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `echo "The API starts in src/main.rs" \| sb context --set --by "anthropic -> sonnet 5.6"` |
 | ↳ `--budget <TOKENS>` | Keep the output within about this many tokens (a large state loses whole sections) | `sb context --budget 500` |
 | ↳ `--compact` | Shorthand for a small budget (1500 tokens unless --budget is given) | `sb context --compact` |
 | `sb decide` | Record a durable decision | `sb decide "Use SQLite for search because it works offline"` |
 | ↳ `<TEXT>` | Decision and its reason, on one line and without a date: sb adds the current UTC date (required) | `sb decide "Use SQLite for search because it works offline"` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb decide "Use SQLite for search because it works offline" --repo sample-project` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb decide "Use SQLite for search because it works offline" --by "anthropic -> sonnet 5.6"` |
 | `sb search` | Search context, decisions, tasks and sources | `sb search "login redirect"` |
 | ↳ `<QUERY>` | Words to search for in the dossiers (required) | `sb search "login redirect"` |
 | ↳ `--repo <REPO>` | Limit the search to one repository (default: all) | `sb search "login redirect" --repo sample-project` |
@@ -126,6 +130,7 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | ↳ `--task <TASK>` | Task this source belongs to | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --task 7` |
 | ↳ `--summary <SUMMARY>` | Three to five lines that say what the source holds | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --summary "Signed supplier contract; renewal due in March"` |
 | ↳ `--allow-sensitive` | Keep the source although its text, title, summary or origin looks like it holds secrets or personal data | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --allow-sensitive` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `echo "# Extracted text" \| sb kb add "Supplier contract 2026" --by "anthropic -> sonnet 5.6"` |
 | `sb kb list` | List the current sources | `sb kb list` |
 | ↳ `--para <PARA>` | Only this PARA group: project, area, resource or archive | `sb kb list --para archive` |
 | ↳ `--tag <TAG>` | Only sources with this one tag | `sb kb list --tag contract` |
@@ -174,6 +179,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--needs-user` | A person must act or decide | `sb task add "Fix the login redirect" --needs-user` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated) | `sb task add "Fix the login redirect" --blocked-by 3,5` |
 | ↳ `--accept <COMMAND>` | A one-line command that must exit 0 before an unattended run marks the task done | `sb task add "Fix the login redirect" --accept "cargo test"` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb task add "Fix the login redirect" --by "anthropic -> sonnet 5.6"` |
 | `sb task list` | List open tasks (--all includes done ones) | `sb task list` |
 | ↳ `--all` | Include completed tasks | `sb task list --all` |
 | ↳ `--json` | Print tasks as machine-readable JSON | `sb task list --json` |
@@ -185,14 +191,17 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--minutes <MINUTES>` | Minutes before the task claim expires (default: 30) | `sb task claim 7 --by docs-agent --minutes 15` |
 | `sb task release` | Give a claimed task back | `sb task release 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task release 7` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb task release 7 --by "anthropic -> sonnet 5.6"` |
 | `sb task show` | Show one task | `sb task show 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task show 7` |
 | `sb task done` | Mark a task done | `sb task done 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task done 7` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb task done 7 --by "anthropic -> sonnet 5.6"` |
 | `sb task archive` | Move old done tasks and old decisions to the archive (still searchable) | `sb task archive --older-than 90` |
 | ↳ `--older-than <DAYS>` | Archive done tasks and decisions last touched more than this many days ago (required) | `sb task archive --older-than 90` |
 | `sb task prepare` | Interview the owner and prepare a task for unattended work | `sb task prepare 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task prepare 7` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb task prepare 7 --by "anthropic -> sonnet 5.6"` |
 | `sb task set` | Change a task | `sb task set 7 --status blocked` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task set 7 --status blocked` |
 | ↳ `--status <STATUS>` | todo, doing, blocked or done | `sb task set 7 --status blocked` |
@@ -202,6 +211,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--body <BODY>` | Replace the task description and acceptance criteria | `sb task set 7 --body "Preserve the requested return URL"` |
 | ↳ `--blocked-by <IDS>` | Ids of tasks that must be done first (comma separated; empty clears) | `sb task set 7 --blocked-by 3,5` |
 | ↳ `--accept <COMMAND>` | The acceptance command (empty clears) | `sb task set 7 --accept "cargo test"` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb task set 7 --by "anthropic -> sonnet 5.6"` |
 | `sb finding` | Findings: problems seen along the way that nobody asked to solve now, kept apart from the tasks | `sb finding list` |
 | ↳ `--repo <REPO>` | Repository (identity, its last part, or a folder; default: the current one; inside an added checkout only that one) | `sb finding --repo sample-project list` |
 | `sb finding add` | Store a finding, or turn a task into one with --move-task | `sb finding add "The login page logs a warning"` |
@@ -210,6 +220,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | ↳ `--found-in <ID>` | Task it was seen in | `sb finding add "The login page logs a warning" --found-in 7` |
 | ↳ `--stops <REASON>` | Why the work cannot go on without it: task (cannot be completed), build (is broken), data (is lost) or security (a hole this round introduced) | `sb finding add "The login page logs a warning" --stops build` |
 | ↳ `--move-task <ID>` | Turn this open task into a finding; it keeps its number and text | `sb finding add --move-task 7` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb finding add "The login page logs a warning" --by "anthropic -> sonnet 5.6"` |
 | `sb finding list` | List the stored findings (--all includes dropped ones) | `sb finding list` |
 | ↳ `--all` | Include dropped findings | `sb finding list --all` |
 | ↳ `--json` | Print findings as machine-readable JSON | `sb finding list --json` |
@@ -218,8 +229,10 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | `sb finding promote` | Make a finding a task with the same number; in an open round only one that stops the work joins it | `sb finding promote 7` |
 | ↳ `<ID>` | Finding number in the repository (required) | `sb finding promote 7` |
 | ↳ `--stops <REASON>` | Why the work cannot go on without it: task, build, data or security | `sb finding promote 7 --stops build` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb finding promote 7 --by "anthropic -> sonnet 5.6"` |
 | `sb finding drop` | Discard a finding; it stays readable with sb finding list --all | `sb finding drop 7` |
 | ↳ `<ID>` | Finding number in the repository (required) | `sb finding drop 7` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb finding drop 7 --by "anthropic -> sonnet 5.6"` |
 | `sb prepare` | List the tasks waiting for input and how an agent interviews the owner to prepare them | `sb prepare` |
 | ↳ `<ID>` | Show one task instead of the whole queue | `sb prepare 7` |
 | ↳ `--json` | Print the queue as JSON | `sb prepare --json` |
@@ -250,6 +263,7 @@ A finding is a problem seen along the way that nobody asked to solve now. `sb or
 | `sb rules set` | Replace the repository's rules (or the general ones with --general) from standard input | `echo "Run cargo test before committing." \| sb rules set` |
 | ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `echo "Run cargo test before committing." \| sb rules set --repo sample-project` |
 | ↳ `--general` | Replace the general rules (rules.md) instead | `echo "Run cargo test before committing." \| sb rules set --general` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `echo "Run cargo test before committing." \| sb rules set --by "anthropic -> sonnet 5.6"` |
 | `sb rules sync` | Refresh managed instructions in linked repositories or explicit agent files | `sb rules sync` |
 | ↳ `--agent-file <FILE>` | Global agent instructions file (repeat to select more files) | `sb rules sync --agent-file ./agent-profile/AGENTS.md` |
 | ↳ `--check` | Check the selected files without writing (exit 2 if any differ) | `sb rules sync --check --agent-file ./agent-profile/AGENTS.md` |
@@ -357,12 +371,14 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `body` | Markdown description and acceptance criteria | `{"title": "Fix the login redirect", "body": "Preserve the requested return URL"}` |
 | ↳ `priority` | Priority from 1 (highest) to 4 | `{"title": "Fix the login redirect", "priority": 2}` |
 | ↳ `needs_user` | True when a person must act or decide | `{"title": "Fix the login redirect", "needs_user": true}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"title": "Fix the login redirect", "by": "anthropic -> sonnet 5.6"}` |
 | `add_finding` | Store a problem seen along the way that nobody asked to solve now. It is not a task and does not show in task lists | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
 | ↳ `title` | Short title (required) | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
 | ↳ `body` | What was seen and the evidence | `{"title": "The login page logs a warning", "body": "Seen in the console after a redirect"}` |
 | ↳ `found_in` | Task it was seen in | `{"title": "The login page logs a warning", "found_in": 7}` |
 | ↳ `stops` | Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole (task, build, data, security) | `{"title": "The build fails on Linux", "stops": "build"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"title": "The login page logs a warning", "by": "anthropic -> sonnet 5.6"}` |
 | `list_findings` | List the stored findings. Consult them when a problem comes up; do not work on them unless the owner asks | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
 | ↳ `all` | Include dropped findings | `{"all": true}` |
@@ -373,9 +389,11 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
 | ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
 | ↳ `stops` | Why the work cannot go on without it (task, build, data, security) | `{"id": 9, "stops": "build"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 9, "by": "anthropic -> sonnet 5.6"}` |
 | `drop_finding` | Discard a finding: it leaves the default list and stays readable with all | `{"id": 9, "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
 | ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 9, "by": "anthropic -> sonnet 5.6"}` |
 | `start_round` | Open a round of orchestrate after the owner's go-ahead: its list of tasks is closed, and until close_round every new task is stored as a finding | `{"goal": "Publish the release", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"goal": "Publish the release", "repo": "sample-project"}` |
 | ↳ `goal` | Goal of the round in the owner's words, one sentence (required) | `{"goal": "Publish the release", "repo": "sample-project"}` |
@@ -393,10 +411,12 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `by` | If set, release only if this holder still owns the active claim | `{"id": 7, "by": "docs-agent"}` |
+| ↳ `author` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 7, "author": "anthropic -> sonnet 5.6"}` |
 | `update_task` | Change a task's status, title, priority, needs_user flag, body or blockers | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `by` | If set, update only if this holder still owns the active claim | `{"id": 7, "status": "done", "by": "docs-agent"}` |
+| ↳ `author` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 7, "status": "done", "author": "anthropic -> sonnet 5.6"}` |
 | ↳ `status` | New status (todo, doing, blocked, done) | `{"id": 7, "repo": "sample-project", "status": "done"}` |
 | ↳ `title` | New title | `{"id": 7, "title": "Fix the login redirect"}` |
 | ↳ `priority` | New priority from 1 (highest) to 4 | `{"id": 7, "priority": 2}` |
@@ -419,13 +439,16 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `allow_commit` | Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}` |
 | ↳ `revision` | Interview revision from get_task before asking the owner. Required for ready | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
 | ↳ `decision` | ready if the agent has everything, hold if a person must still act (ready, hold) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
 | `add_decision` | Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
 | ↳ `text` | The decision and its reason on one line (required) | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"text": "Use SQLite for a local index.", "by": "anthropic -> sonnet 5.6"}` |
 | `set_context` | Replace the repository's current-state notes (keep them short) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | ↳ `text` | Non-blank current-state notes in Markdown (required) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
 | ↳ `if_empty` | Save initial context only if the dossier still has no context | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"text": "The API starts in src/main.rs.", "by": "anthropic -> sonnet 5.6"}` |
 | `get_guide` | Explain SecondBrain workflows and commands | `{"topic": "chat"}` |
 | ↳ `topic` | overview, commands, onboarding, tasks, prepare, chat, orchestrate, sources, rules, skills, run, check or mcp. Defaults to overview | `{"topic": "chat"}` |
 | `get_rules` | The general rules and the repository's own rules | `{"repo": "sample-project"}` |
@@ -433,9 +456,11 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | `set_repo_rules` | Replace the repository's own rules (kept in the private dossier, not in the repository) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
 | ↳ `text` | Markdown rules that replace the repository's own rules (required) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"text": "Run cargo test before committing.", "by": "anthropic -> sonnet 5.6"}` |
 | `set_greenfield` | Enable or disable greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched) | `{"enabled": true, "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"enabled": true, "repo": "sample-project"}` |
 | ↳ `enabled` | True to enable greenfield mode (pause new migrations), false to disable it (required) | `{"enabled": true, "repo": "sample-project"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"enabled": true, "by": "anthropic -> sonnet 5.6"}` |
 | `list_skills` | List the skills kept in SecondBrain with their descriptions | `{}` |
 | `get_skill` | Read a skill before doing the kind of work it covers | `{"name": "review-checklist"}` |
 | ↳ `name` | Skill name, as list_skills shows it (required) | `{"name": "review-checklist"}` |
@@ -454,6 +479,7 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `summary` | Three to five lines on what the source holds | `{"title": "Contract", "text": "x", "summary": "Renewal due in March"}` |
 | ↳ `task_id` | Task this source belongs to | `{"title": "Contract", "text": "x", "task_id": 7}` |
 | ↳ `allow_sensitive` | Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data | `{"title": "Contract", "text": "x", "allow_sensitive": true}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"title": "Contract", "text": "x", "by": "anthropic -> sonnet 5.6"}` |
 | `list_sources` | List the repository's current sources, newest first, archive last | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `para` | Only sources in this PARA group (project, area, resource, archive) | `{"para": "archive", "repo": "sample-project"}` |

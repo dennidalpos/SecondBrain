@@ -197,8 +197,10 @@ fn give_back(
     if let Some(error) = error.filter(|error| !error.is::<interrupt::Interrupted>()) {
         detail.push_str(&format!(" ({error:#})"));
     }
+    let signature = crate::actor::from_run(agent, None);
     d.finish_owned_claim(claim, |task| {
         task.status = Status::Todo;
+        task.updated_by = Some(signature.clone());
         task.body = note(&task.body, agent, &detail, log.is_file().then_some(log));
         Ok(())
     })
@@ -439,6 +441,7 @@ fn run_tasks(
                 3 * u64::from(rounds)
             })
             .saturating_add(5);
+        let signature = crate::actor::from_run(&agent.name, agent.model.as_deref());
         let owner = format!("sb run ({}) {}", agent.name, crate::store::unique_token());
         let t = match d.claim_selected_task(&task, &owner, lease) {
             Ok(t) => t,
@@ -493,6 +496,7 @@ fn run_tasks(
                 };
                 d.finish_owned_claim(&t, |task| {
                     task.status = Status::Blocked;
+                    task.updated_by = Some(signature.clone());
                     task.body = note(
                         &task.body,
                         &agent.name,
@@ -537,6 +541,7 @@ fn run_tasks(
             }
             let until = date::now_secs().saturating_add(window.saturating_mul(60));
             task.claimed_until = Some(until.max(task.claimed_until.unwrap_or(0)));
+            task.updated_by = Some(signature.clone());
             Ok(())
         })?;
         let staged = (|| -> Result<Staged> {
@@ -688,6 +693,7 @@ fn run_tasks(
                 d.finish_owned_claim(&claim, |task| {
                     task.status = Status::Blocked;
                     task.needs_user = true;
+                    task.updated_by = Some(signature.clone());
                     task.body = note(
                         &task.body,
                         &agent.name,
@@ -704,6 +710,7 @@ fn run_tasks(
             }
         };
         let finished = d.finish_owned_claim(&claim, |task| {
+            task.updated_by = Some(signature.clone());
             let scope_changed = staged.scope_changed
                 || !task.interview_ready()
                 || task.interview_revision() != claim.interview_revision();

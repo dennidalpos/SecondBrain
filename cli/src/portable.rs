@@ -212,22 +212,45 @@ fn import_instructions(d: &Dossier, root: &Path, dry_run: bool) -> Result<String
 }
 
 fn dossier_json(d: &Dossier) -> Result<serde_json::Value> {
-    Ok(json!({
+    let mut obj = json!({
         "identity": d.meta.identity,
         "greenfield": d.meta.greenfield,
         "context": d.context()?,
         "rules": d.rules()?,
         "decisions": d.decisions()?,
         "tasks": d.tasks()?,
-    }))
+    });
+    if let Some(map) = obj.as_object_mut() {
+        for (key, value) in [
+            ("context_updated_by", &d.meta.context_updated_by),
+            ("rules_updated_by", &d.meta.rules_updated_by),
+            ("greenfield_updated_by", &d.meta.greenfield_updated_by),
+        ] {
+            if let Some(by) = value {
+                map.insert(key.to_string(), json!(by));
+            }
+        }
+    }
+    Ok(obj)
 }
 
 fn dossier_markdown(d: &Dossier) -> Result<String> {
     let mut s = format!("# {}\n\n", d.meta.identity);
     if d.meta.greenfield {
-        s.push_str("Mode: greenfield (migrations paused; existing migrations stay untouched)\n\n");
+        let by = d
+            .meta
+            .greenfield_updated_by
+            .as_deref()
+            .map(|actor| format!(" (by {actor})"))
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "Mode: greenfield (migrations paused; existing migrations stay untouched){by}\n\n"
+        ));
     }
     s.push_str("## Context\n\n");
+    if let Some(by) = &d.meta.context_updated_by {
+        s.push_str(&format!("Updated by: {by}\n\n"));
+    }
     let context = d.context()?;
     s.push_str(if context.trim().is_empty() {
         "(empty)"
@@ -237,7 +260,11 @@ fn dossier_markdown(d: &Dossier) -> Result<String> {
     s.push('\n');
     let rules = d.rules()?;
     if !rules.trim().is_empty() {
-        s.push_str(&format!("\n## Rules\n\n{}\n", rules.trim()));
+        s.push_str("\n## Rules\n\n");
+        if let Some(by) = &d.meta.rules_updated_by {
+            s.push_str(&format!("Updated by: {by}\n\n"));
+        }
+        s.push_str(&format!("{}\n", rules.trim()));
     }
     let decisions = d.decisions()?;
     if !decisions.is_empty() {
@@ -249,7 +276,15 @@ fn dossier_markdown(d: &Dossier) -> Result<String> {
     s.push_str("\n## Tasks\n");
     for t in d.tasks()? {
         s.push_str(&format!("\n### {}\n\n", t.summary()));
-        s.push_str(&format!("created {}, updated {}\n", t.created, t.updated));
+        let created = match &t.created_by {
+            Some(by) => format!("{} (by {by})", t.created),
+            None => t.created.clone(),
+        };
+        let updated = match &t.updated_by {
+            Some(by) => format!("{} (by {by})", t.updated),
+            None => t.updated.clone(),
+        };
+        s.push_str(&format!("created {created}, updated {updated}\n"));
         if !t.blocked_by.is_empty() {
             let ids: Vec<String> = t.blocked_by.iter().map(|b| format!("#{b}")).collect();
             s.push_str(&format!("waits for {}\n", ids.join(", ")));

@@ -1,6 +1,7 @@
 //! SecondBrain: private project context, decisions and tasks for coding agents,
 //! kept outside the repositories and shared by the CLI (`sb`) and an MCP server (`sb mcp`).
 
+pub mod actor;
 pub mod block;
 pub mod check;
 mod checkpoint;

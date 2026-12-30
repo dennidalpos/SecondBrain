@@ -6,7 +6,7 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
     if prefix == "sb start" && focused == Some("path") {
         example.push_str(" work");
     }
-    if prefix == "sb context" && focused == Some("if_empty") {
+    if prefix == "sb context" && matches!(focused, Some("if_empty" | "by")) {
         example.push_str(" --set");
     }
     if prefix == "sb run" && focused == Some("sandbox_allow_domain") {
@@ -55,7 +55,7 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
         ("sb mcp install", Some("no_allow")) => example.push_str(" --client claude-code"),
         ("sb task set", None | Some("id" | "repo")) => example.push_str(" --status blocked"),
         ("sb skill add", None | Some("name")) => example.push_str(" --file ./SKILL.md"),
-        ("sb context", Some("set" | "if_empty")) => {
+        ("sb context", Some("set" | "if_empty" | "by")) => {
             example = format!("echo \"The API starts in src/main.rs\" | {example}");
         }
         ("sb rules set", _) => {
@@ -141,7 +141,8 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "priority") => "2",
         (_, "blocked_by") => "3,5",
         (_, "accept") => "\"cargo test\"",
-        (_, "by") => "docs-agent",
+        ("sb task claim", "by") => "docs-agent",
+        (_, "by") => "\"anthropic -> sonnet 5.6\"",
         (_, "minutes") => "15",
         (_, "older_than") => "90",
         (_, "status") => "blocked",

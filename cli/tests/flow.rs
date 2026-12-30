@@ -1465,11 +1465,14 @@ fn mcp_round_trip() {
         "add_decision",
         json!({"repo":"mcp","text":dated("Keep one date")}),
     );
-    assert!(!err && text.ends_with(": Keep one date\n"), "{text}");
-    assert_eq!(text.matches(": ").count(), 1, "{text}");
+    assert!(
+        !err && text.ends_with(": Keep one date [by: user]\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches(": ").count(), 2, "{text}");
     let text = sb(&home_dir, &repo, &["decide", &dated("Keep it here too")]);
-    assert!(text.ends_with(": Keep it here too\n"), "{text}");
-    assert_eq!(text.matches(": ").count(), 1, "{text}");
+    assert!(text.ends_with(": Keep it here too [by: user]\n"), "{text}");
+    assert_eq!(text.matches(": ").count(), 2, "{text}");
 }
 
 #[test]
@@ -5799,4 +5802,189 @@ fn greenfield_mode_cli_mcp_export_and_pack() {
         sb(&home, &repo, &["greenfield"]).contains("greenfield is enabled"),
         "MCP enabled greenfield"
     );
+}
+
+#[test]
+fn dossier_writes_record_and_display_author_signatures() {
+    use serde_json::{Value, json};
+    let scratch = temp("actor-signatures");
+    let home = scratch.join("home");
+    let repo = git_repo("https://example.invalid/acme/signed.git");
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+
+    // Default signature without --by or SB_ACTOR is `user`.
+    sb(&home, &repo, &["task", "add", "Default task"]);
+    let default_show = sb(&home, &repo, &["task", "show", "1"]);
+    assert!(default_show.contains("(by user)"), "{default_show}");
+
+    // Explicit --by signs tasks, updates, decisions, findings, greenfield, and KB sources.
+    sb(
+        &home,
+        &repo,
+        &[
+            "task",
+            "set",
+            "1",
+            "--priority",
+            "2",
+            "--by",
+            "anthropic -> sonnet 5.6",
+        ],
+    );
+    let updated_show = sb(&home, &repo, &["task", "show", "1"]);
+    assert!(
+        updated_show.contains("Created:") && updated_show.contains("(by user)"),
+        "{updated_show}"
+    );
+    assert!(
+        updated_show.contains("Updated:") && updated_show.contains("(by anthropic -> sonnet 5.6)"),
+        "{updated_show}"
+    );
+
+    let decided = sb(
+        &home,
+        &repo,
+        &[
+            "decide",
+            "Keep signatures concise",
+            "--by",
+            "openai -> gpt-6.2-sol",
+        ],
+    );
+    assert!(decided.contains("[by: openai -> gpt-6.2-sol]"), "{decided}");
+
+    sb(
+        &home,
+        &repo,
+        &["greenfield", "on", "--by", "google -> gemini-4"],
+    );
+    sb(
+        &home,
+        &repo,
+        &[
+            "finding",
+            "add",
+            "Check signature rendering",
+            "--by",
+            "anthropic -> sonnet 5.6",
+        ],
+    );
+    let finding_show = sb(&home, &repo, &["finding", "show", "2"]);
+    assert!(
+        finding_show.contains("(by anthropic -> sonnet 5.6)"),
+        "{finding_show}"
+    );
+
+    let source_file = scratch.join("note.md");
+    fs::write(&source_file, "# Signed note\n\nBody text.\n").unwrap();
+    sb(
+        &home,
+        &repo,
+        &[
+            "kb",
+            "add",
+            "Signed note",
+            "--text-file",
+            source_file.to_str().unwrap(),
+            "--by",
+            "anthropic -> sonnet 5.6",
+        ],
+    );
+    let kb_show = sb(&home, &repo, &["kb", "show", "1"]);
+    assert!(kb_show.contains("by anthropic -> sonnet 5.6"), "{kb_show}");
+
+    // SB_ACTOR fallback applies when --by is omitted.
+    let env_out = isolated(env!("CARGO_BIN_EXE_sb"), &scratch)
+        .current_dir(&repo)
+        .env("SB_ACTOR", "env-agent -> v1")
+        .arg("--home")
+        .arg(&home)
+        .args(["context", "--set"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        env_out
+            .stdin
+            .as_ref()
+            .unwrap()
+            .write_all(b"Signed context body.\n")
+            .unwrap();
+    }
+    let env_res = env_out.wait_with_output().unwrap();
+    assert!(env_res.status.success(), "{env_res:?}");
+
+    // Visible in `sb context`, `sb start --details`, `sb export --format json|md`.
+    let ctx = sb(&home, &repo, &["context"]);
+    assert!(ctx.contains("Updated by: env-agent -> v1"), "{ctx}");
+    assert!(ctx.contains("(enabled by google -> gemini-4)"), "{ctx}");
+    assert!(ctx.contains("[by: openai -> gpt-6.2-sol]"), "{ctx}");
+
+    let details = sb(&home, &repo, &["start", "--details"]);
+    assert!(details.contains("(by env-agent -> v1)"), "{details}");
+    assert!(details.contains("(by google -> gemini-4)"), "{details}");
+
+    let exported_json: Value =
+        serde_json::from_str(&sb(&home, &repo, &["export", "--format", "json"])).unwrap();
+    assert_eq!(exported_json["context_updated_by"], "env-agent -> v1");
+    assert_eq!(exported_json["greenfield_updated_by"], "google -> gemini-4");
+    assert_eq!(
+        exported_json["tasks"][0]["updated_by"],
+        "anthropic -> sonnet 5.6"
+    );
+
+    let exported_md = sb(&home, &repo, &["export", "--format", "md"]);
+    assert!(
+        exported_md.contains("Mode: greenfield") && exported_md.contains("(by google -> gemini-4)"),
+        "{exported_md}"
+    );
+    assert!(
+        exported_md.contains("Updated by: env-agent -> v1"),
+        "{exported_md}"
+    );
+    assert!(
+        exported_md.contains("(by anthropic -> sonnet 5.6)"),
+        "{exported_md}"
+    );
+
+    // MCP `update_task` uses `author` while keeping `by` as the claim guard.
+    let h = Home { root: home.clone() };
+    let mut session = secondbrain::mcp::Session::default();
+    secondbrain::mcp::handle_session(
+        &h,
+        &repo,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "codex-cli"}}
+        }),
+        &mut session,
+    )
+    .unwrap();
+    let res = secondbrain::mcp::handle_session(
+        &h,
+        &repo,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "update_task",
+                "arguments": {
+                    "id": 1,
+                    "priority": 1,
+                    "author": "openai -> gpt-6.2-sol"
+                }
+            }
+        }),
+        &mut session,
+    )
+    .unwrap();
+    assert_eq!(res["result"]["isError"], false, "{res}");
+    assert!(sb(&home, &repo, &["task", "show", "1"]).contains("(by openai -> gpt-6.2-sol)"));
 }

@@ -516,6 +516,9 @@ impl Home {
                 created: date::today(),
                 root: None,
                 greenfield: false,
+                context_updated_by: None,
+                rules_updated_by: None,
+                greenfield_updated_by: None,
             },
         }
     }
@@ -689,6 +692,15 @@ pub struct RepoMeta {
     /// instead of creating or running new database migrations, leaving existing ones untouched.
     #[serde(default, skip_serializing_if = "is_false")]
     pub greenfield: bool,
+    /// Last author signature that replaced `context.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_updated_by: Option<String>,
+    /// Last author signature that replaced `rules.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_updated_by: Option<String>,
+    /// Last author signature that changed `greenfield`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub greenfield_updated_by: Option<String>,
 }
 
 pub struct Dossier {
@@ -818,11 +830,17 @@ impl Dossier {
     /// Enables or disables greenfield mode under the dossier lock; returns true when the stored
     /// value changed.
     pub fn set_greenfield(&self, enabled: bool) -> Result<bool> {
+        self.set_greenfield_by(enabled, crate::actor::DEFAULT)
+    }
+
+    pub fn set_greenfield_by(&self, enabled: bool, by: &str) -> Result<bool> {
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let mut stored = Dossier::load(&self.dir)?;
             let changed = stored.meta.greenfield != enabled;
             if changed {
                 stored.meta.greenfield = enabled;
+                stored.meta.greenfield_updated_by = Some(actor);
                 stored.save_meta()?;
             }
             Ok(changed)
@@ -843,7 +861,17 @@ impl Dossier {
     }
 
     pub fn set_rules(&self, text: &str) -> Result<()> {
-        self.with_lock(|| self.write_rules(text))
+        self.set_rules_by(text, crate::actor::DEFAULT)
+    }
+
+    pub fn set_rules_by(&self, text: &str, by: &str) -> Result<()> {
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
+        self.with_lock(|| {
+            self.write_rules(text)?;
+            let mut stored = Dossier::load(&self.dir)?;
+            stored.meta.rules_updated_by = Some(actor);
+            stored.save_meta()
+        })
     }
 
     pub(crate) fn write_rules(&self, text: &str) -> Result<()> {
@@ -855,28 +883,44 @@ impl Dossier {
     }
 
     pub fn set_context(&self, text: &str) -> Result<()> {
+        self.set_context_by(text, crate::actor::DEFAULT)
+    }
+
+    pub fn set_context_by(&self, text: &str, by: &str) -> Result<()> {
         if text.trim().is_empty() {
             bail!("replacement context must contain non-whitespace text");
         }
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             if let Some(previous) = read_optional(&self.dir.join("context.md"))? {
                 write_atomic_inner(&self.dir.join("context.md.bak"), previous.as_bytes(), true)
                     .context("backing up context.md before replacement")?;
             }
-            self.write_context(text)
+            self.write_context(text)?;
+            let mut stored = Dossier::load(&self.dir)?;
+            stored.meta.context_updated_by = Some(actor);
+            stored.save_meta()
         })
     }
 
     pub fn set_initial_context(&self, text: &str) -> Result<()> {
+        self.set_initial_context_by(text, crate::actor::DEFAULT)
+    }
+
+    pub fn set_initial_context_by(&self, text: &str, by: &str) -> Result<()> {
         if text.trim().is_empty() {
             bail!("initial context must contain repository findings");
         }
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let current = read_optional(&self.dir.join("context.md"))?.unwrap_or_default();
             if !current.trim().is_empty() {
                 bail!("this dossier already has context; read it before updating it");
             }
-            self.write_context(text)
+            self.write_context(text)?;
+            let mut stored = Dossier::load(&self.dir)?;
+            stored.meta.context_updated_by = Some(actor);
+            stored.save_meta()
         })
     }
 
@@ -901,22 +945,32 @@ impl Dossier {
     /// Appends a decision under today's UTC date and returns its line. A date the caller
     /// already wrote at the start is dropped when it is that date or one day away from it.
     pub fn add_decision(&self, text: &str) -> Result<String> {
-        self.add_decision_on(text, date::today_days())
+        self.add_decision_by(text, crate::actor::DEFAULT)
     }
 
+    pub fn add_decision_by(&self, text: &str, by: &str) -> Result<String> {
+        self.add_decision_on_by(text, date::today_days(), by)
+    }
+
+    #[cfg(test)]
     fn add_decision_on(&self, text: &str, day: i64) -> Result<String> {
+        self.add_decision_on_by(text, day, crate::actor::DEFAULT)
+    }
+
+    fn add_decision_on_by(&self, text: &str, day: i64, by: &str) -> Result<String> {
         let text = crate::task::one_line(text);
         let text = date::without_leading_date(&text, day);
         if text.is_empty() {
             bail!("the decision text is empty");
         }
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let file = self.dir.join("decisions.md");
             let mut all = read_optional(&file)?.unwrap_or_else(|| "# Decisions\n\n".into());
             if !all.ends_with('\n') {
                 all.push('\n');
             }
-            let line = format!("- {}: {}", date::from_days(day), text);
+            let line = format!("- {}: {} [by: {actor}]", date::from_days(day), text);
             all.push_str(&line);
             all.push('\n');
             write_atomic(&file, &all)?;
@@ -1465,6 +1519,7 @@ impl Dossier {
             t.claimed_by = Some(one_line(by));
             t.claimed_until = Some(now.saturating_add(minutes.max(1).saturating_mul(60)));
             t.updated = date::today();
+            t.updated_by = crate::actor::normalize(by);
             self.save_task_locked(&t)?;
             Ok(t)
         })
@@ -1476,14 +1531,24 @@ impl Dossier {
     }
 
     pub(crate) fn release_task_by(&self, id: u32, by: Option<&str>) -> Result<Task> {
+        self.release_task_with_actor(id, by, by.unwrap_or(crate::actor::DEFAULT))
+    }
+
+    pub(crate) fn release_task_with_actor(
+        &self,
+        id: u32,
+        holder: Option<&str>,
+        actor: &str,
+    ) -> Result<Task> {
+        let actor = crate::actor::normalize(actor).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let mut t = self
                 .tasks()?
                 .into_iter()
                 .find(|t| t.id == id)
                 .ok_or_else(|| self.no_task(id))?;
-            if let Some(by) = by {
-                t.require_claim_by(by)?;
+            if let Some(holder) = holder {
+                t.require_claim_by(holder)?;
             }
             t.claimed_by = None;
             t.claimed_until = None;
@@ -1491,6 +1556,7 @@ impl Dossier {
                 t.status = Status::Todo;
             }
             t.updated = date::today();
+            t.updated_by = Some(actor);
             self.save_task_locked(&t)?;
             Ok(t)
         })
@@ -1527,8 +1593,14 @@ impl Dossier {
     }
 
     pub fn set_status(&self, id: u32, status: Status) -> Result<Task> {
+        self.set_status_by(id, status, crate::actor::DEFAULT)
+    }
+
+    pub fn set_status_by(&self, id: u32, status: Status, by: &str) -> Result<Task> {
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.update_task(id, |task| {
             task.status = status;
+            task.updated_by = Some(actor);
             Ok(())
         })
     }
@@ -1902,6 +1974,9 @@ mod tests {
                 created: String::new(),
                 root: None,
                 greenfield: false,
+                context_updated_by: None,
+                rules_updated_by: None,
+                greenfield_updated_by: None,
             },
         };
         fs::write(
@@ -1948,11 +2023,20 @@ mod tests {
         // 2024-02-29
         let day = 19_782;
         for (text, line) in [
-            ("Plain", "- 2024-02-29: Plain"),
-            ("2024-02-29: Same day", "- 2024-02-29: Same day"),
-            ("  2024-02-28:\nDay before", "- 2024-02-29: Day before"),
-            ("2024-03-01: Day after", "- 2024-02-29: Day after"),
-            ("2024-01-15: Older", "- 2024-02-29: 2024-01-15: Older"),
+            ("Plain", "- 2024-02-29: Plain [by: user]"),
+            ("2024-02-29: Same day", "- 2024-02-29: Same day [by: user]"),
+            (
+                "  2024-02-28:\nDay before",
+                "- 2024-02-29: Day before [by: user]",
+            ),
+            (
+                "2024-03-01: Day after",
+                "- 2024-02-29: Day after [by: user]",
+            ),
+            (
+                "2024-01-15: Older",
+                "- 2024-02-29: 2024-01-15: Older [by: user]",
+            ),
         ] {
             assert_eq!(d.add_decision_on(text, day).unwrap(), line);
         }
@@ -2063,7 +2147,9 @@ mod tests {
 
         assert!(d.set_greenfield(false).unwrap());
         let saved = fs::read_to_string(dir.join("repo.json")).unwrap();
-        assert!(!saved.contains("greenfield"), "{saved}");
+        let parsed: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert!(parsed.get("greenfield").is_none(), "{saved}");
+        assert_eq!(parsed["greenfield_updated_by"], "user", "{saved}");
         assert!(!Dossier::load(&dir).unwrap().meta.greenfield);
     }
 }

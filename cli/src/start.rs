@@ -619,6 +619,8 @@ struct TaskLine {
 struct Repo {
     recorded: bool,
     greenfield: bool,
+    greenfield_updated_by: Option<String>,
+    context_updated_by: Option<String>,
     open: usize,
     ready: usize,
     needs_user: usize,
@@ -790,6 +792,8 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
     Repo {
         recorded: d.has_path(root),
         greenfield: d.meta.greenfield,
+        greenfield_updated_by: d.meta.greenfield_updated_by.clone(),
+        context_updated_by: d.meta.context_updated_by.clone(),
         checkpoint: crate::checkpoint::record(d, Path::new(root))
             .map(|state| state.changed_paths())
             .map_err(|error| format!("{error:#}")),
@@ -1266,13 +1270,18 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
         row(&mut s, "Repository", format!("{} ({state})", c.identity));
         if let Some(repo) = &c.dossier {
             if repo.greenfield {
-                row(
-                    &mut s,
-                    "Greenfield",
-                    "enabled (migrations paused; existing migrations stay untouched)",
-                );
+                let mut gf =
+                    "enabled (migrations paused; existing migrations stay untouched)".to_string();
+                if let Some(by) = &repo.greenfield_updated_by {
+                    gf.push_str(&format!(" (by {by})"));
+                }
+                row(&mut s, "Greenfield", gf);
             }
-            row(&mut s, "Context", repo.context.text());
+            let mut ctx = repo.context.text();
+            if let Some(by) = &repo.context_updated_by {
+                ctx.push_str(&format!(" (by {by})"));
+            }
+            row(&mut s, "Context", ctx);
             let checkpoint = match &repo.checkpoint {
                 Ok(count) => format!("{count} changed path(s) saved locally. See sb context."),
                 Err(error) => format!("unavailable ({error})"),

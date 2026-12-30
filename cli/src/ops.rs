@@ -165,14 +165,23 @@ fn render_context(
     let budget = budget.or(compact.then_some(COMPACT_BUDGET));
     let mut s = format!("# {}\n\n", d.meta.identity);
     if d.meta.greenfield {
-        s.push_str(
+        let by = d
+            .meta
+            .greenfield_updated_by
+            .as_deref()
+            .map(|actor| format!(" (enabled by {actor})"))
+            .unwrap_or_default();
+        s.push_str(&format!(
             "## Greenfield mode\n\n\
-             Greenfield mode is enabled for this repository. Do not create or run new database \
+             Greenfield mode is enabled for this repository{by}. Do not create or run new database \
              migrations; update the base schema directly and leave any existing migrations \
-             untouched until the owner disables greenfield (`sb greenfield off`).\n\n",
-        );
+             untouched until the owner disables greenfield (`sb greenfield off`).\n\n"
+        ));
     }
     s.push_str("## Context\n\n");
+    if let Some(by) = &d.meta.context_updated_by {
+        s.push_str(&format!("Updated by: {by}\n\n"));
+    }
     let context = d.context()?;
     if context.trim().is_empty() {
         s.push_str(
@@ -189,6 +198,9 @@ fn render_context(
     let rules = d.rules()?;
     if !rules.trim().is_empty() {
         s.push_str("\n## Repository rules\n\n");
+        if let Some(by) = &d.meta.rules_updated_by {
+            s.push_str(&format!("Updated by: {by}\n\n"));
+        }
         s.push_str(rules.trim_end());
         s.push('\n');
     }
@@ -400,10 +412,15 @@ pub fn task_list_text(tasks: &[Task], all: &[Task]) -> String {
 }
 
 pub fn task_text(t: &Task) -> String {
-    let mut rows: Vec<(&str, String)> = vec![
-        ("Created", t.created.clone()),
-        ("Updated", t.updated.clone()),
-    ];
+    let created = match &t.created_by {
+        Some(by) => format!("{} (by {by})", t.created),
+        None => t.created.clone(),
+    };
+    let updated = match &t.updated_by {
+        Some(by) => format!("{} (by {by})", t.updated),
+        None => t.updated.clone(),
+    };
+    let mut rows: Vec<(&str, String)> = vec![("Created", created), ("Updated", updated)];
     if !t.blocked_by.is_empty() {
         let ids: Vec<String> = t.blocked_by.iter().map(|id| format!("#{id}")).collect();
         rows.push(("Blocked by", ids.join(", ")));
@@ -457,7 +474,11 @@ pub fn greenfield_status(d: &Dossier) -> String {
 }
 
 pub fn set_greenfield(d: &Dossier, enabled: bool) -> Result<String> {
-    let changed = d.set_greenfield(enabled)?;
+    set_greenfield_by(d, enabled, crate::actor::DEFAULT)
+}
+
+pub fn set_greenfield_by(d: &Dossier, enabled: bool, by: &str) -> Result<String> {
+    let changed = d.set_greenfield_by(enabled, by)?;
     Ok(match (enabled, changed) {
         (true, true) => format!(
             "{}: greenfield enabled (migrations paused; existing migrations stay untouched).\n",
@@ -752,6 +773,7 @@ pub fn link_checkout(
     files: &[String],
     init_home: bool,
     greenfield: bool,
+    by: Option<&str>,
 ) -> Result<String> {
     let (root, identity) = checkout(folder)?;
     if init_home && !home.is_initialized() {
@@ -775,6 +797,7 @@ pub fn link_checkout(
         let mut meta_changed = dossier.add_path(&root);
         if greenfield && !dossier.meta.greenfield {
             dossier.meta.greenfield = true;
+            dossier.meta.greenfield_updated_by = Some(crate::actor::from_cli(by));
             meta_changed = true;
         }
         if meta_changed {

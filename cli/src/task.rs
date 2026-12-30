@@ -97,6 +97,10 @@ pub struct Task {
     pub claimed_until: Option<u64>,
     pub created: String,
     pub updated: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
     pub body: String,
     /// Front matter keys this version does not know, kept as written.
     #[serde(skip)]
@@ -121,6 +125,8 @@ impl Task {
             claimed_until: None,
             created: today.to_string(),
             updated: today.to_string(),
+            created_by: None,
+            updated_by: None,
             body: String::new(),
             extra: Vec::new(),
         }
@@ -239,7 +245,13 @@ impl Task {
             s.push_str(&format!("claimed_until: {u}\n"));
         }
         s.push_str(&format!("created: {}\n", self.created));
+        if let Some(by) = &self.created_by {
+            s.push_str(&format!("created_by: {}\n", quote(by)));
+        }
         s.push_str(&format!("updated: {}\n", self.updated));
+        if let Some(by) = &self.updated_by {
+            s.push_str(&format!("updated_by: {}\n", quote(by)));
+        }
         for (k, v) in &self.extra {
             s.push_str(&format!("{k}: {v}\n"));
         }
@@ -337,7 +349,9 @@ impl Task {
                     }
                 }
                 "created" => task.created = value,
+                "created_by" => task.created_by = (!value.is_empty()).then_some(value),
                 "updated" => task.updated = value,
+                "updated_by" => task.updated_by = (!value.is_empty()).then_some(value),
                 _ => task.extra.push((key.to_string(), raw.to_string())),
             }
         }

@@ -33,6 +33,7 @@ pub(crate) struct Details {
     pub body: String,
     pub found_in: Option<u32>,
     pub stops: Option<String>,
+    pub by: Option<String>,
 }
 
 fn field<'a>(finding: &'a Task, name: &str) -> Option<&'a str> {
@@ -122,13 +123,18 @@ impl Dossier {
                 reason(stops)?;
                 set_field(&mut finding, STOPS, stops);
             }
+            if let Some(by) = details.by.as_deref().and_then(crate::actor::normalize) {
+                finding.created_by = Some(by.clone());
+                finding.updated_by = Some(by);
+            }
             self.store_finding_locked(&finding)?;
             Ok(finding)
         })
     }
 
     /// Turns an open task that nobody works on, and that no open task waits for, into a finding.
-    pub(crate) fn move_to_findings(&self, id: u32) -> Result<Task> {
+    pub(crate) fn move_to_findings_by(&self, id: u32, by: &str) -> Result<Task> {
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let tasks = self.tasks()?;
             let mut task = tasks
@@ -159,6 +165,7 @@ impl Dossier {
             let dest = self.renamed(&path, self.findings_dir())?;
             task.status = Status::Todo;
             task.updated = date::today();
+            task.updated_by = Some(actor);
             crate::store::write_atomic(&dest, &task.to_markdown())?;
             Ok(task)
         })
@@ -167,7 +174,13 @@ impl Dossier {
     /// Makes a finding, also a dropped one, a task with the same number, text and evidence. One
     /// that stops the work joins the open round; any other waits outside it.
     /// Returns the task and whether it joined a round.
-    pub(crate) fn promote_finding(&self, id: u32, stops: Option<&str>) -> Result<(Task, bool)> {
+    pub(crate) fn promote_finding_by(
+        &self,
+        id: u32,
+        stops: Option<&str>,
+        by: &str,
+    ) -> Result<(Task, bool)> {
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let (path, mut task) = self.finding_file(id)?;
             if let Some(stops) = stops {
@@ -192,6 +205,7 @@ impl Dossier {
             bind_blockers(&mut task, &tasks)?;
             task.status = Status::Todo;
             task.updated = date::today();
+            task.updated_by = Some(actor);
 
             let round = self.round()?;
             let dest = self.renamed(&path, self.tasks_dir())?;
@@ -210,7 +224,8 @@ impl Dossier {
         })
     }
 
-    pub(crate) fn drop_finding(&self, id: u32) -> Result<Task> {
+    pub(crate) fn drop_finding_by(&self, id: u32, by: &str) -> Result<Task> {
+        let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let (path, mut finding) = self.finding_file(id)?;
             if !finding.is_open() {
@@ -218,6 +233,7 @@ impl Dossier {
             }
             finding.status = Status::Done;
             finding.updated = date::today();
+            finding.updated_by = Some(actor);
             crate::store::write_atomic(&path, &finding.to_markdown())?;
             Ok(finding)
         })
@@ -296,8 +312,16 @@ fn reason_text(value: &str) -> &str {
 }
 
 pub(crate) fn text(finding: &Task) -> String {
-    let mut s = format!("{}\n\nCreated: {}\n", summary(finding), finding.created);
-    s.push_str(&format!("Updated: {}\n", finding.updated));
+    let created = match &finding.created_by {
+        Some(by) => format!("{} (by {by})", finding.created),
+        None => finding.created.clone(),
+    };
+    let updated = match &finding.updated_by {
+        Some(by) => format!("{} (by {by})", finding.updated),
+        None => finding.updated.clone(),
+    };
+    let mut s = format!("{}\n\nCreated: {created}\n", summary(finding));
+    s.push_str(&format!("Updated: {updated}\n"));
     if let Some(id) = field(finding, FOUND_IN) {
         s.push_str(&format!("Found in: #{id}\n"));
     }

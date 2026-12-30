@@ -21,6 +21,7 @@ pub fn body(rules: &str) -> String {
          - Collect authorizations before a task starts, not during it, so unattended work is not interrupted: push or commit, network or installs, deleting or overwriting data, spending money, secrets or accounts, external services. Ask once, up front, and record the answer in the task handoff (`sb task prepare`) or in the chat.\n\
          - Without a structured question tool, ask in plain text with numbered options and wait. In an unattended run with nobody to answer, do not guess: mark the task `--needs-user` and record what is missing.\n\
          - Record durable decisions with `sb decide \"...\"` and keep the current state with `sb context --set`.\n\
+         - Sign every SecondBrain write with your identity using `--by` (CLI) or `by`/`author` (MCP): for AI agents use `<provider> -> <model>` when known (for example `anthropic -> sonnet 5.6`).\n\
          - Never copy dossier content into the repository.\n",
     );
     let rules = strip_comments(rules);

@@ -14,6 +14,13 @@ use std::path::{Path, PathBuf};
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Longest message accepted on standard input.
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+const BY_DESC: &str = "Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6').";
+
+/// Per-connection state for an MCP session (captures `clientInfo.name` from `initialize`).
+#[derive(Default)]
+pub struct Session {
+    client: Option<String>,
+}
 
 pub fn serve(home: Home) -> Result<()> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -31,6 +38,7 @@ fn serve_io(
     output: &mut impl Write,
 ) -> Result<()> {
     let mut buf = Vec::new();
+    let mut session = Session::default();
     loop {
         buf.clear();
         let read = input
@@ -57,8 +65,8 @@ fn serve_io(
                 )),
                 Ok(line) if line.trim().is_empty() => None,
                 Ok(line) => match serde_json::from_str::<Value>(line) {
-                    Ok(Value::Array(batch)) => handle_batch(home, cwd, &batch),
-                    Ok(msg) => handle(home, cwd, &msg),
+                    Ok(Value::Array(batch)) => handle_batch(home, cwd, &batch, &mut session),
+                    Ok(msg) => handle_session(home, cwd, &msg, &mut session),
                     Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
                 },
             }
@@ -73,7 +81,7 @@ fn serve_io(
 /// Answers a JSON-RPC batch with one array of replies, or nothing when it holds only
 /// notifications. Protocol 2025-03-26 requires servers to accept batches; later revisions
 /// removed them. `initialize` must not be part of one.
-fn handle_batch(home: &Home, cwd: &Path, batch: &[Value]) -> Option<Value> {
+fn handle_batch(home: &Home, cwd: &Path, batch: &[Value], session: &mut Session) -> Option<Value> {
     if batch.is_empty() {
         return Some(error(Value::Null, -32600, "invalid request: empty batch"));
     }
@@ -85,7 +93,7 @@ fn handle_batch(home: &Home, cwd: &Path, batch: &[Value]) -> Option<Value> {
                 -32600,
                 "invalid request: initialize cannot be part of a batch",
             )),
-            _ => handle(home, cwd, msg),
+            _ => handle_session(home, cwd, msg, session),
         })
         .collect();
     (!replies.is_empty()).then_some(Value::Array(replies))
@@ -93,6 +101,16 @@ fn handle_batch(home: &Home, cwd: &Path, batch: &[Value]) -> Option<Value> {
 
 /// Answers one JSON-RPC message; notifications and responses get no answer.
 pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
+    handle_session(home, cwd, msg, &mut Session::default())
+}
+
+/// Like [`handle`], keeping `clientInfo.name` from `initialize` across calls on one connection.
+pub fn handle_session(
+    home: &Home,
+    cwd: &Path,
+    msg: &Value,
+    session: &mut Session,
+) -> Option<Value> {
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
         if msg.get("result").is_some() || msg.get("error").is_some() {
             return None;
@@ -108,6 +126,12 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
     let params = &msg["params"];
     let result = match method {
         "initialize" => {
+            if let Some(client) = params["clientInfo"]["name"]
+                .as_str()
+                .and_then(crate::actor::normalize)
+            {
+                session.client = Some(client);
+            }
             let protocol = params["protocolVersion"]
                 .as_str()
                 .filter(|requested| PROTOCOLS.contains(requested))
@@ -123,7 +147,7 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
             "protocolVersion": protocol,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "secondbrain", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": format!("SecondBrain managed directive version: {version}. Private project context, decisions and tasks. Call get_context at the start of work on a linked repository; pass `repo` (from list_repos) when the server does not run inside that repository. If the user wants to set up a repository with missing or empty context, read get_guide(topic: onboarding). To work through tasks in chat, read get_guide(topic: chat). To coordinate all open tasks with subagents, read get_guide(topic: orchestrate).")
+            "instructions": format!("SecondBrain managed directive version: {version}. Private project context, decisions and tasks. Call get_context at the start of work on a linked repository; pass `repo` (from list_repos) when the server does not run inside that repository. Sign write calls with `by` (or `author` on update_task/release_task) as `<provider> -> <model>` when known (e.g. `anthropic -> sonnet 5.6`). If the user wants to set up a repository with missing or empty context, read get_guide(topic: onboarding). To work through tasks in chat, read get_guide(topic: chat). To coordinate all open tasks with subagents, read get_guide(topic: orchestrate).")
             })
         }
         "ping" => json!({}),
@@ -140,7 +164,7 @@ pub fn handle(home: &Home, cwd: &Path, msg: &Value) -> Option<Value> {
             if !tool_names().iter().any(|known| known == name) {
                 return Some(error(id, -32602, &format!("unknown tool: {name}")));
             }
-            match call(home, cwd, name, &args) {
+            match call(home, cwd, name, &args, session) {
                 Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
                 Err(e) => {
                     json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true})
@@ -176,6 +200,87 @@ fn negotiates_only_implemented_revisions() {
             ).unwrap();
         assert_eq!(reply["result"]["protocolVersion"], expected);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn session_captures_client_info_as_fallback_author() {
+    let root = crate::temp::folder("mcp", "session-actor");
+    let home = Home {
+        root: root.join("home"),
+    };
+    home.init().unwrap();
+    let d = home.create("local/actor-demo").unwrap();
+    let mut session = Session::default();
+    let init = handle_session(
+        &home,
+        &root,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "clientInfo": {"name": "claude-desktop"}
+            }
+        }),
+        &mut session,
+    )
+    .unwrap();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("<provider> -> <model>")
+    );
+
+    // Omitting `by` falls back to `clientInfo.name` (when SB_ACTOR is unset).
+    if std::env::var_os(crate::actor::ENV).is_none() {
+        handle_session(
+            &home,
+            &root,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_task",
+                    "arguments": {"repo": "local/actor-demo", "title": "Fallback signed"}
+                }
+            }),
+            &mut session,
+        )
+        .unwrap();
+        let t1 = d.task(1).unwrap();
+        assert_eq!(t1.created_by.as_deref(), Some("claude-desktop"));
+        assert_eq!(t1.updated_by.as_deref(), Some("claude-desktop"));
+    }
+
+    // Explicit `by` overrides clientInfo.
+    handle_session(
+        &home,
+        &root,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "add_decision",
+                "arguments": {
+                    "repo": "local/actor-demo",
+                    "text": "Prefer signed writes",
+                    "by": "anthropic -> sonnet 5.6"
+                }
+            }
+        }),
+        &mut session,
+    )
+    .unwrap();
+    let decisions = d.decisions().unwrap();
+    assert!(
+        decisions[0].ends_with("[by: anthropic -> sonnet 5.6]"),
+        "{decisions:?}"
+    );
 }
 
 #[cfg(test)]
@@ -410,7 +515,8 @@ fn tools() -> Vec<Value> {
                 "title": {"type": "string", "description": "Task title."},
                 "body": {"type": "string", "description": "Markdown description and acceptance criteria."},
                 "priority": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Priority from 1 (highest) to 4."},
-                "needs_user": {"type": "boolean", "description": "True when a person must act or decide."}
+                "needs_user": {"type": "boolean", "description": "True when a person must act or decide."},
+                "by": {"type": "string", "description": BY_DESC}
             }),
             &["title"],
         ),
@@ -422,7 +528,8 @@ fn tools() -> Vec<Value> {
                 "title": {"type": "string", "description": "Short title."},
                 "body": {"type": "string", "description": "What was seen and the evidence."},
                 "found_in": {"type": "integer", "description": "Task it was seen in."},
-                "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole."}
+                "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole."},
+                "by": {"type": "string", "description": BY_DESC}
             }),
             &["title"],
         ),
@@ -447,14 +554,15 @@ fn tools() -> Vec<Value> {
             json!({
                 "repo": repo_prop(),
                 "id": {"type": "integer", "description": "Finding number."},
-                "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Why the work cannot go on without it."}
+                "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Why the work cannot go on without it."},
+                "by": {"type": "string", "description": BY_DESC}
             }),
             &["id"],
         ),
         tool(
             "drop_finding",
             "Discard a finding: it leaves the default list and stays readable with all.",
-            json!({"repo": repo_prop(), "id": {"type": "integer", "description": "Finding number."}}),
+            json!({"repo": repo_prop(), "id": {"type": "integer", "description": "Finding number."}, "by": {"type": "string", "description": BY_DESC}}),
             &["id"],
         ),
         tool(
@@ -493,7 +601,12 @@ fn tools() -> Vec<Value> {
         tool(
             "release_task",
             "Give a claimed task back (it becomes todo again).",
-            json!({"repo": repo_prop(), "id": {"type": "integer", "description": "Task number."}, "by": {"type": "string", "description": "If set, release only if this holder still owns the active claim."}}),
+            json!({
+                "repo": repo_prop(),
+                "id": {"type": "integer", "description": "Task number."},
+                "by": {"type": "string", "description": "If set, release only if this holder still owns the active claim."},
+                "author": {"type": "string", "description": BY_DESC}
+            }),
             &["id"],
         ),
         tool(
@@ -503,6 +616,7 @@ fn tools() -> Vec<Value> {
                 "repo": repo_prop(),
                 "id": {"type": "integer", "description": "Task number."},
                 "by": {"type": "string", "description": "If set, update only if this holder still owns the active claim."},
+                "author": {"type": "string", "description": BY_DESC},
                 "status": {"type": "string", "description": "New status.", "enum": ["todo", "doing", "blocked", "done"]},
                 "title": {"type": "string", "description": "New title."},
                 "priority": {"type": "integer", "minimum": 1, "maximum": 4, "description": "New priority from 1 (highest) to 4."},
@@ -534,20 +648,21 @@ fn tools() -> Vec<Value> {
                 "confirmed": {"type": "boolean", "description": "Required for ready. True only after the owner has confirmed the scope, all answers and required authorizations."},
                 "allow_commit": {"type": "boolean", "description": "Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch."},
                 "revision": {"type": "string", "description": "Interview revision from get_task before asking the owner. Required for ready."},
-                "decision": {"type": "string", "enum": ["ready", "hold"], "description": "ready if the agent has everything, hold if a person must still act."}
+                "decision": {"type": "string", "enum": ["ready", "hold"], "description": "ready if the agent has everything, hold if a person must still act."},
+                "by": {"type": "string", "description": BY_DESC}
             }),
             &["id", "scope", "acceptance", "decision"],
         ),
         tool(
             "add_decision",
             "Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one.",
-            json!({"repo": repo_prop(), "text": {"type": "string", "description": "The decision and its reason on one line."}}),
+            json!({"repo": repo_prop(), "text": {"type": "string", "description": "The decision and its reason on one line."}, "by": {"type": "string", "description": BY_DESC}}),
             &["text"],
         ),
         tool(
             "set_context",
             "Replace the repository's current-state notes (keep them short).",
-            json!({"repo": repo_prop(), "text": {"type": "string", "description": "Non-blank current-state notes in Markdown."}, "if_empty": {"type": "boolean", "description": "Save initial context only if the dossier still has no context."}}),
+            json!({"repo": repo_prop(), "text": {"type": "string", "description": "Non-blank current-state notes in Markdown."}, "if_empty": {"type": "boolean", "description": "Save initial context only if the dossier still has no context."}, "by": {"type": "string", "description": BY_DESC}}),
             &["text"],
         ),
         tool(
@@ -565,7 +680,7 @@ fn tools() -> Vec<Value> {
         tool(
             "set_repo_rules",
             "Replace the repository's own rules (kept in the private dossier, not in the repository).",
-            json!({"repo": repo_prop(), "text": {"type": "string", "description": "Markdown rules that replace the repository's own rules."}}),
+            json!({"repo": repo_prop(), "text": {"type": "string", "description": "Markdown rules that replace the repository's own rules."}, "by": {"type": "string", "description": BY_DESC}}),
             &["text"],
         ),
         tool(
@@ -573,7 +688,8 @@ fn tools() -> Vec<Value> {
             "Enable or disable greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched).",
             json!({
                 "repo": repo_prop(),
-                "enabled": {"type": "boolean", "description": "True to enable greenfield mode (pause new migrations), false to disable it."}
+                "enabled": {"type": "boolean", "description": "True to enable greenfield mode (pause new migrations), false to disable it."},
+                "by": {"type": "string", "description": BY_DESC}
             }),
             &["enabled"],
         ),
@@ -609,7 +725,8 @@ fn tools() -> Vec<Value> {
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags for the source."},
                 "summary": {"type": "string", "description": "Three to five lines on what the source holds."},
                 "task_id": {"type": "integer", "description": "Task this source belongs to."},
-                "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data."}
+                "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data."},
+                "by": {"type": "string", "description": BY_DESC}
             }),
             &["title", "text"],
         ),
@@ -836,6 +953,54 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{"text": "Run cargo test before committing.", "repo": "sample-project"}"#,
     ),
     (
+        "add_task.by",
+        r#"{"title": "Fix the login redirect", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "add_finding.by",
+        r#"{"title": "The login page logs a warning", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "promote_finding.by",
+        r#"{"id": 9, "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "drop_finding.by",
+        r#"{"id": 9, "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "release_task.author",
+        r#"{"id": 7, "author": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "update_task.author",
+        r#"{"id": 7, "status": "done", "author": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "prepare_task.by",
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "add_decision.by",
+        r#"{"text": "Use SQLite for a local index.", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "set_context.by",
+        r#"{"text": "The API starts in src/main.rs.", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "set_repo_rules.by",
+        r#"{"text": "Run cargo test before committing.", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "set_greenfield.by",
+        r#"{"enabled": true, "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "add_source.by",
+        r#"{"title": "Contract", "text": "x", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
         "set_greenfield",
         r#"{"enabled": true, "repo": "sample-project"}"#,
     ),
@@ -1037,7 +1202,7 @@ pub fn reference_table() -> Result<String> {
     Ok(out)
 }
 
-fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
+fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) -> Result<String> {
     let Some(given) = args.as_object() else {
         bail!("arguments must be a JSON object");
     };
@@ -1145,6 +1310,8 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 }
                 None => None,
             };
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
             let added = kb::add(
                 home,
                 &d,
@@ -1158,7 +1325,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                     tags: kb::parse_tags(&str_list("tags")?)?,
                     summary: summary.as_deref(),
                     task: opt_u32("task_id")?,
-                    by: Some("mcp"),
+                    by: Some(&actor),
                     allow_sensitive: opt_bool("allow_sensitive")?.unwrap_or(false),
                 },
             )?;
@@ -1230,7 +1397,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 Some(Value::Bool(true)) => vec!["agents".into(), "claude".into(), "gemini".into()],
                 Some(_) => bail!("link_agent_files must be a boolean"),
             };
-            ops::link_checkout(home, &path, &files, true, false)
+            ops::link_checkout(home, &path, &files, true, false, None)
         }
         "get_context" => ops::context_at(
             home,
@@ -1303,7 +1470,9 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 allow_commit: commit.unwrap_or(false),
                 accept: String::new(),
             };
-            crate::prepare::save(&d, id_arg()?, &answers, ready, revision.as_deref())
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            crate::prepare::save_by(&d, id_arg()?, &answers, ready, revision.as_deref(), &actor)
         }
         "get_task" => Ok(ops::task_text(
             &home.resolve_task_repo(repo, cwd)?.task(id_arg()?)?,
@@ -1313,22 +1482,29 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             let body = opt_str("body")?.unwrap_or_default();
             let priority = priority_arg()?;
             let needs_user = opt_bool("needs_user")?.unwrap_or(false);
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
             let (t, stored) = d.create_task(&str_arg("title")?, |task| {
                 task.body = body.trim().to_string();
                 task.priority = priority;
                 task.needs_user = needs_user;
+                task.created_by = Some(actor.clone());
+                task.updated_by = Some(actor);
                 Ok(())
             })?;
             Ok(findings::created_text(&t, stored))
         }
         "add_finding" => {
             let d = home.resolve_task_repo(repo, cwd)?;
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
             let finding = d.add_finding(
                 &str_arg("title")?,
                 &findings::Details {
                     body: opt_str("body")?.unwrap_or_default().to_string(),
                     found_in: opt_u32("found_in")?,
                     stops: opt_str("stops")?.map(|s| s.to_string()),
+                    by: Some(actor),
                 },
             )?;
             Ok(format!("Stored {}\n", findings::summary(&finding)))
@@ -1343,14 +1519,19 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         )),
         "promote_finding" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let (t, joined) = d.promote_finding(id_arg()?, opt_str("stops")?.as_deref())?;
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let (t, joined) =
+                d.promote_finding_by(id_arg()?, opt_str("stops")?.as_deref(), &actor)?;
             Ok(findings::promoted_text(&t, joined, d.round()?.is_some()))
         }
         "drop_finding" => {
             let d = home.resolve_task_repo(repo, cwd)?;
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
             Ok(format!(
                 "Dropped {}\n",
-                findings::summary(&d.drop_finding(id_arg()?)?)
+                findings::summary(&d.drop_finding_by(id_arg()?, &actor)?)
             ))
         }
         "start_round" => {
@@ -1372,6 +1553,9 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         "update_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
             let holder = holder_arg()?;
+            let author = opt_str("author")?;
+            let actor =
+                crate::actor::from_mcp(author.as_deref().or(holder), session.client.as_deref());
             let text_arg = |name| {
                 if args[name].is_null() {
                     Ok(None)
@@ -1386,6 +1570,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 if let Some(holder) = holder {
                     t.require_claim_by(holder)?;
                 }
+                t.updated_by = Some(actor);
             let mut changed = false;
             if let Some(s) = text_arg("status")? {
                 t.status = Status::parse(s)?;
@@ -1447,26 +1632,36 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         }
         "release_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let t = d.release_task_by(id_arg()?, holder_arg()?)?;
+            let holder = holder_arg()?;
+            let author = opt_str("author")?;
+            let actor =
+                crate::actor::from_mcp(author.as_deref().or(holder), session.client.as_deref());
+            let t = d.release_task_with_actor(id_arg()?, holder, &actor)?;
             let mut out = format!("Released {}\n", t.summary());
             crate::checkpoint::after_task(&d, crate::checkpoint::location(cwd, repo), &t, &mut out);
             Ok(out)
         }
-        "add_decision" => Ok(format!(
-            "Recorded {}\n",
-            home.resolve_repo(repo, cwd)?
-                .add_decision(&str_arg("text")?)?
-        )),
+        "add_decision" => {
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            Ok(format!(
+                "Recorded {}\n",
+                home.resolve_repo(repo, cwd)?
+                    .add_decision_by(&str_arg("text")?, &actor)?
+            ))
+        }
         "set_context" => {
             let dossier = home.resolve_repo(repo, cwd)?;
             let text = str_arg("text")?;
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
             match args.get("if_empty") {
                 None | Some(Value::Bool(false)) => {
-                    dossier.set_context(&text)?;
+                    dossier.set_context_by(&text, &actor)?;
                     Ok("Context replaced.\n".into())
                 }
                 Some(Value::Bool(true)) => {
-                    dossier.set_initial_context(&text)?;
+                    dossier.set_initial_context_by(&text, &actor)?;
                     Ok("Initial context saved.\n".into())
                 }
                 Some(_) => bail!("if_empty must be a boolean"),
@@ -1485,7 +1680,9 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
         }
         "set_repo_rules" => {
             let d = home.resolve_repo(repo, cwd)?;
-            d.set_rules(&str_arg("text")?)?;
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            d.set_rules_by(&str_arg("text")?, &actor)?;
             Ok(format!("Rules of {} replaced.\n", d.meta.identity))
         }
         "set_greenfield" => {
@@ -1494,7 +1691,9 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 Some(Value::Bool(v)) => *v,
                 _ => bail!("enabled must be a boolean"),
             };
-            ops::set_greenfield(&d, enabled)
+            let actor =
+                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            ops::set_greenfield_by(&d, enabled, &actor)
         }
         "list_skills" => {
             home.require()?;

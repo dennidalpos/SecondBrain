@@ -54,6 +54,7 @@ pub(crate) fn run(
     dossier: &Dossier,
     id: u32,
     cwd: &Path,
+    by: &str,
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<String> {
@@ -191,23 +192,26 @@ pub(crate) fn run(
         }
     };
 
-    save(
+    save_by(
         dossier,
         id,
         &answers,
         ready,
         Some(&original.interview_revision()),
+        by,
     )
 }
 
 /// Saves the handoff and the decision; `expected` guards against edits made meanwhile.
-pub(crate) fn save(
+pub(crate) fn save_by(
     dossier: &Dossier,
     id: u32,
     answers: &Answers,
     ready: bool,
     expected: Option<&str>,
+    by: &str,
 ) -> Result<String> {
+    let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
     if answers.scope.trim().is_empty() || answers.acceptance.trim().is_empty() {
         bail!("scope and acceptance criteria are required; the task was left unchanged");
     }
@@ -240,6 +244,7 @@ pub(crate) fn save(
         task.needs_user = !ready;
         task.interview_commit = ready && answers.allow_commit;
         task.interview_stamp = ready.then(|| task.interview_revision());
+        task.updated_by = Some(actor);
         Ok(())
     })?;
 
@@ -381,6 +386,7 @@ mod tests {
             dossier,
             1,
             &dossier.dir,
+            crate::actor::DEFAULT,
             &mut answers.as_bytes(),
             &mut output,
         );
@@ -477,7 +483,7 @@ mod tests {
             ..Answers::default()
         };
         let refused = |answers: &Answers, ready, revision| {
-            save(&dossier, 1, answers, ready, revision)
+            save_by(&dossier, 1, answers, ready, revision, crate::actor::DEFAULT)
                 .unwrap_err()
                 .to_string()
         };
@@ -486,7 +492,7 @@ mod tests {
         assert!(refused(&answers, true, None).contains("checks, commands, inputs"));
         assert!(refused(&answers, false, Some("old")).contains("changed during the interview"));
         assert!(
-            save(&dossier, 1, &answers, false, None)
+            save_by(&dossier, 1, &answers, false, None, crate::actor::DEFAULT)
                 .unwrap()
                 .contains("Run the interview again")
         );

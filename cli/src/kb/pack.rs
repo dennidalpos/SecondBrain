@@ -105,6 +105,18 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
                 [],
             )?;
         }
+        for (key, value) in [
+            ("pack_context_updated_by", &d.meta.context_updated_by),
+            ("pack_rules_updated_by", &d.meta.rules_updated_by),
+            ("pack_greenfield_updated_by", &d.meta.greenfield_updated_by),
+        ] {
+            if let Some(by) = value {
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![key, by],
+                )?;
+            }
+        }
         for (path, content) in &files {
             tx.execute(
                 "INSERT INTO dossier_files (path, content) VALUES (?1, ?2)",
@@ -171,9 +183,16 @@ fn drop_home_origins(pack: &Connection) -> Result<usize> {
     Ok(dropped.len())
 }
 
-/// Opens a pack read-only and checks its format and schema; returns it with its identity and
-/// whether greenfield mode was enabled in the exported repository.
-fn open_pack(pack: &Path) -> Result<(Connection, String, bool)> {
+struct PackMeta {
+    identity: String,
+    greenfield: bool,
+    context_updated_by: Option<String>,
+    rules_updated_by: Option<String>,
+    greenfield_updated_by: Option<String>,
+}
+
+/// Opens a pack read-only and checks its format and schema; returns it with its metadata.
+fn open_pack(pack: &Path) -> Result<(Connection, PackMeta)> {
     if !pack.is_file() {
         bail!("{} is not a file", pack.display());
     }
@@ -200,16 +219,28 @@ fn open_pack(pack: &Path) -> Result<(Connection, String, bool)> {
         );
     }
     let greenfield = meta("pack_greenfield")?.as_deref() == Some("true");
+    let context_updated_by = meta("pack_context_updated_by")?;
+    let rules_updated_by = meta("pack_rules_updated_by")?;
+    let greenfield_updated_by = meta("pack_greenfield_updated_by")?;
     conn.query_row("SELECT count(*) FROM dossier_files", [], |r| {
         r.get::<_, i64>(0)
     })
     .map_err(|_| anyhow!("{} is not a SecondBrain pack", pack.display()))?;
-    Ok((conn, identity, greenfield))
+    Ok((
+        conn,
+        PackMeta {
+            identity,
+            greenfield,
+            context_updated_by,
+            rules_updated_by,
+            greenfield_updated_by,
+        },
+    ))
 }
 
 /// The repository identity a pack was exported from (after the format and schema checks).
 pub fn pack_identity(pack: &Path) -> Result<String> {
-    Ok(open_pack(pack)?.1)
+    Ok(open_pack(pack)?.1.identity)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -634,7 +665,8 @@ fn import_pack_into(
     dry_run: bool,
     new_dossier: bool,
 ) -> Result<String> {
-    let (src, identity, pack_greenfield) = open_pack(pack)?;
+    let (src, pack_meta) = open_pack(pack)?;
+    let identity = pack_meta.identity;
     if identity != d.meta.identity {
         bail!(
             "the pack belongs to {identity}, not to {}; pass --repo for that repository",
@@ -681,7 +713,10 @@ fn import_pack_into(
     let task_ids = plan_pack_tasks(d, pack_tasks, replace, &mut changes, &mut notes)?;
     if new_dossier {
         let mut meta = d.meta.clone();
-        meta.greenfield = pack_greenfield;
+        meta.greenfield = pack_meta.greenfield;
+        meta.context_updated_by = pack_meta.context_updated_by;
+        meta.rules_updated_by = pack_meta.rules_updated_by;
+        meta.greenfield_updated_by = pack_meta.greenfield_updated_by;
         let created = Dossier {
             dir: d.dir.clone(),
             meta,
@@ -689,19 +724,31 @@ fn import_pack_into(
         for (path, text) in created.meta_files()?.into_iter().rev() {
             PackFileChange::plan(path, Some(text), &mut changes)?;
         }
-    } else if replace && d.meta.greenfield != pack_greenfield {
-        let mut meta = d.meta.clone();
-        meta.greenfield = pack_greenfield;
-        let text = serde_json::to_string_pretty(&meta)? + "\n";
-        PackFileChange::plan(d.dir.join("repo.json"), Some(text), &mut changes)?;
-        notes.push(format!(
-            "repo.json: greenfield {}",
-            if pack_greenfield {
-                "enabled"
-            } else {
-                "disabled"
+    } else if replace {
+        let meta_changed = d.meta.greenfield != pack_meta.greenfield
+            || d.meta.context_updated_by != pack_meta.context_updated_by
+            || d.meta.rules_updated_by != pack_meta.rules_updated_by
+            || d.meta.greenfield_updated_by != pack_meta.greenfield_updated_by;
+        if meta_changed {
+            let mut meta = d.meta.clone();
+            let greenfield_changed = meta.greenfield != pack_meta.greenfield;
+            meta.greenfield = pack_meta.greenfield;
+            meta.context_updated_by = pack_meta.context_updated_by;
+            meta.rules_updated_by = pack_meta.rules_updated_by;
+            meta.greenfield_updated_by = pack_meta.greenfield_updated_by;
+            let text = serde_json::to_string_pretty(&meta)? + "\n";
+            PackFileChange::plan(d.dir.join("repo.json"), Some(text), &mut changes)?;
+            if greenfield_changed {
+                notes.push(format!(
+                    "repo.json: greenfield {}",
+                    if meta.greenfield {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                ));
             }
-        ));
+        }
     }
 
     // Sources to bring in.
