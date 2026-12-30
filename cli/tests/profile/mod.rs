@@ -28,6 +28,7 @@ pub fn isolated(program: impl AsRef<OsStr>, profile: &Path) -> Command {
         "COPILOT_HOME",
         "DEVIN_CONFIG_HOME",
         "GEMINI_CLI_HOME",
+        "ANTIGRAVITY_CONFIG_DIR",
     ] {
         command.env(name, profile);
     }

@@ -359,8 +359,8 @@ Agent flow (MCP, with the client's structured question tool, for example AskUser
 
 const MCP: &str = "\
 sb mcp                       serve MCP on standard input and output
-sb mcp install [--client c] [--no-allow]  register it (claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin, gemini)
-sb mcp align --client c [--check]  repoint an existing Codex, Claude Desktop/Code or Gemini CLI registration
+sb mcp install [--client c] [--no-allow]  register it (claude-desktop, claude-code, codex, cursor, vscode, vscode-local, copilot, windsurf, devin, gemini, antigravity)
+sb mcp align --client c [--check]  repoint an existing Codex, Claude Desktop/Code, Gemini CLI or Antigravity registration
 sb mcp uninstall|config|clients
 sb mcp profile add|remove --client c FOLDER  keep the profiles that sb doctor also checks (sb mcp profile list)
 

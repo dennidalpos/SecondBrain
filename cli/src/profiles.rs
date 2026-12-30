@@ -90,7 +90,7 @@ impl Profile {
 }
 
 /// `text` as one literal word of PowerShell on Windows and of `sh` elsewhere.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     if cfg!(windows) {
         powershell_quoted(text)
     } else {
@@ -383,7 +383,7 @@ fn registration(
     })
 }
 
-fn instructions(home: &Home, path: &Path) -> Result<Option<String>> {
+pub(crate) fn instructions(home: &Home, path: &Path) -> Result<Option<String>> {
     let sync = format!(
         "run `sb rules sync --agent-file {}`",
         quoted(&path.display().to_string())

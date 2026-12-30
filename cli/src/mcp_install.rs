@@ -118,6 +118,14 @@ pub const CLIENTS: &[Client] = &[
             typed: false,
         },
     },
+    Client {
+        id: "antigravity",
+        name: "Antigravity",
+        format: Format::Json {
+            key: "mcpServers",
+            typed: false,
+        },
+    },
 ];
 
 /// The base folders the client paths are built from.
@@ -145,6 +153,8 @@ pub struct Overrides {
     pub devin: Option<PathBuf>,
     /// GEMINI_CLI_HOME
     pub gemini: Option<PathBuf>,
+    /// ANTIGRAVITY_CONFIG_DIR
+    pub antigravity: Option<PathBuf>,
 }
 
 impl Overrides {
@@ -160,6 +170,7 @@ impl Overrides {
                     .flatten()
             }),
             gemini: var("GEMINI_CLI_HOME"),
+            antigravity: var("ANTIGRAVITY_CONFIG_DIR"),
         }
     }
 }
@@ -202,6 +213,19 @@ fn claude_user_config(dirs: &Dirs) -> PathBuf {
         .as_ref()
         .unwrap_or(&dirs.home)
         .join(".claude.json")
+}
+
+/// Antigravity's global configuration folder (`~/.gemini/config`, or `ANTIGRAVITY_CONFIG_DIR`).
+pub fn antigravity_dir(dirs: &Dirs) -> PathBuf {
+    dirs.overrides
+        .antigravity
+        .clone()
+        .unwrap_or_else(|| dirs.home.join(".gemini").join("config"))
+}
+
+/// Antigravity's global instructions file (`~/.gemini/config/GEMINI.md`).
+pub fn antigravity_instructions_path(dirs: &Dirs) -> PathBuf {
+    antigravity_dir(dirs).join("GEMINI.md")
 }
 
 /// Claude Code's user settings, where its permission rules live.
@@ -267,6 +291,7 @@ pub fn config_path(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
             .unwrap_or(&dirs.home)
             .join(".gemini")
             .join("settings.json"),
+        "antigravity" => antigravity_dir(dirs).join("mcp_config.json"),
         _ => return None,
     })
 }
@@ -504,7 +529,13 @@ fn align_text(text: &str, format: Format, command: &str) -> Result<String> {
 }
 
 /// Clients whose existing registration `align` can repoint.
-pub const ALIGN_CLIENTS: &[&str] = &["codex", "claude-desktop", "claude-code", "gemini"];
+pub const ALIGN_CLIENTS: &[&str] = &[
+    "codex",
+    "claude-desktop",
+    "claude-code",
+    "gemini",
+    "antigravity",
+];
 
 /// The file that [`align`] reads and changes; None for a client it does not support.
 pub(crate) fn align_file(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
@@ -518,7 +549,7 @@ pub(crate) fn align_file(client: &Client, dirs: &Dirs) -> Option<PathBuf> {
 /// Repoints one existing first-party registration, leaving args, env and other tools intact.
 pub fn align(client: &Client, dirs: &Dirs, command: &str, check: bool) -> Result<String> {
     let path = align_file(client, dirs).ok_or_else(|| {
-        anyhow!("alignment supports codex, claude-desktop, claude-code and gemini")
+        anyhow!("alignment supports codex, claude-desktop, claude-code, gemini and antigravity")
     })?;
     align_path(client, &path, command, check)
 }
@@ -1647,6 +1678,16 @@ mod tests {
         assert_eq!(p("cursor").unwrap(), "/h/.cursor/mcp.json");
         assert_eq!(p("codex").unwrap(), "/h/.codex/config.toml");
         assert_eq!(p("gemini").unwrap(), "/h/.gemini/settings.json");
+        assert_eq!(
+            p("antigravity").unwrap(),
+            "/h/.gemini/config/mcp_config.json"
+        );
+        assert_eq!(
+            antigravity_instructions_path(&dirs)
+                .to_string_lossy()
+                .replace('\\', "/"),
+            "/h/.gemini/config/GEMINI.md"
+        );
         assert!(p("claude-code").is_none());
         assert!(find("nope").is_err());
     }
@@ -1669,6 +1710,7 @@ mod tests {
             ("copilot", "/o/COPILOT_HOME/mcp-config.json"),
             ("devin", "/o/DEVIN_CONFIG_HOME/devin/mcp_config.json"),
             ("gemini", "/o/GEMINI_CLI_HOME/.gemini/settings.json"),
+            ("antigravity", "/o/ANTIGRAVITY_CONFIG_DIR/mcp_config.json"),
         ] {
             let path = config_path(&find(id).unwrap(), &dirs).unwrap();
             assert_eq!(text(path), expected, "{id}");

@@ -1535,3 +1535,112 @@ fn an_unreadable_dossier_does_not_hide_a_damaged_source_database() {
         assert!(found.iter().any(|f| f.text.contains(text)), "{found:?}");
     }
 }
+
+#[test]
+fn antigravity_mcp_install_align_uninstall_and_doctor_checks_gemini_md() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/ag.git");
+    sb(&home, &repo, &["init"]);
+    let user = temp("user");
+    let ag_dir = temp("ag-config");
+    let d = Dirs {
+        home: user.clone(),
+        config: user.join("config"),
+        local: None,
+        overrides: secondbrain::mcp_install::Overrides {
+            antigravity: Some(ag_dir.clone()),
+            ..Default::default()
+        },
+    };
+    let run_sb = |args: &[&str]| {
+        let out = isolated(env!("CARGO_BIN_EXE_sb"), &user)
+            .env("ANTIGRAVITY_CONFIG_DIR", &ag_dir)
+            .current_dir(&user)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    // Unregistered Antigravity produces no doctor finding.
+    let before = check(&home, &d, false);
+    assert!(
+        !before.iter().any(|f| f.scope.contains("antigravity")),
+        "{before:#?}"
+    );
+
+    // `clients` and `config` mention Antigravity and `mcp_config.json`.
+    let clients = run_sb(&["mcp", "clients"]);
+    assert!(clients.contains("antigravity"), "{clients}");
+    let cfg_text = run_sb(&["mcp", "config", "--client", "antigravity"]);
+    assert!(cfg_text.contains("mcp_config.json"), "{cfg_text}");
+
+    // Seed another server and install; backup is created and other server stays.
+    let cfg_path = ag_dir.join("mcp_config.json");
+    fs::write(&cfg_path, r#"{"mcpServers":{"other":{"command":"echo"}}}"#).unwrap();
+    run_sb(&["mcp", "install", "--client", "antigravity"]);
+    let installed = fs::read_to_string(&cfg_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&installed).unwrap();
+    assert!(parsed["mcpServers"]["other"].is_object(), "{installed}");
+    assert!(
+        parsed["mcpServers"]["secondbrain"]["command"].is_string(),
+        "{installed}"
+    );
+    let backups: Vec<_> = fs::read_dir(&ag_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("mcp_config.json.sb-backup.")
+        })
+        .collect();
+    assert!(!backups.is_empty(), "expected backup file");
+
+    // `align --check` succeeds.
+    run_sb(&["mcp", "align", "--client", "antigravity", "--check"]);
+
+    // Registered without GEMINI.md -> doctor reports missing instructions (read-only).
+    let findings = check(&home, &d, true);
+    assert!(
+        findings.iter().any(|f| f.scope == "mcp antigravity"
+            && f.text.contains("GEMINI.md is missing")
+            && f.text.contains("sb rules sync --agent-file")),
+        "{findings:#?}"
+    );
+    let gemini = ag_dir.join("GEMINI.md");
+    assert!(!gemini.exists(), "doctor --fix must not write GEMINI.md");
+
+    // Outdated GEMINI.md -> doctor reports it.
+    let sync_args = ["rules", "sync", "--agent-file", gemini.to_str().unwrap()];
+    run_sb(&sync_args);
+    let aligned_text = fs::read_to_string(&gemini).unwrap();
+    fs::write(&gemini, aligned_text.replace("## SecondBrain", "## Old")).unwrap();
+    let stale = check(&home, &d, false);
+    assert!(
+        stale
+            .iter()
+            .any(|f| f.scope == "mcp antigravity" && f.text.contains("not current")),
+        "{stale:#?}"
+    );
+
+    // Aligned GEMINI.md -> no antigravity instruction finding.
+    run_sb(&sync_args);
+    let clean = check(&home, &d, false);
+    assert!(
+        !clean
+            .iter()
+            .any(|f| f.scope == "mcp antigravity" && f.text.contains("GEMINI.md")),
+        "{clean:#?}"
+    );
+
+    // Uninstall removes only secondbrain and leaves the other server.
+    run_sb(&["mcp", "uninstall", "--client", "antigravity"]);
+    let after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert!(after["mcpServers"]["other"].is_object(), "{after}");
+    assert!(after["mcpServers"].get("secondbrain").is_none(), "{after}");
+}

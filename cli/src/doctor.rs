@@ -947,6 +947,17 @@ fn mcp(
             claude_allow(opts.dirs, repairs, cx);
             checked_claude_settings = Some(mcp_install::claude_settings_path(opts.dirs));
         }
+        if client.id == "antigravity" {
+            let instructions = mcp_install::antigravity_instructions_path(opts.dirs);
+            match crate::profiles::instructions(home, &instructions) {
+                Ok(Some(text)) => cx.manual(&scope, text),
+                Ok(None) => {}
+                Err(error) => cx.manual(
+                    &scope,
+                    format!("the global instructions cannot be checked: {error:#}"),
+                ),
+            }
+        }
     }
     (agents, checked_claude_settings)
 }

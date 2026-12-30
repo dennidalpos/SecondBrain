@@ -460,7 +460,7 @@ pub enum KbCmd {
 pub enum McpCmd {
     /// Add `sb mcp` to a client's configuration (asked when --client is omitted)
     Install {
-        /// claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini
+        /// claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin, gemini or antigravity
         #[arg(long, value_parser = values::client(), ignore_case = true, hide_possible_values = true)]
         client: Option<String>,
         /// For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo, set_repo_rules and set_greenfield) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool
@@ -469,7 +469,7 @@ pub enum McpCmd {
     },
     /// Repoint an existing Codex, Claude or Gemini registration to the running executable
     Align {
-        /// codex, claude-desktop, claude-code or gemini
+        /// codex, claude-desktop, claude-code, gemini or antigravity
         #[arg(long, value_parser = values::align_client(), ignore_case = true, hide_possible_values = true)]
         client: String,
         /// Check the existing registration without writing
