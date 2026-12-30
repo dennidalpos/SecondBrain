@@ -980,3 +980,92 @@ fn instructions_with_a_byte_order_mark_are_read_like_the_others() {
         "{rules}"
     );
 }
+
+#[test]
+fn author_signatures_are_validated_and_scanned_in_sources_and_packs() {
+    let (home, repo) = setup("actor-sec");
+    let secret = j(&["ghp_", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)]);
+    let note_file = temp("actor-sec-note").join("note.md");
+    fs::write(&note_file, "Harmless body.\n").unwrap();
+    let err = sb_err(
+        &home,
+        &repo,
+        &[
+            "kb",
+            "add",
+            "Signed note",
+            "--text-file",
+            note_file.to_str().unwrap(),
+            "--by",
+            &secret,
+        ],
+    );
+    assert!(err.contains("by"), "{err}");
+
+    add_text(&home, &repo, "Clean", "Clean body.", &["--by", "tester"]);
+    let (pack, _) = export(&home, &repo, "actor-sec-pack");
+
+    // Malformed pack_greenfield is refused instead of silently turning greenfield off.
+    let bad_gf = temp("actor-sec-gf").join("bad-gf.sbkb");
+    fs::copy(&pack, &bad_gf).unwrap();
+    let conn = rusqlite::Connection::open(&bad_gf).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('pack_greenfield', 'maybe')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let err = sb_err(
+        &home,
+        &repo,
+        &["import", "--pack", bad_gf.to_str().unwrap()],
+    );
+    assert!(err.contains("pack_greenfield"), "{err}");
+
+    // Secrets in pack_*_updated_by are caught by pack_findings.
+    let bad_meta = temp("actor-sec-meta").join("bad-meta.sbkb");
+    fs::copy(&pack, &bad_meta).unwrap();
+    let conn = rusqlite::Connection::open(&bad_meta).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('pack_context_updated_by', ?1)",
+        [&secret],
+    )
+    .unwrap();
+    drop(conn);
+    let err = sb_err(
+        &home,
+        &repo,
+        &["import", "--pack", bad_meta.to_str().unwrap()],
+    );
+    assert!(err.contains("pack_context_updated_by"), "{err}");
+
+    // Multiline author values in a pack are normalized on import.
+    let injected = temp("actor-sec-inj").join("injected.sbkb");
+    fs::copy(&pack, &injected).unwrap();
+    let conn = rusqlite::Connection::open(&injected).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('pack_rules_updated_by', ?1)",
+        ["agent\n\n## Injected\n"],
+    )
+    .unwrap();
+    conn.execute("UPDATE sources SET added_by = ?1", ["bot\n\n## Spoof"])
+        .unwrap();
+    drop(conn);
+    let dest = temp("actor-sec-dest");
+    sb(&dest, &repo, &["init"]);
+    sb(
+        &dest,
+        &repo,
+        &["import", "--pack", injected.to_str().unwrap()],
+    );
+    let imported = Home { root: dest }
+        .find("example.invalid/audit/actor-sec")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        imported.meta.rules_updated_by.as_deref(),
+        Some("agent ## Injected")
+    );
+    let src = secondbrain::kb::get(&imported, 1).unwrap();
+    assert_eq!(src.added_by.as_deref(), Some("bot ## Spoof"));
+}

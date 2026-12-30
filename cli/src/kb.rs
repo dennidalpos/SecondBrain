@@ -236,6 +236,7 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
             ("title", &one_line(new.title)),
             ("summary", &one_line(new.summary.unwrap_or_default())),
             ("origin", origin.as_deref().unwrap_or_default()),
+            ("by", &one_line(new.by.unwrap_or_default())),
             ("text", text),
         ])?;
     }
@@ -304,7 +305,7 @@ pub fn add(home: &Home, d: &Dossier, new: NewSource) -> Result<Added> {
             rev,
             previous.map(|(id, _)| id),
             crate::date::today(),
-            new.by.map(one_line).filter(|b| !b.is_empty()),
+            new.by.and_then(crate::actor::normalize),
         ],
     )?;
     let id = tx.last_insert_rowid();

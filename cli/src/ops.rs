@@ -169,6 +169,7 @@ fn render_context(
             .meta
             .greenfield_updated_by
             .as_deref()
+            .and_then(crate::actor::normalize)
             .map(|actor| format!(" (enabled by {actor})"))
             .unwrap_or_default();
         s.push_str(&format!(
@@ -179,7 +180,12 @@ fn render_context(
         ));
     }
     s.push_str("## Context\n\n");
-    if let Some(by) = &d.meta.context_updated_by {
+    if let Some(by) = d
+        .meta
+        .context_updated_by
+        .as_deref()
+        .and_then(crate::actor::normalize)
+    {
         s.push_str(&format!("Updated by: {by}\n\n"));
     }
     let context = d.context()?;
@@ -198,7 +204,12 @@ fn render_context(
     let rules = d.rules()?;
     if !rules.trim().is_empty() {
         s.push_str("\n## Repository rules\n\n");
-        if let Some(by) = &d.meta.rules_updated_by {
+        if let Some(by) = d
+            .meta
+            .rules_updated_by
+            .as_deref()
+            .and_then(crate::actor::normalize)
+        {
             s.push_str(&format!("Updated by: {by}\n\n"));
         }
         s.push_str(rules.trim_end());

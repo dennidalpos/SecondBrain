@@ -349,9 +349,9 @@ impl Task {
                     }
                 }
                 "created" => task.created = value,
-                "created_by" => task.created_by = (!value.is_empty()).then_some(value),
+                "created_by" => task.created_by = crate::actor::normalize(&value),
                 "updated" => task.updated = value,
-                "updated_by" => task.updated_by = (!value.is_empty()).then_some(value),
+                "updated_by" => task.updated_by = crate::actor::normalize(&value),
                 _ => task.extra.push((key.to_string(), raw.to_string())),
             }
         }

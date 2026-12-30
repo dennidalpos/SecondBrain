@@ -241,6 +241,7 @@ fn dossier_markdown(d: &Dossier) -> Result<String> {
             .meta
             .greenfield_updated_by
             .as_deref()
+            .and_then(crate::actor::normalize)
             .map(|actor| format!(" (by {actor})"))
             .unwrap_or_default();
         s.push_str(&format!(
@@ -248,7 +249,12 @@ fn dossier_markdown(d: &Dossier) -> Result<String> {
         ));
     }
     s.push_str("## Context\n\n");
-    if let Some(by) = &d.meta.context_updated_by {
+    if let Some(by) = d
+        .meta
+        .context_updated_by
+        .as_deref()
+        .and_then(crate::actor::normalize)
+    {
         s.push_str(&format!("Updated by: {by}\n\n"));
     }
     let context = d.context()?;
@@ -261,7 +267,12 @@ fn dossier_markdown(d: &Dossier) -> Result<String> {
     let rules = d.rules()?;
     if !rules.trim().is_empty() {
         s.push_str("\n## Rules\n\n");
-        if let Some(by) = &d.meta.rules_updated_by {
+        if let Some(by) = d
+            .meta
+            .rules_updated_by
+            .as_deref()
+            .and_then(crate::actor::normalize)
+        {
             s.push_str(&format!("Updated by: {by}\n\n"));
         }
         s.push_str(&format!("{}\n", rules.trim()));

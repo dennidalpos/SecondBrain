@@ -867,8 +867,8 @@ impl Dossier {
     pub fn set_rules_by(&self, text: &str, by: &str) -> Result<()> {
         let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
-            self.write_rules(text)?;
             let mut stored = Dossier::load(&self.dir)?;
+            self.write_rules(text)?;
             stored.meta.rules_updated_by = Some(actor);
             stored.save_meta()
         })
@@ -892,12 +892,12 @@ impl Dossier {
         }
         let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
+            let mut stored = Dossier::load(&self.dir)?;
             if let Some(previous) = read_optional(&self.dir.join("context.md"))? {
                 write_atomic_inner(&self.dir.join("context.md.bak"), previous.as_bytes(), true)
                     .context("backing up context.md before replacement")?;
             }
             self.write_context(text)?;
-            let mut stored = Dossier::load(&self.dir)?;
             stored.meta.context_updated_by = Some(actor);
             stored.save_meta()
         })
@@ -913,12 +913,12 @@ impl Dossier {
         }
         let actor = crate::actor::normalize(by).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
+            let mut stored = Dossier::load(&self.dir)?;
             let current = read_optional(&self.dir.join("context.md"))?.unwrap_or_default();
             if !current.trim().is_empty() {
                 bail!("this dossier already has context; read it before updating it");
             }
             self.write_context(text)?;
-            let mut stored = Dossier::load(&self.dir)?;
             stored.meta.context_updated_by = Some(actor);
             stored.save_meta()
         })

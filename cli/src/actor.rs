@@ -12,9 +12,17 @@ pub const ENV: &str = "SB_ACTOR";
 pub const DEFAULT: &str = "user";
 const MAX_CHARS: usize = 120;
 
-/// Normalizes an author signature to a single bounded line, or `None` when blank.
+/// Normalizes an author signature to a single bounded line without control or bidi characters,
+/// or `None` when blank.
 pub fn normalize(raw: &str) -> Option<String> {
-    let cleaned = one_line(raw);
+    let stripped: String = raw
+        .chars()
+        .filter(|c| {
+            (!c.is_control() || c.is_whitespace())
+                && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let cleaned = one_line(&stripped);
     if cleaned.is_empty() {
         return None;
     }
@@ -77,6 +85,10 @@ mod tests {
         assert_eq!(
             normalize("  anthropic ->\n  sonnet 5.6  "),
             Some("anthropic -> sonnet 5.6".into())
+        );
+        assert_eq!(
+            normalize("\x1b[31mred\u{202e}spoof\u{2066}x"),
+            Some("[31mredspoofx".into())
         );
         let long = "a".repeat(200);
         assert_eq!(normalize(&long).unwrap().chars().count(), MAX_CHARS);

@@ -218,10 +218,16 @@ fn open_pack(pack: &Path) -> Result<(Connection, PackMeta)> {
             pack.display()
         );
     }
-    let greenfield = meta("pack_greenfield")?.as_deref() == Some("true");
-    let context_updated_by = meta("pack_context_updated_by")?;
-    let rules_updated_by = meta("pack_rules_updated_by")?;
-    let greenfield_updated_by = meta("pack_greenfield_updated_by")?;
+    let greenfield = match meta("pack_greenfield")?.as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => bail!("invalid pack_greenfield value '{other}' in pack"),
+    };
+    let context_updated_by =
+        meta("pack_context_updated_by")?.and_then(|v| crate::actor::normalize(&v));
+    let rules_updated_by = meta("pack_rules_updated_by")?.and_then(|v| crate::actor::normalize(&v));
+    let greenfield_updated_by =
+        meta("pack_greenfield_updated_by")?.and_then(|v| crate::actor::normalize(&v));
     conn.query_row("SELECT count(*) FROM dossier_files", [], |r| {
         r.get::<_, i64>(0)
     })
@@ -277,13 +283,23 @@ fn pack_findings(conn: &Connection, files: &[(String, String)]) -> Result<Vec<St
         }
     }
     let mut stmt = conn.prepare(
-        "SELECT id, title || char(10) || summary || char(10) || coalesce(origin, '') FROM sources",
+        "SELECT id, title || char(10) || summary || char(10) || coalesce(origin, '') || char(10) || coalesce(added_by, '') FROM sources",
     )?;
     for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (id, text) = row?;
         let hits = sensitive(&text);
         if !hits.is_empty() {
             found.push(format!("source #{id} details: {}", hits.join(", ")));
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT key, value FROM meta WHERE key IN ('pack_context_updated_by', 'pack_rules_updated_by', 'pack_greenfield_updated_by')",
+    )?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (key, value) = row?;
+        let hits = sensitive(&value);
+        if !hits.is_empty() {
+            found.push(format!("{key}: {}", hits.join(", ")));
         }
     }
     let mut stmt = conn.prepare("SELECT source_id, text FROM chunks")?;
@@ -889,6 +905,7 @@ fn import_pack_into(
                 .and_then(|id| u32::try_from(id).ok())
                 .and_then(|id| task_ids.get(&id).copied());
             let tags = tags_column(&parse_tags(&tags_from(&s.tags))?);
+            let added_by = s.added_by.as_deref().and_then(crate::actor::normalize);
             // The pack has no originals, so its ids name no file. `AUTOINCREMENT` keeps the
             // sequence above every id used before the replace, so a later `kb add` never takes
             // the id (and the original's name) of a source that was removed here.
@@ -899,7 +916,7 @@ fn import_pack_into(
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                         params![
                             s.id, s.kind, s.title, s.origin, s.mime, s.bytes, s.text_hash, s.para,
-                            tags, s.summary, task_id, s.rev, s.supersedes, s.added_at, s.added_by
+                            tags, s.summary, task_id, s.rev, s.supersedes, s.added_at, added_by
                         ],
                     )?;
                 s.id
@@ -925,7 +942,7 @@ fn import_pack_into(
                         params![
                             s.kind, s.title, s.origin, s.mime, s.bytes, s.text_hash, s.para, tags,
                             s.summary, task_id, rev, previous.map(|(id, _)| id), s.added_at,
-                            s.added_by
+                            added_by
                         ],
                     )?;
                 tx.last_insert_rowid()
