@@ -20,6 +20,7 @@ pub const CLAUDE_ASK_TOOLS: &[&str] = &[
     "close_round",
     "link_repo",
     "set_repo_rules",
+    "set_greenfield",
 ];
 
 /// The Claude Code permission rules sb manages: one per SecondBrain tool, except

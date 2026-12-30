@@ -1370,7 +1370,7 @@ fn mcp_round_trip() {
             .as_array()
             .unwrap()
             .len(),
-        32
+        33
     );
 
     let tool = |id: i64, name: &str, args: serde_json::Value| {
@@ -5645,4 +5645,158 @@ fn sync_leaves_out_the_previous_context() {
     let listed = String::from_utf8(out.stdout).unwrap();
     assert!(listed.contains("repo.json"), "{listed}");
     assert!(!listed.contains("context.md.bak"), "{listed}");
+}
+
+#[test]
+fn greenfield_mode_cli_mcp_export_and_pack() {
+    use serde_json::{Value, json};
+    let scratch = temp("greenfield");
+    let home = scratch.join("home");
+    let repo = git_repo("https://example.invalid/acme/green.git");
+    sb(&home, &repo, &["init"]);
+    let added = sb(&home, &repo, &["add", "--no-files", "--greenfield"]);
+    assert!(added.contains("Greenfield: enabled"), "{added}");
+
+    // Re-running `sb add` without `--greenfield` keeps the flag enabled.
+    let readded = sb(&home, &repo, &["add", "--no-files"]);
+    assert!(readded.contains("Greenfield: enabled"), "{readded}");
+
+    // Visible in status, start screens, repos list, and context (even under tight budget).
+    let status = sb(&home, &repo, &["greenfield"]);
+    assert!(status.contains("greenfield is enabled"), "{status}");
+    let start = sb(&home, &repo, &["start"]);
+    assert!(start.contains("Greenfield: enabled"), "{start}");
+    let details = sb(&home, &repo, &["start", "--details"]);
+    assert!(details.contains("Greenfield  enabled"), "{details}");
+    let repos = sb(&home, &repo, &["repos"]);
+    assert!(repos.contains("0 open, greenfield"), "{repos}");
+
+    let long_ctx = (0..40)
+        .map(|i| format!("## Section {i}\n\n{}\n", "word ".repeat(30)))
+        .collect::<String>();
+    let h = Home { root: home.clone() };
+    h.resolve_repo(None, &repo)
+        .unwrap()
+        .set_context(&long_ctx)
+        .unwrap();
+    let tight = sb(&home, &repo, &["context", "--budget", "200"]);
+    assert!(tight.contains("## Greenfield mode"), "{tight}");
+    assert!(tight.contains("sb greenfield off"), "{tight}");
+    let compact = sb(&home, &repo, &["context", "--compact"]);
+    assert!(compact.contains("## Greenfield mode"), "{compact}");
+
+    // Exports include greenfield.
+    let exported_json: Value =
+        serde_json::from_str(&sb(&home, &repo, &["export", "--format", "json"])).unwrap();
+    assert_eq!(exported_json["greenfield"], true, "{exported_json}");
+    let exported_md = sb(&home, &repo, &["export", "--format", "md"]);
+    assert!(exported_md.contains("Mode: greenfield"), "{exported_md}");
+
+    // Pack export and import: new dossier keeps true, --merge keeps local false, --replace sets true.
+    let pack = scratch.join("green.sbkb");
+    sb(
+        &home,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            pack.to_str().unwrap(),
+        ],
+    );
+    let fresh_home = scratch.join("fresh-home");
+    sb(&fresh_home, &scratch, &["init"]);
+    sb(
+        &fresh_home,
+        &scratch,
+        &["import", "--pack", pack.to_str().unwrap()],
+    );
+    let imported = sb(&fresh_home, &scratch, &["greenfield", "--repo", "green"]);
+    assert!(imported.contains("greenfield is enabled"), "{imported}");
+
+    let merge_home = scratch.join("merge-home");
+    sb(&merge_home, &repo, &["init"]);
+    sb(&merge_home, &repo, &["add", "--no-files"]);
+    sb(
+        &merge_home,
+        &repo,
+        &["import", "--merge", "--pack", pack.to_str().unwrap()],
+    );
+    let after_merge = sb(&merge_home, &repo, &["greenfield"]);
+    assert!(
+        after_merge.contains("greenfield is disabled"),
+        "{after_merge}"
+    );
+    sb(
+        &merge_home,
+        &repo,
+        &["import", "--replace", "--pack", pack.to_str().unwrap()],
+    );
+    let after_replace = sb(&merge_home, &repo, &["greenfield"]);
+    assert!(
+        after_replace.contains("greenfield is enabled"),
+        "{after_replace}"
+    );
+
+    // Turning off via CLI (case-insensitive) hides greenfield everywhere.
+    let off = sb(&home, &repo, &["greenfield", "OFF"]);
+    assert!(off.contains("greenfield disabled"), "{off}");
+    assert!(!sb(&home, &repo, &["start"]).contains("Greenfield:"));
+    assert!(!sb(&home, &repo, &["start", "--details"]).contains("Greenfield"));
+    assert!(!sb(&home, &repo, &["repos"]).contains("greenfield"));
+    assert!(!sb(&home, &repo, &["context"]).contains("## Greenfield mode"));
+    let exported_json: Value =
+        serde_json::from_str(&sb(&home, &repo, &["export", "--format", "json"])).unwrap();
+    assert_eq!(exported_json["greenfield"], false, "{exported_json}");
+    assert!(!sb(&home, &repo, &["export", "--format", "md"]).contains("Mode: greenfield"));
+
+    // Turning on via CLI `--repo` with uppercase ON.
+    let on = sb(
+        &home,
+        &scratch,
+        &["greenfield", "ON", "--repo", "example.invalid/acme/green"],
+    );
+    assert!(on.contains("greenfield enabled"), "{on}");
+
+    // MCP `set_greenfield` toggles state, updates `list_repos`, and validates `enabled`.
+    let call = |name: &str, args: Value| -> Value {
+        secondbrain::mcp::handle(
+            &h,
+            &repo,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}}),
+        )
+        .unwrap()["result"]
+            .clone()
+    };
+    let bad = call("set_greenfield", json!({"enabled": "yes"}));
+    assert_eq!(bad["isError"], true, "{bad}");
+    assert!(
+        bad["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("enabled must be a boolean"),
+        "{bad}"
+    );
+    let listed = call("list_repos", json!({}));
+    assert!(
+        listed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("0 open, greenfield"),
+        "{listed}"
+    );
+    let turned_off = call("set_greenfield", json!({"enabled": false}));
+    assert_eq!(turned_off["isError"], false, "{turned_off}");
+    assert!(
+        sb(&home, &repo, &["greenfield"]).contains("greenfield is disabled"),
+        "MCP disabled greenfield"
+    );
+    let turned_on = call("set_greenfield", json!({"enabled": true}));
+    assert_eq!(turned_on["isError"], false, "{turned_on}");
+    assert!(
+        sb(&home, &repo, &["greenfield"]).contains("greenfield is enabled"),
+        "MCP enabled greenfield"
+    );
 }

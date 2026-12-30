@@ -61,6 +61,10 @@ const GROUPS: &[Group] = &[
             ),
             ("repos", "List the repositories"),
             (
+                "greenfield",
+                "Enable, disable or show greenfield mode (pause new migrations)",
+            ),
+            (
                 "doctor",
                 "Find and repair drifted folders, links and MCP registrations",
             ),
@@ -614,6 +618,7 @@ struct TaskLine {
 
 struct Repo {
     recorded: bool,
+    greenfield: bool,
     open: usize,
     ready: usize,
     needs_user: usize,
@@ -784,6 +789,7 @@ fn repo_facts(d: &Dossier, root: &str) -> Repo {
     lines.sort_by_key(|l| (l.kind as u8, l.priority.unwrap_or(9), l.id));
     Repo {
         recorded: d.has_path(root),
+        greenfield: d.meta.greenfield,
         checkpoint: crate::checkpoint::record(d, Path::new(root))
             .map(|state| state.changed_paths())
             .map_err(|error| format!("{error:#}")),
@@ -1194,6 +1200,11 @@ fn render_compact(f: &Facts) -> String {
         s.push_str(&format!("Dossier: {error}\n"));
     }
     if let Some(repo) = f.repo() {
+        if repo.greenfield {
+            s.push_str(
+                "Greenfield: enabled (migrations paused; existing migrations stay untouched)\n",
+            );
+        }
         s.push_str(&format!("Context: {}\n", repo.context.text()));
         match &repo.checkpoint {
             Ok(count) if *count > 0 => s.push_str(&format!(
@@ -1254,6 +1265,13 @@ fn render_details(f: &Facts, directive_version: &str) -> String {
         };
         row(&mut s, "Repository", format!("{} ({state})", c.identity));
         if let Some(repo) = &c.dossier {
+            if repo.greenfield {
+                row(
+                    &mut s,
+                    "Greenfield",
+                    "enabled (migrations paused; existing migrations stay untouched)",
+                );
+            }
             row(&mut s, "Context", repo.context.text());
             let checkpoint = match &repo.checkpoint {
                 Ok(count) => format!("{count} changed path(s) saved locally. See sb context."),

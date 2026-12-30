@@ -40,7 +40,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 
 ## Setup
 
-<!-- sb:commands init add unlink relink forget repos doctor -->
+<!-- sb:commands init add unlink relink forget repos greenfield doctor -->
 
 | Command or parameter | Description | Example |
 |---|---|---|
@@ -49,6 +49,7 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb add ./sample-project` |
 | ↳ `--files <FILES>` | Files to link: agents, claude, gemini (default: agents,claude,gemini) | `sb add --files agents,gemini` |
 | ↳ `--no-files` | Do not write any file in the working tree (the pre-push hook in the Git folder is still installed) | `sb add --no-files` |
+| ↳ `--greenfield` | Enable greenfield mode for this repository (pause new database migrations; existing migrations stay untouched) | `sb add --greenfield` |
 | `sb unlink` | Remove the SecondBrain block and pointer files from a repository (the dossier stays) | `sb unlink` |
 | ↳ `<PATH>` | Repository folder (default: the current folder) | `sb unlink ./sample-project` |
 | `sb relink` | Point a dossier at the folder it moved to, or rename it after its GitHub remote was added or removed | `sb relink sample-project` |
@@ -58,6 +59,9 @@ Start areas are `setup`, `work`, `rules`, `publish` and `help`. Menus are read-o
 | ↳ `<REPO>` | Identity or name of the dossier, as listed by `sb repos` (required) | `sb forget sample-project` |
 | ↳ `--dry-run` | Show what would be deleted and change nothing | `sb forget sample-project --dry-run` |
 | `sb repos` | List the repositories | `sb repos` |
+| `sb greenfield` | Enable, disable or show greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched) | `sb greenfield` |
+| ↳ `<STATE>` | on or off (omit to show the current state) | `sb greenfield on` |
+| ↳ `--repo <REPO>` | Repository identity, name or folder (default: current checkout) | `sb greenfield --repo sample-project` |
 | `sb doctor` | Find what drifted (folders, links, blocks, MCP registrations, recorded client profiles); --fix repairs the safe ones (exit 2 if problems remain) | `sb doctor` |
 | ↳ `--fix` | Repair what can be repaired without a decision. Installs the pre-push hook that runs `sb check` where it is missing, or adds it to an existing shell hook with a backup. Missing CLAUDE.md or GEMINI.md files are reported, not recreated (`sb add <path> --files claude`); a checkout on a drive or share that is not available is kept and reported | `sb doctor --fix` |
 
@@ -304,7 +308,7 @@ The publication scan includes unpublished commit messages, changed Git blobs and
 | `sb mcp` | Run the MCP server on standard input and output, or register it with a client | `sb mcp` |
 | `sb mcp install` | Add `sb mcp` to a client's configuration (asked when --client is omitted) | `sb mcp install --client codex` |
 | ↳ `--client <CLIENT>` | claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini | `sb mcp install --client codex` |
-| ↳ `--no-allow` | For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo and set_repo_rules) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool | `sb mcp install --no-allow --client claude-code` |
+| ↳ `--no-allow` | For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo, set_repo_rules and set_greenfield) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool | `sb mcp install --no-allow --client claude-code` |
 | `sb mcp align` | Repoint an existing Codex, Claude or Gemini registration to the running executable | `sb mcp align --client codex` |
 | ↳ `--client <CLIENT>` | codex, claude-desktop, claude-code or gemini (required) | `sb mcp align --client codex` |
 | ↳ `--check` | Check the existing registration without writing | `sb mcp align --client codex --check` |
@@ -429,6 +433,9 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | `set_repo_rules` | Replace the repository's own rules (kept in the private dossier, not in the repository) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
 | ↳ `text` | Markdown rules that replace the repository's own rules (required) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
+| `set_greenfield` | Enable or disable greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched) | `{"enabled": true, "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"enabled": true, "repo": "sample-project"}` |
+| ↳ `enabled` | True to enable greenfield mode (pause new migrations), false to disable it (required) | `{"enabled": true, "repo": "sample-project"}` |
 | `list_skills` | List the skills kept in SecondBrain with their descriptions | `{}` |
 | `get_skill` | Read a skill before doing the kind of work it covers | `{"name": "review-checklist"}` |
 | ↳ `name` | Skill name, as list_skills shows it (required) | `{"name": "review-checklist"}` |

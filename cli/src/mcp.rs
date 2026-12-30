@@ -569,6 +569,15 @@ fn tools() -> Vec<Value> {
             &["text"],
         ),
         tool(
+            "set_greenfield",
+            "Enable or disable greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched).",
+            json!({
+                "repo": repo_prop(),
+                "enabled": {"type": "boolean", "description": "True to enable greenfield mode (pause new migrations), false to disable it."}
+            }),
+            &["enabled"],
+        ),
+        tool(
             "list_skills",
             "List the skills kept in SecondBrain with their descriptions.",
             json!({}),
@@ -825,6 +834,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "set_repo_rules",
         r#"{"text": "Run cargo test before committing.", "repo": "sample-project"}"#,
+    ),
+    (
+        "set_greenfield",
+        r#"{"enabled": true, "repo": "sample-project"}"#,
     ),
     ("list_skills", "{}"),
     ("get_skill", r#"{"name": "review-checklist"}"#),
@@ -1217,7 +1230,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
                 Some(Value::Bool(true)) => vec!["agents".into(), "claude".into(), "gemini".into()],
                 Some(_) => bail!("link_agent_files must be a boolean"),
             };
-            ops::link_checkout(home, &path, &files, true)
+            ops::link_checkout(home, &path, &files, true, false)
         }
         "get_context" => ops::context_at(
             home,
@@ -1474,6 +1487,14 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value) -> Result<String> {
             let d = home.resolve_repo(repo, cwd)?;
             d.set_rules(&str_arg("text")?)?;
             Ok(format!("Rules of {} replaced.\n", d.meta.identity))
+        }
+        "set_greenfield" => {
+            let d = home.resolve_repo(repo, cwd)?;
+            let enabled = match args.get("enabled") {
+                Some(Value::Bool(v)) => *v,
+                _ => bail!("enabled must be a boolean"),
+            };
+            ops::set_greenfield(&d, enabled)
         }
         "list_skills" => {
             home.require()?;

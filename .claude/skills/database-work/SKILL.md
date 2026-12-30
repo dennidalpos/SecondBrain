@@ -6,7 +6,7 @@ description: Designs and changes databases safely (schema, migrations, queries, 
 # Database work
 
 1. Find the engine, schema source (migrations or a dump) and how changes are applied; follow the repository's migration tool.
-2. Schema changes go through versioned migrations that can be rolled back; never edit applied migrations.
+2. Schema changes go through versioned migrations that can be rolled back; never edit applied migrations. Exception: if the repository has greenfield mode enabled in SecondBrain, do not create or run new migrations—update the base schema directly and leave any existing migrations untouched until the owner disables greenfield.
 3. Back up before destructive changes; run on a copy first; wrap multi-step data changes in a transaction.
 4. Queries: parameterized only (no string concatenation), explicit columns, indexes for filters and joins, check the plan (`EXPLAIN`) on large tables.
 5. Constraints belong in the schema (keys, NOT NULL, unique, foreign keys), not only in code.

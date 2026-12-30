@@ -77,6 +77,9 @@ pub enum Cmd {
         /// Do not write any file in the working tree (the pre-push hook in the Git folder is still installed)
         #[arg(long)]
         no_files: bool,
+        /// Enable greenfield mode for this repository (pause new database migrations; existing migrations stay untouched)
+        #[arg(long)]
+        greenfield: bool,
     },
     /// Remove the SecondBrain block and pointer files from a repository (the dossier stays)
     Unlink {
@@ -100,6 +103,15 @@ pub enum Cmd {
     },
     /// List the repositories
     Repos,
+    /// Enable, disable or show greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched)
+    Greenfield {
+        /// on or off (omit to show the current state)
+        #[arg(value_parser = values::greenfield_state(), ignore_case = true, hide_possible_values = true)]
+        state: Option<String>,
+        /// Repository identity, name or folder (default: current checkout)
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// Show repository notes, tasks and Git recovery, or replace notes with --set (reads stdin)
     Context {
         /// Repository identity, name or folder (default: current checkout)
@@ -451,7 +463,7 @@ pub enum McpCmd {
         /// claude-desktop, claude-code, codex, cursor, vscode (alias for copilot), vscode-local (editor-managed VS Code), copilot, windsurf, devin or gemini
         #[arg(long, value_parser = values::client(), ignore_case = true, hide_possible_values = true)]
         client: Option<String>,
-        /// For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo and set_repo_rules) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool
+        /// For claude-code: do not add the SecondBrain rules (one mcp__secondbrain__<tool> per tool, except prepare_task, prepare_queue, claim_task, link_repo, set_repo_rules and set_greenfield) to permissions.allow in the Claude Code user settings.json, so Claude Code keeps asking before each SecondBrain tool
         #[arg(long)]
         no_allow: bool,
     },
@@ -865,6 +877,10 @@ mod values {
         names(&["agents", "claude", "gemini"])
     }
 
+    pub fn greenfield_state() -> PossibleValuesParser {
+        names(&["on", "off"])
+    }
+
     pub fn topic() -> PossibleValuesParser {
         names(crate::guide::TOPICS)
     }
@@ -976,11 +992,13 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
             path,
             files,
             no_files,
+            greenfield,
         } => ops::link_checkout(
             &home,
             path.as_deref().unwrap_or(cwd),
             if no_files { &[] } else { &files },
             false,
+            greenfield,
         ),
         Cmd::Unlink { path } => {
             home.require()?;
@@ -1003,6 +1021,15 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
         Cmd::Repos => {
             home.require()?;
             ops::repos_text(&home)
+        }
+        Cmd::Greenfield { state, repo } => {
+            let d = home.resolve_repo(repo.as_deref(), cwd)?;
+            match state.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                None => Ok(ops::greenfield_status(&d)),
+                Some("on") => ops::set_greenfield(&d, true),
+                Some("off") => ops::set_greenfield(&d, false),
+                _ => unreachable!("validated by clap"),
+            }
         }
         Cmd::Context {
             repo,

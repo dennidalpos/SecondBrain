@@ -163,7 +163,16 @@ fn render_context(
     checkout: Option<&Path>,
 ) -> Result<String> {
     let budget = budget.or(compact.then_some(COMPACT_BUDGET));
-    let mut s = format!("# {}\n\n## Context\n\n", d.meta.identity);
+    let mut s = format!("# {}\n\n", d.meta.identity);
+    if d.meta.greenfield {
+        s.push_str(
+            "## Greenfield mode\n\n\
+             Greenfield mode is enabled for this repository. Do not create or run new database \
+             migrations; update the base schema directly and leave any existing migrations \
+             untouched until the owner disables greenfield (`sb greenfield off`).\n\n",
+        );
+    }
+    s.push_str("## Context\n\n");
     let context = d.context()?;
     if context.trim().is_empty() {
         s.push_str(
@@ -433,6 +442,42 @@ pub fn task_text(t: &Task) -> String {
     s
 }
 
+pub fn greenfield_status(d: &Dossier) -> String {
+    if d.meta.greenfield {
+        format!(
+            "{}: greenfield is enabled (migrations paused; existing migrations stay untouched).\n",
+            d.meta.identity
+        )
+    } else {
+        format!(
+            "{}: greenfield is disabled (normal versioned migrations).\n",
+            d.meta.identity
+        )
+    }
+}
+
+pub fn set_greenfield(d: &Dossier, enabled: bool) -> Result<String> {
+    let changed = d.set_greenfield(enabled)?;
+    Ok(match (enabled, changed) {
+        (true, true) => format!(
+            "{}: greenfield enabled (migrations paused; existing migrations stay untouched).\n",
+            d.meta.identity
+        ),
+        (true, false) => format!(
+            "{}: greenfield is already enabled (migrations paused; existing migrations stay untouched).\n",
+            d.meta.identity
+        ),
+        (false, true) => format!(
+            "{}: greenfield disabled (normal versioned migrations resumed).\n",
+            d.meta.identity
+        ),
+        (false, false) => format!(
+            "{}: greenfield is already disabled (normal versioned migrations).\n",
+            d.meta.identity
+        ),
+    })
+}
+
 pub fn repos_text(home: &Home) -> Result<String> {
     let all = home.dossiers()?;
     if all.is_empty() {
@@ -441,13 +486,18 @@ pub fn repos_text(home: &Home) -> Result<String> {
     let mut rows = Vec::new();
     for d in all {
         let open = d.tasks()?.iter().filter(|t| t.is_open()).count();
+        let state = if d.meta.greenfield {
+            format!("{open} open, greenfield")
+        } else {
+            format!("{open} open")
+        };
         let path = d
             .meta
             .paths
             .first()
             .cloned()
             .unwrap_or_else(|| "no checkout recorded".into());
-        rows.push((d.meta.identity.clone(), format!("{open} open"), path));
+        rows.push((d.meta.identity.clone(), state, path));
     }
     let name_width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
     let open_width = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
@@ -701,6 +751,7 @@ pub fn link_checkout(
     folder: &Path,
     files: &[String],
     init_home: bool,
+    greenfield: bool,
 ) -> Result<String> {
     let (root, identity) = checkout(folder)?;
     if init_home && !home.is_initialized() {
@@ -721,11 +772,21 @@ pub fn link_checkout(
     dossier.with_lock(|| {
         let mut dossier = Dossier::load(&dossier.dir)?;
         let context_is_empty = dossier.context()?.trim().is_empty();
-        if dossier.add_path(&root) {
+        let mut meta_changed = dossier.add_path(&root);
+        if greenfield && !dossier.meta.greenfield {
+            dossier.meta.greenfield = true;
+            meta_changed = true;
+        }
+        if meta_changed {
             dossier.save_meta()?;
         }
         let own = dossier.meta.identity.clone();
         let mut result = format!("{} {own}\n", if created { "Added" } else { "Already added:" });
+        if dossier.meta.greenfield {
+            result.push_str(
+                "- Greenfield: enabled (migrations paused; existing migrations stay untouched)\n",
+            );
+        }
         if own.starts_with("local/") && !identity.starts_with("local/") {
             result.push_str(&format!(
                 "This checkout now has the remote {identity}: run `sb relink {own}` here so the dossier takes that identity.\n"

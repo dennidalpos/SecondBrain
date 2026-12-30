@@ -214,6 +214,7 @@ fn import_instructions(d: &Dossier, root: &Path, dry_run: bool) -> Result<String
 fn dossier_json(d: &Dossier) -> Result<serde_json::Value> {
     Ok(json!({
         "identity": d.meta.identity,
+        "greenfield": d.meta.greenfield,
         "context": d.context()?,
         "rules": d.rules()?,
         "decisions": d.decisions()?,
@@ -222,7 +223,11 @@ fn dossier_json(d: &Dossier) -> Result<serde_json::Value> {
 }
 
 fn dossier_markdown(d: &Dossier) -> Result<String> {
-    let mut s = format!("# {}\n\n## Context\n\n", d.meta.identity);
+    let mut s = format!("# {}\n\n", d.meta.identity);
+    if d.meta.greenfield {
+        s.push_str("Mode: greenfield (migrations paused; existing migrations stay untouched)\n\n");
+    }
+    s.push_str("## Context\n\n");
     let context = d.context()?;
     s.push_str(if context.trim().is_empty() {
         "(empty)"

@@ -367,7 +367,7 @@ sb mcp profile add|remove --client c FOLDER  keep the profiles that sb doctor al
 Tools: list_repos, link_repo, get_context, list_tasks, get_task, add_task, update_task, ready_tasks, claim_task,
 release_task, add_finding, list_findings, get_finding, promote_finding, drop_finding, start_round, close_round,
 prepare_queue, prepare_task, add_decision, set_context, search, add_source, list_sources, get_source,
-search_sources, update_source, get_guide, get_rules, set_repo_rules, list_skills, get_skill.
+search_sources, update_source, get_guide, get_rules, set_repo_rules, set_greenfield, list_skills, get_skill.
 ";
 
 /// Topics `text` knows, in the order they are listed.

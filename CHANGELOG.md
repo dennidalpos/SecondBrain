@@ -4,7 +4,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 
 ## [Unreleased]
 
+### Added
+- `sb greenfield [on|off]` (and `sb add --greenfield`) stores a `greenfield` flag in `repo.json` to pause new database migrations while keeping existing ones intact. Enabled projects show the status in `sb start`, `sb start --details`, `sb repos`, `list_repos`, and a fixed `## Greenfield mode` section in `sb context` / `get_context`. The flag is preserved by `sb sync`, Markdown/JSON exports, and `.sbkb` packs (on new dossiers and `--replace`, while `--merge` keeps the local value). The MCP server adds `set_greenfield`, which Claude Code keeps asking before calling.
+
 ### Changed
+- The bundled `database-work` skill notes the greenfield exception: when enabled, agents update the base schema directly without creating or running new migrations and leave existing ones untouched until turned off.
 - The bundled skills `code-audit` and `secondbrain-context` tell the agent to store a problem that nobody asked to solve with `sb finding add`. Before, `code-audit` proposed tasks for what it found.
 
 ### Fixed

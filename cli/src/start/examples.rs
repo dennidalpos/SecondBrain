@@ -116,6 +116,7 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "pack") => "./team.sbkb",
         (_, "out") => "../sample-dossier.md",
         (_, "client") => "codex",
+        ("sb greenfield", "state") => "on",
         (_, "folder") => "./work-profile/codex",
         ("sb kb add", "title") => "\"Supplier contract 2026\"",
         ("sb finding add", "title") => "\"The login page logs a warning\"",

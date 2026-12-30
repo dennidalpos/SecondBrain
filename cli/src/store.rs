@@ -515,6 +515,7 @@ impl Home {
                 paths: Vec::new(),
                 created: date::today(),
                 root: None,
+                greenfield: false,
             },
         }
     }
@@ -668,6 +669,10 @@ impl Home {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RepoMeta {
     pub identity: String,
@@ -680,6 +685,10 @@ pub struct RepoMeta {
     /// and recreated as another repository does not attach to this dossier by path alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// When true, the project is in greenfield mode: agents edit the base schema directly
+    /// instead of creating or running new database migrations, leaving existing ones untouched.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub greenfield: bool,
 }
 
 pub struct Dossier {
@@ -803,6 +812,20 @@ impl Dossier {
             let mut stored = Dossier::load(&self.dir)?;
             stored.remove_path(path);
             stored.save_meta()
+        })
+    }
+
+    /// Enables or disables greenfield mode under the dossier lock; returns true when the stored
+    /// value changed.
+    pub fn set_greenfield(&self, enabled: bool) -> Result<bool> {
+        self.with_lock(|| {
+            let mut stored = Dossier::load(&self.dir)?;
+            let changed = stored.meta.greenfield != enabled;
+            if changed {
+                stored.meta.greenfield = enabled;
+                stored.save_meta()?;
+            }
+            Ok(changed)
         })
     }
 
@@ -1878,6 +1901,7 @@ mod tests {
                 paths: Vec::new(),
                 created: String::new(),
                 root: None,
+                greenfield: false,
             },
         };
         fs::write(
@@ -2015,5 +2039,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(data_dir(&installed), root.join(DATA_FOLDER));
+    }
+
+    #[test]
+    fn repo_meta_greenfield_defaults_false_and_skips_when_false() {
+        let dir = crate::temp::folder("store", "greenfield");
+        write_atomic(
+            &dir.join("repo.json"),
+            r#"{"identity":"example.invalid/a/b","created":"2026-01-01"}"#,
+        )
+        .unwrap();
+        let d = Dossier::load(&dir).unwrap();
+        assert!(!d.meta.greenfield);
+        d.save_meta().unwrap();
+        let saved = fs::read_to_string(dir.join("repo.json")).unwrap();
+        assert!(!saved.contains("greenfield"), "{saved}");
+
+        assert!(d.set_greenfield(true).unwrap());
+        assert!(!d.set_greenfield(true).unwrap());
+        let saved = fs::read_to_string(dir.join("repo.json")).unwrap();
+        assert!(saved.contains("\"greenfield\": true"), "{saved}");
+        assert!(Dossier::load(&dir).unwrap().meta.greenfield);
+
+        assert!(d.set_greenfield(false).unwrap());
+        let saved = fs::read_to_string(dir.join("repo.json")).unwrap();
+        assert!(!saved.contains("greenfield"), "{saved}");
+        assert!(!Dossier::load(&dir).unwrap().meta.greenfield);
     }
 }

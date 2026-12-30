@@ -99,6 +99,12 @@ pub fn export_pack(d: &Dossier, out: &Path) -> Result<String> {
                 params![key, value],
             )?;
         }
+        if d.meta.greenfield {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('pack_greenfield', 'true')",
+                [],
+            )?;
+        }
         for (path, content) in &files {
             tx.execute(
                 "INSERT INTO dossier_files (path, content) VALUES (?1, ?2)",
@@ -165,8 +171,9 @@ fn drop_home_origins(pack: &Connection) -> Result<usize> {
     Ok(dropped.len())
 }
 
-/// Opens a pack read-only and checks its format and schema; returns it with its identity.
-fn open_pack(pack: &Path) -> Result<(Connection, String)> {
+/// Opens a pack read-only and checks its format and schema; returns it with its identity and
+/// whether greenfield mode was enabled in the exported repository.
+fn open_pack(pack: &Path) -> Result<(Connection, String, bool)> {
     if !pack.is_file() {
         bail!("{} is not a file", pack.display());
     }
@@ -192,11 +199,12 @@ fn open_pack(pack: &Path) -> Result<(Connection, String)> {
             pack.display()
         );
     }
+    let greenfield = meta("pack_greenfield")?.as_deref() == Some("true");
     conn.query_row("SELECT count(*) FROM dossier_files", [], |r| {
         r.get::<_, i64>(0)
     })
     .map_err(|_| anyhow!("{} is not a SecondBrain pack", pack.display()))?;
-    Ok((conn, identity))
+    Ok((conn, identity, greenfield))
 }
 
 /// The repository identity a pack was exported from (after the format and schema checks).
@@ -626,7 +634,7 @@ fn import_pack_into(
     dry_run: bool,
     new_dossier: bool,
 ) -> Result<String> {
-    let (src, identity) = open_pack(pack)?;
+    let (src, identity, pack_greenfield) = open_pack(pack)?;
     if identity != d.meta.identity {
         bail!(
             "the pack belongs to {identity}, not to {}; pass --repo for that repository",
@@ -672,9 +680,28 @@ fn import_pack_into(
     plan_pack_notes(d, &files, replace, &mut changes, &mut notes)?;
     let task_ids = plan_pack_tasks(d, pack_tasks, replace, &mut changes, &mut notes)?;
     if new_dossier {
-        for (path, text) in d.meta_files()?.into_iter().rev() {
+        let mut meta = d.meta.clone();
+        meta.greenfield = pack_greenfield;
+        let created = Dossier {
+            dir: d.dir.clone(),
+            meta,
+        };
+        for (path, text) in created.meta_files()?.into_iter().rev() {
             PackFileChange::plan(path, Some(text), &mut changes)?;
         }
+    } else if replace && d.meta.greenfield != pack_greenfield {
+        let mut meta = d.meta.clone();
+        meta.greenfield = pack_greenfield;
+        let text = serde_json::to_string_pretty(&meta)? + "\n";
+        PackFileChange::plan(d.dir.join("repo.json"), Some(text), &mut changes)?;
+        notes.push(format!(
+            "repo.json: greenfield {}",
+            if pack_greenfield {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        ));
     }
 
     // Sources to bring in.
