@@ -109,7 +109,7 @@ When reviewing a change here, also check: files are written with `store::write_a
 - Report security findings with their severity, location and impact. If the review or a security check finds a problem, ask the owner how to proceed. Use a structured question when available and give concrete options with a recommendation. Wait for the owner's decision before applying a fix, accepting a risk, committing or pushing.
 
 <!-- secondbrain:begin -->
-<!-- secondbrain:directive-version: v1-47208ca111491798 -->
+<!-- secondbrain:directive-version: v1-cf291042045a094d -->
 ## SecondBrain
 
 The private context, decisions and tasks for linked repositories live in SecondBrain, outside their checkouts. Apply the repository workflow below when working in a linked checkout.
@@ -126,5 +126,6 @@ The private context, decisions and tasks for linked repositories live in SecondB
 - Collect authorizations before a task starts, not during it, so unattended work is not interrupted: push or commit, network or installs, deleting or overwriting data, spending money, secrets or accounts, external services. Ask once, up front, and record the answer in the task handoff (`sb task prepare`) or in the chat.
 - Without a structured question tool, ask in plain text with numbered options and wait. In an unattended run with nobody to answer, do not guess: mark the task `--needs-user` and record what is missing.
 - Record durable decisions with `sb decide "..."` and keep the current state with `sb context --set`.
+- Sign every SecondBrain write with your identity using `--by` (CLI) or `by`/`author` (MCP): for AI agents use `<provider> -> <model>` when known (for example `anthropic -> sonnet 5.6`).
 - Never copy dossier content into the repository.
 <!-- secondbrain:end -->
