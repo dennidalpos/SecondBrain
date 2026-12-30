@@ -1306,11 +1306,12 @@ fn reports_recorded_profiles_and_never_writes_in_them() {
             );
         };
         has("claude-code", "starts C:/nowhere/sb.exe");
+        has("claude-code", "the SecondBrain allow rules are missing");
         has("claude-code", "CLAUDE.md has no SecondBrain block");
         has("claude-desktop", "cannot be checked");
         has("codex", "sb mcp install --client codex");
         has("codex", "AGENTS.md is missing");
-        assert_eq!(found.len(), 5, "{found:#?}");
+        assert_eq!(found.len(), 6, "{found:#?}");
     }
     assert_eq!(contents(&profiles), before);
 
@@ -1349,6 +1350,74 @@ fn reports_recorded_profiles_and_never_writes_in_them() {
     sync(&home);
     let found = about_profiles(&home, &d, false).join("\n");
     assert!(!found.contains("claude-code"), "{found}");
+}
+
+#[test]
+fn doctor_checks_allow_rules_in_recorded_claude_profiles_without_duplicates() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/allow-profiles.git");
+    sb(&home, &repo, &["init"]);
+    let active = temp("active-claude");
+    let recorded = temp("recorded-claude");
+    let d = Dirs {
+        home: temp("user-home"),
+        config: temp("config"),
+        local: None,
+        overrides: secondbrain::mcp_install::Overrides {
+            claude: Some(active.clone()),
+            ..Default::default()
+        },
+    };
+    let command = std::env::current_exe().unwrap().display().to_string();
+    let entry = serde_json::json!({"mcpServers": {"secondbrain": {
+        "command": command, "args": ["mcp"], "env": {"SB_HOME": home.display().to_string()}
+    }}})
+    .to_string();
+    let rules = secondbrain::mcp_install::claude_allow_rules();
+    let partial = serde_json::json!({"permissions": {"allow": [rules[0]]}}).to_string();
+    let full = serde_json::json!({"permissions": {"allow": rules}}).to_string();
+
+    for dir in [&active, &recorded] {
+        fs::write(dir.join(".claude.json"), &entry).unwrap();
+        let file = dir.join("CLAUDE.md");
+        sb(
+            &home,
+            &repo,
+            &["rules", "sync", "--agent-file", file.to_str().unwrap()],
+        );
+    }
+    fs::write(active.join("settings.json"), &partial).unwrap();
+    fs::write(recorded.join("settings.json"), &partial).unwrap();
+    record(&home, "claude-code", &active, &d).unwrap();
+    record(&home, "claude-code", &recorded, &d).unwrap();
+
+    // The active profile warning comes from `mcp claude-code` only; the recorded one gets its own.
+    let all: Vec<String> = check(&home, &d, false)
+        .into_iter()
+        .map(|f| format!("{}: {}", f.scope, f.text))
+        .collect();
+    let allow_hits: Vec<&String> = all
+        .iter()
+        .filter(|line| line.contains("SecondBrain allow rules are missing"))
+        .collect();
+    assert_eq!(allow_hits.len(), 2, "{all:#?}");
+    assert!(allow_hits.iter().any(|l| l.starts_with("mcp claude-code:")));
+    assert!(
+        allow_hits
+            .iter()
+            .any(|l| l.starts_with("profile claude-code ")
+                && l.contains(&recorded.display().to_string()))
+    );
+
+    // Completing the recorded profile removes its finding while keeping it aligned.
+    fs::write(recorded.join("settings.json"), &full).unwrap();
+    let after = about_profiles(&home, &d, false);
+    assert!(
+        !after
+            .iter()
+            .any(|line| line.contains("allow rules are missing")),
+        "{after:#?}"
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 ## [Unreleased]
 
 ### Added
+- `sb doctor` and `sb mcp profile add` now inspect `permissions.allow` in `settings.json` for recorded Claude Code profiles (read-only), reporting partial gaps or missing rules on unaligned profiles with the profile-specific install command and avoiding duplicate warnings for the active profile.
 - `sb greenfield [on|off]` (and `sb add --greenfield`) stores a `greenfield` flag in `repo.json` to pause new database migrations while keeping existing ones intact. Enabled projects show the status in `sb start`, `sb start --details`, `sb repos`, `list_repos`, and a fixed `## Greenfield mode` section in `sb context` / `get_context`. The flag is preserved by `sb sync`, Markdown/JSON exports, and `.sbkb` packs (on new dossiers and `--replace`, while `--merge` keeps the local value). The MCP server adds `set_greenfield`, which Claude Code keeps asking before calling.
 
 ### Changed

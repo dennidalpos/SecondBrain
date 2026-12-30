@@ -247,6 +247,18 @@ pub fn list(home: &Home) -> Result<String> {
 
 /// What is wrong with a recorded profile, each with the command that corrects it. Reads only.
 pub(crate) fn problems(home: &Home, profile: &Profile, dirs: &Dirs, command: &str) -> Vec<String> {
+    problems_for_doctor(home, profile, dirs, command, None)
+}
+
+/// Like [`problems`], skipping the Claude Code allow-rules check when `active_claude_settings`
+/// already covered this profile's `settings.json` during the same `sb doctor` run.
+pub(crate) fn problems_for_doctor(
+    home: &Home,
+    profile: &Profile,
+    dirs: &Dirs,
+    command: &str,
+    active_claude_settings: Option<&Path>,
+) -> Vec<String> {
     match fs::metadata(&profile.folder) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return vec![gone(profile, "is not a folder")],
@@ -256,9 +268,29 @@ pub(crate) fn problems(home: &Home, profile: &Profile, dirs: &Dirs, command: &st
         Err(error) => return vec![format!("the folder cannot be read ({error})")],
     }
     let mut out = Vec::new();
+    let mut needs_install = false;
     match registration(home, profile, dirs, command) {
-        Ok(found) => out.extend(found),
+        Ok((found, repair)) => {
+            needs_install = repair;
+            out.extend(found);
+        }
         Err(error) => out.push(format!("the MCP registration cannot be checked: {error:#}")),
+    }
+    if profile.client == "claude-code" {
+        let own = profile.dirs(dirs);
+        let settings = mcp_install::claude_settings_path(&own);
+        let already_checked = active_claude_settings.is_some_and(|active| {
+            same_path(&active.to_string_lossy(), &settings.to_string_lossy())
+        });
+        if !already_checked {
+            match claude_allow(profile, dirs, &own, needs_install) {
+                Ok(found) => out.extend(found),
+                Err(error) => out.push(format!(
+                    "the allow rules in {} cannot be checked: {error:#}",
+                    settings.display()
+                )),
+            }
+        }
     }
     if let Some(path) = profile.instructions() {
         match instructions(home, &path) {
@@ -269,6 +301,28 @@ pub(crate) fn problems(home: &Home, profile: &Profile, dirs: &Dirs, command: &st
         }
     }
     out
+}
+
+fn claude_allow(
+    profile: &Profile,
+    dirs: &Dirs,
+    own: &Dirs,
+    needs_install: bool,
+) -> Result<Option<String>> {
+    let (path, missing, total) = mcp_install::claude_allow_missing(own)?;
+    if missing == 0 || (missing == total && !needs_install) {
+        return Ok(None);
+    }
+    let what = if missing == total {
+        "the SecondBrain allow rules are missing".to_string()
+    } else {
+        format!("{missing} of {total} SecondBrain allow rules are missing")
+    };
+    Ok(Some(format!(
+        "{what} in {}, so Claude Code asks before each tool call; run `{}` to add them, or leave them out on purpose",
+        path.display(),
+        profile.command("install", dirs)
+    )))
 }
 
 fn gone(profile: &Profile, what: &str) -> String {
@@ -284,36 +338,46 @@ fn registration(
     profile: &Profile,
     dirs: &Dirs,
     command: &str,
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, bool)> {
     let client: Client = mcp_install::find(&profile.client)?;
     let own = profile.dirs(dirs);
     let path = mcp_install::align_file(&client, &own)
         .ok_or_else(|| anyhow!("{} has no configuration file", client.name))?;
     let path = path.display();
     Ok(match mcp_install::alignment(&client, &own, command)? {
-        Alignment::Missing => Some(format!(
-            "SecondBrain is not registered in {path}; run `{}` and restart the client",
-            profile.command("install", dirs)
-        )),
-        Alignment::Other(found) => Some(format!(
-            "{path} starts {found}, not this sb ({command}); run `{}` with the sb to use and restart the client",
-            profile.command("align", dirs)
-        )),
+        Alignment::Missing => (
+            Some(format!(
+                "SecondBrain is not registered in {path}; run `{}` and restart the client",
+                profile.command("install", dirs)
+            )),
+            true,
+        ),
+        Alignment::Other(found) => (
+            Some(format!(
+                "{path} starts {found}, not this sb ({command}); run `{}` with the sb to use and restart the client",
+                profile.command("align", dirs)
+            )),
+            true,
+        ),
         Alignment::Aligned => {
             let entry = mcp_install::registration(&client, &own, false)?;
             match entry {
                 Some(entry) if entry.disabled => {
-                    Some(format!("{} ({path})", crate::doctor::DISABLED))
+                    (Some(format!("{} ({path})", crate::doctor::DISABLED)), false)
                 }
-                entry => entry
-                    .and_then(|entry| crate::doctor::data_folder_problem(home, &entry))
-                    .map(|problem| {
-                        format!(
-                            "{} in {path}; run `{}` and restart the client",
-                            problem.text,
-                            profile.command("install", dirs)
-                        )
-                    }),
+                entry => {
+                    match entry.and_then(|entry| crate::doctor::data_folder_problem(home, &entry)) {
+                        Some(problem) => (
+                            Some(format!(
+                                "{} in {path}; run `{}` and restart the client",
+                                problem.text,
+                                profile.command("install", dirs)
+                            )),
+                            true,
+                        ),
+                        None => (None, false),
+                    }
+                }
             }
         }
     })
@@ -416,6 +480,82 @@ mod tests {
         assert_eq!(
             file(&desktop),
             home.join("work").join("claude_desktop_config.json")
+        );
+    }
+
+    #[test]
+    fn recorded_claude_profiles_check_allow_rules_read_only() {
+        let root = crate::temp::folder("profiles", "allow");
+        let work = root.join("work");
+        let default_dir = root.join(".claude");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&default_dir).unwrap();
+        let dirs = Dirs {
+            config: root.join("config"),
+            local: None,
+            overrides: Overrides {
+                claude: Some(root.join("other-active")),
+                ..Default::default()
+            },
+            home: root.clone(),
+        };
+        let rules = mcp_install::claude_allow_rules();
+        let work_profile = Profile {
+            client: "claude-code".into(),
+            folder: work.display().to_string(),
+        };
+        let default_profile = Profile {
+            client: "claude-code".into(),
+            folder: default_dir.display().to_string(),
+        };
+
+        // Missing all rules on an aligned profile means `--no-allow` on purpose: no finding.
+        let own = work_profile.dirs(&dirs);
+        assert_eq!(
+            claude_allow(&work_profile, &dirs, &own, false).unwrap(),
+            None
+        );
+        // When registration also needs install, missing all rules is reported.
+        let missing_all = claude_allow(&work_profile, &dirs, &own, true)
+            .unwrap()
+            .unwrap();
+        assert!(
+            missing_all.contains("allow rules are missing")
+                && missing_all.contains("CLAUDE_CONFIG_DIR"),
+            "{missing_all}"
+        );
+
+        // Partial allow rules are reported with the profile command.
+        let partial = serde_json::json!({"permissions": {"allow": [rules[0]]}}).to_string();
+        fs::write(work.join("settings.json"), &partial).unwrap();
+        let found = claude_allow(&work_profile, &dirs, &own, false)
+            .unwrap()
+            .unwrap();
+        let expected_missing = rules.len() - 1;
+        assert!(
+            found.contains(&format!(
+                "{expected_missing} of {} SecondBrain allow rules",
+                rules.len()
+            )) && found.contains("sb mcp install --client claude-code")
+                && found.contains("CLAUDE_CONFIG_DIR"),
+            "{found}"
+        );
+
+        // Default `~/.claude` keeps CLAUDE_CONFIG_DIR unset in the suggested command.
+        fs::write(default_dir.join("settings.json"), &partial).unwrap();
+        let default_own = default_profile.dirs(&dirs);
+        let default_found = claude_allow(&default_profile, &dirs, &default_own, false)
+            .unwrap()
+            .unwrap();
+        let unset = if cfg!(windows) { "= $null;" } else { "env -u" };
+        assert!(default_found.contains(unset), "{default_found}");
+
+        // Complete allow rules produce no finding.
+        let complete = serde_json::json!({"permissions": {"allow": rules}}).to_string();
+        fs::write(work.join("settings.json"), &complete).unwrap();
+        assert_eq!(
+            claude_allow(&work_profile, &dirs, &own, false).unwrap(),
+            None
         );
     }
 }

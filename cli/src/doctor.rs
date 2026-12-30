@@ -16,7 +16,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -90,8 +90,8 @@ pub fn run(home: &Home, opts: &Options) -> Result<Vec<Finding>> {
     dossiers(home, &mut cx)?;
     search_index(home, &mut cx);
     source_databases(home, &mut cx);
-    mcp(home, opts, None, &mut cx);
-    profiles(home, opts, &mut cx);
+    let (_, checked_claude_settings) = mcp(home, opts, None, &mut cx);
+    profiles(home, opts, checked_claude_settings.as_deref(), &mut cx);
     Ok(cx.out)
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn startup_health(
             health.task_issues = health.current_tasks.len();
         }
         let before = cx.out.len();
-        health.agents = mcp(home, &opts, Some(executable), &mut cx);
+        health.agents = mcp(home, &opts, Some(executable), &mut cx).0;
         health.mcp_issues = cx.out.len() - before;
     }
     health.findings = cx.out;
@@ -858,13 +858,15 @@ fn source_databases(home: &Home, cx: &mut Ctx) {
 }
 
 /// Registrations that start a binary or a data folder that is not there.
+/// Also returns the active Claude Code `settings.json` path when its allow rules were checked.
 fn mcp(
     home: &Home,
     opts: &Options,
     executable: Option<&executable::Status>,
     cx: &mut Ctx,
-) -> Vec<String> {
+) -> (Vec<String>, Option<PathBuf>) {
     let mut agents = Vec::new();
+    let mut checked_claude_settings = None;
     for client in mcp_install::CLIENTS {
         let scope = format!("mcp {}", client.id);
         let found = match mcp_install::registration(client, opts.dirs, opts.external) {
@@ -943,9 +945,10 @@ fn mcp(
         }
         if client.id == "claude-code" {
             claude_allow(opts.dirs, repairs, cx);
+            checked_claude_settings = Some(mcp_install::claude_settings_path(opts.dirs));
         }
     }
-    agents
+    (agents, checked_claude_settings)
 }
 
 pub(crate) struct DataFolderProblem {
@@ -1003,7 +1006,7 @@ pub(crate) fn data_folder_problem(
 
 /// The client profiles recorded with `sb mcp profile add`. Only reported, also with `--fix`:
 /// they can belong to other accounts.
-fn profiles(home: &Home, opts: &Options, cx: &mut Ctx) {
+fn profiles(home: &Home, opts: &Options, active_claude_settings: Option<&Path>, cx: &mut Ctx) {
     let list = match crate::profiles::load(home) {
         Ok(list) => list,
         Err(error) => {
@@ -1016,7 +1019,13 @@ fn profiles(home: &Home, opts: &Options, cx: &mut Ctx) {
     };
     for profile in list {
         let scope = format!("profile {} {}", profile.client, profile.folder);
-        for text in crate::profiles::problems(home, &profile, opts.dirs, &opts.launch.command) {
+        for text in crate::profiles::problems_for_doctor(
+            home,
+            &profile,
+            opts.dirs,
+            &opts.launch.command,
+            active_claude_settings,
+        ) {
             cx.manual(&scope, text);
         }
     }
