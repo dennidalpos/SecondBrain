@@ -181,7 +181,10 @@ fn decisions_of_two_machines_are_both_kept() {
         let decisions = dossier(home, &m.repo).decisions().unwrap();
         for choice in ["Common choice", "Choice of A", "Choice of B"] {
             assert_eq!(
-                decisions.iter().filter(|d| d.ends_with(choice)).count(),
+                decisions
+                    .iter()
+                    .filter(|d| d.ends_with(&format!("{choice} [by: user]")))
+                    .count(),
                 1,
                 "{decisions:?}"
             );
