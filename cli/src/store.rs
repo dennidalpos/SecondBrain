@@ -1479,17 +1479,42 @@ impl Dossier {
     /// Takes a ready task for `by` until the lease runs out; the check and the write happen under
     /// the lock, so two claimers never get the same task.
     pub fn claim_task(&self, id: u32, by: &str, minutes: u64) -> Result<Task> {
-        self.claim(id, None, by, minutes)
+        self.claim_task_with_actor(id, by, by, minutes)
     }
 
-    pub(crate) fn claim_selected_task(&self, task: &Task, by: &str, minutes: u64) -> Result<Task> {
-        self.claim(task.id, task.key.as_deref(), by, minutes)
+    /// Like [`claim_task`], keeping `holder` as `claimed_by` and recording `actor` as `updated_by`.
+    pub fn claim_task_with_actor(
+        &self,
+        id: u32,
+        holder: &str,
+        actor: &str,
+        minutes: u64,
+    ) -> Result<Task> {
+        self.claim(id, None, holder, actor, minutes)
     }
 
-    fn claim(&self, id: u32, key: Option<&str>, by: &str, minutes: u64) -> Result<Task> {
-        if by.trim().is_empty() {
+    pub(crate) fn claim_selected_task_with_actor(
+        &self,
+        task: &Task,
+        holder: &str,
+        actor: &str,
+        minutes: u64,
+    ) -> Result<Task> {
+        self.claim(task.id, task.key.as_deref(), holder, actor, minutes)
+    }
+
+    fn claim(
+        &self,
+        id: u32,
+        key: Option<&str>,
+        holder: &str,
+        actor: &str,
+        minutes: u64,
+    ) -> Result<Task> {
+        if holder.trim().is_empty() {
             bail!("say who claims the task (--by)");
         }
+        let actor = crate::actor::normalize(actor).unwrap_or_else(|| crate::actor::DEFAULT.into());
         self.with_lock(|| {
             let tasks = self.tasks()?;
             validate_graph(&tasks)?;
@@ -1516,10 +1541,10 @@ impl Dossier {
                 bail!("task #{id} is not ready: {why}");
             }
             t.status = Status::Doing;
-            t.claimed_by = Some(one_line(by));
+            t.claimed_by = Some(one_line(holder));
             t.claimed_until = Some(now.saturating_add(minutes.max(1).saturating_mul(60)));
             t.updated = date::today();
-            t.updated_by = crate::actor::normalize(by);
+            t.updated_by = Some(actor);
             self.save_task_locked(&t)?;
             Ok(t)
         })

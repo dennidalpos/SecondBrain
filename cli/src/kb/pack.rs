@@ -271,6 +271,15 @@ struct PackSource {
     supersedes: Option<i64>,
     added_at: String,
     added_by: Option<String>,
+    updated_by: Option<String>,
+}
+
+fn source_columns(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sources)")?;
+    let cols = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(cols)
 }
 
 /// Secrets and personal data anywhere in the pack, as `where: rule xN`.
@@ -282,9 +291,20 @@ fn pack_findings(conn: &Connection, files: &[(String, String)]) -> Result<Vec<St
             found.push(format!("{path}: {}", hits.join(", ")));
         }
     }
-    let mut stmt = conn.prepare(
-        "SELECT id, title || char(10) || summary || char(10) || coalesce(origin, '') || char(10) || coalesce(added_by, '') FROM sources",
-    )?;
+    let cols = source_columns(conn)?;
+    let added_by = if cols.contains("added_by") {
+        "coalesce(added_by, '')"
+    } else {
+        "''"
+    };
+    let updated_by = if cols.contains("updated_by") {
+        "coalesce(updated_by, '')"
+    } else {
+        "''"
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, title || char(10) || summary || char(10) || coalesce(origin, '') || char(10) || {added_by} || char(10) || {updated_by} FROM sources"
+    ))?;
     for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (id, text) = row?;
         let hits = sensitive(&text);
@@ -770,10 +790,21 @@ fn import_pack_into(
     // Sources to bring in.
     let mut picks: Vec<PackSource> = Vec::new();
     {
-        let mut stmt = src.prepare(
+        let cols = source_columns(&src)?;
+        let added_by_expr = if cols.contains("added_by") {
+            "added_by"
+        } else {
+            "NULL"
+        };
+        let updated_by_expr = if cols.contains("updated_by") {
+            "updated_by"
+        } else {
+            "NULL"
+        };
+        let mut stmt = src.prepare(&format!(
             "SELECT id, kind, title, origin, mime, bytes, text_hash, para, tags, summary, task_id,
-                    rev, supersedes, added_at, added_by FROM sources ORDER BY id",
-        )?;
+                    rev, supersedes, added_at, {added_by_expr}, {updated_by_expr} FROM sources ORDER BY id"
+        ))?;
         let rows = stmt.query_map([], |r| {
             Ok(PackSource {
                 id: r.get(0)?,
@@ -791,6 +822,7 @@ fn import_pack_into(
                 supersedes: r.get(12)?,
                 added_at: r.get(13)?,
                 added_by: r.get(14)?,
+                updated_by: r.get(15)?,
             })
         })?;
         for row in rows {
@@ -906,17 +938,18 @@ fn import_pack_into(
                 .and_then(|id| task_ids.get(&id).copied());
             let tags = tags_column(&parse_tags(&tags_from(&s.tags))?);
             let added_by = s.added_by.as_deref().and_then(crate::actor::normalize);
+            let updated_by = s.updated_by.as_deref().and_then(crate::actor::normalize);
             // The pack has no originals, so its ids name no file. `AUTOINCREMENT` keeps the
             // sequence above every id used before the replace, so a later `kb add` never takes
             // the id (and the original's name) of a source that was removed here.
             let id = if replace {
                 tx.execute(
                         "INSERT INTO sources (id, kind, title, origin, mime, bytes, text_hash, para,
-                                              tags, summary, task_id, rev, supersedes, added_at, added_by)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                              tags, summary, task_id, rev, supersedes, added_at, added_by, updated_by)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                         params![
                             s.id, s.kind, s.title, s.origin, s.mime, s.bytes, s.text_hash, s.para,
-                            tags, s.summary, task_id, s.rev, s.supersedes, s.added_at, added_by
+                            tags, s.summary, task_id, s.rev, s.supersedes, s.added_at, added_by, updated_by
                         ],
                     )?;
                 s.id
@@ -937,12 +970,12 @@ fn import_pack_into(
                 let rev = previous.map_or(1, |(_, rev)| rev + 1);
                 tx.execute(
                         "INSERT INTO sources (kind, title, origin, mime, bytes, text_hash, para,
-                                              tags, summary, task_id, rev, supersedes, added_at, added_by)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                              tags, summary, task_id, rev, supersedes, added_at, added_by, updated_by)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                         params![
                             s.kind, s.title, s.origin, s.mime, s.bytes, s.text_hash, s.para, tags,
                             s.summary, task_id, rev, previous.map(|(id, _)| id), s.added_at,
-                            added_by
+                            added_by, updated_by
                         ],
                     )?;
                 tx.last_insert_rowid()
@@ -1041,10 +1074,14 @@ pub fn export_md(d: &Dossier, dir: &Path) -> Result<String> {
         if let Some(t) = s.task_id {
             md.push_str(&format!("task: {t}\n"));
         }
-        md.push_str(&format!(
-            "rev: {}\nadded: {}\n---\n\n{}\n",
-            s.rev, s.added_at, text
-        ));
+        md.push_str(&format!("rev: {}\nadded: {}\n", s.rev, s.added_at));
+        if let Some(by) = &s.added_by {
+            md.push_str(&format!("added_by: {}\n", q(by)));
+        }
+        if let Some(by) = &s.updated_by {
+            md.push_str(&format!("updated_by: {}\n", q(by)));
+        }
+        md.push_str(&format!("---\n\n{}\n", text));
         let slug: String = safe_name(&s.title)
             .trim_matches('_')
             .chars()

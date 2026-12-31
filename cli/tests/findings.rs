@@ -69,7 +69,12 @@ fn an_open_round_stores_every_new_task_as_a_finding() {
     );
     assert!(cli.contains("Stored as finding #4, not as a task"), "{cli}");
     assert!(cli.contains("sb finding promote 4"), "{cli}");
-    let (failed, text) = mcp(&home, &repo, "add_task", json!({"title": "From a client"}));
+    let (failed, text) = mcp(
+        &home,
+        &repo,
+        "add_task",
+        json!({"title": "From a client", "by": "anthropic -> sonnet 5.6"}),
+    );
     assert!(!failed && text.contains("Stored as finding #5"), "{text}");
 
     let tasks = sb(&home, &repo, &["task", "list", "--all"]);
@@ -153,7 +158,7 @@ fn a_finding_is_promoted_or_dropped() {
         &home,
         &repo,
         "add_finding",
-        json!({"title": "Odd warning", "body": "Seen in the log", "found_in": 1}),
+        json!({"title": "Odd warning", "body": "Seen in the log", "found_in": 1, "by": "anthropic -> sonnet 5.6"}),
     );
     assert!(!failed, "{text}");
     sb(
@@ -182,7 +187,12 @@ fn a_finding_is_promoted_or_dropped() {
     sb(&home, &repo, &["orchestrate", "--start", "Finish"]);
     let out = sb(&home, &repo, &["finding", "promote", "2"]);
     assert!(out.contains("waits for the next one"), "{out}");
-    let (_, out) = mcp(&home, &repo, "promote_finding", json!({"id": 3}));
+    let (_, out) = mcp(
+        &home,
+        &repo,
+        "promote_finding",
+        json!({"id": 3, "by": "anthropic -> sonnet 5.6"}),
+    );
     assert!(out.contains("part of the open round"), "{out}");
     let round = sb(&home, &repo, &["orchestrate"]);
     assert!(round.contains("2 of 2 task(s) still open"), "{round}");

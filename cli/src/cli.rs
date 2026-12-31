@@ -435,6 +435,9 @@ pub enum KbCmd {
         /// project, area, resource or archive
         #[arg(value_parser = values::para(), ignore_case = true, hide_possible_values = true)]
         para: String,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Add or remove tags on a source
     Tag {
@@ -446,6 +449,9 @@ pub enum KbCmd {
         /// Tags to remove, comma separated
         #[arg(long, value_delimiter = ',')]
         remove: Vec<String>,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        by: Option<String>,
     },
     /// Delete a source and its chunks (the original file is never deleted)
     Rm {
@@ -581,6 +587,9 @@ pub enum TaskCmd {
         /// Who takes it (an agent or a person)
         #[arg(long)]
         by: String,
+        /// Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6')
+        #[arg(long, value_name = "ACTOR")]
+        author: Option<String>,
         /// Minutes before the task claim expires
         #[arg(long, default_value_t = 30)]
         minutes: u64,
@@ -1227,10 +1236,24 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                     }
                     Ok(ops::task_list_text(&tasks, &tasks))
                 }
-                TaskCmd::Claim { id, by, minutes } => {
+                TaskCmd::Claim {
+                    id,
+                    by,
+                    author,
+                    minutes,
+                } => {
                     // The lease is at least a minute; report the length actually used.
                     let minutes = minutes.max(1);
-                    let t = d.claim_task(id, &by, minutes)?;
+                    let actor = author
+                        .as_deref()
+                        .and_then(crate::actor::normalize)
+                        .or_else(|| {
+                            std::env::var(crate::actor::ENV)
+                                .ok()
+                                .and_then(|v| crate::actor::normalize(&v))
+                        })
+                        .unwrap_or_else(|| crate::actor::from_cli(Some(&by)));
+                    let t = d.claim_task_with_actor(id, &by, &actor, minutes)?;
                     let mut out = format!("Claimed {} for {minutes} min\n", t.summary());
                     crate::checkpoint::after_task(
                         &d,
@@ -1507,27 +1530,36 @@ pub fn run(cli: Cli, cwd: &Path) -> Result<String> {
                 KbCmd::Search { query, para, limit } => {
                     kb::search_text(&d, &query, para.as_deref(), limit)
                 }
-                KbCmd::Move { id, para } => {
+                KbCmd::Move { id, para, by } => {
+                    let actor = crate::actor::from_cli(by.as_deref());
                     let s = kb::update(
                         &d,
                         id,
                         &kb::Update {
                             para: Some(para),
+                            by: Some(actor),
                             ..Default::default()
                         },
                     )?;
                     Ok(format!("Moved {}\n", kb::line(&s)))
                 }
-                KbCmd::Tag { id, add, remove } => {
+                KbCmd::Tag {
+                    id,
+                    add,
+                    remove,
+                    by,
+                } => {
                     if add.is_empty() && remove.is_empty() {
                         bail!("pass --add or --remove");
                     }
+                    let actor = crate::actor::from_cli(by.as_deref());
                     let s = kb::update(
                         &d,
                         id,
                         &kb::Update {
                             add_tags: add,
                             remove_tags: remove,
+                            by: Some(actor),
                             ..Default::default()
                         },
                     )?;

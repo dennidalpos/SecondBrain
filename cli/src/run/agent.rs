@@ -428,7 +428,10 @@ pub(super) fn execute(
         refuse_sandbox_exclusions(&agent.name, root)?;
     }
     let mut command = Command::new(&agent.program);
-    command.args(&agent.args).current_dir(root);
+    command.args(&agent.args).current_dir(root).env(
+        crate::actor::ENV,
+        crate::actor::from_run(&agent.name, agent.model.as_deref()),
+    );
     let capture = process::capture(command, Some(input), timeout)
         .with_context(|| format!("starting {}", agent.program.display()))?;
     let mut output = cut_note(capture.dropped[0]);
@@ -463,6 +466,37 @@ fn cut_note(dropped: u64) -> String {
 mod tests {
     use super::super::RunOptions;
     use super::*;
+
+    #[test]
+    fn execute_exports_sb_actor_for_child_agent() {
+        let root = crate::temp::folder("agent", "sb-actor");
+        let agent = if cfg!(windows) {
+            Agent {
+                name: "codex".into(),
+                program: PathBuf::from("cmd.exe"),
+                // Use `set` rather than `echo %SB_ACTOR%` so the `>` in `provider -> model` is not parsed as redirection.
+                args: vec!["/c".into(), "set".into(), crate::actor::ENV.into()],
+                model: Some("gpt-6.2-sol".into()),
+                effort: None,
+            }
+        } else {
+            Agent {
+                name: "codex".into(),
+                program: PathBuf::from("sh"),
+                args: vec!["-c".into(), format!("printf %s \"${}\"", crate::actor::ENV)],
+                model: Some("gpt-6.2-sol".into()),
+                effort: None,
+            }
+        };
+        let exec = execute(&agent, &root, "", Duration::from_secs(10)).unwrap();
+        assert_eq!(exec.exit, Some(0), "{}", exec.output);
+        let expected = if cfg!(windows) {
+            format!("{}=openai -> gpt-6.2-sol", crate::actor::ENV)
+        } else {
+            "openai -> gpt-6.2-sol".into()
+        };
+        assert_eq!(exec.output.trim(), expected);
+    }
 
     #[test]
     fn an_agent_command_from_a_subfolder_is_found_from_the_checkout() {

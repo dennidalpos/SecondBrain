@@ -52,12 +52,14 @@ pub struct Source {
     pub supersedes: Option<i64>,
     pub added_at: String,
     pub added_by: Option<String>,
+    pub updated_by: Option<String>,
     pub chunks: i64,
     pub tokens: i64,
 }
 
 const SELECT: &str = "SELECT s.id, s.kind, s.title, s.origin, s.original_name, s.original_rel,
     s.bytes, s.para, s.tags, s.summary, s.task_id, s.rev, s.supersedes, s.added_at, s.added_by,
+    s.updated_by,
     (SELECT count(*) FROM chunks c WHERE c.source_id = s.id),
     (SELECT coalesce(sum(tokens), 0) FROM chunks c WHERE c.source_id = s.id)
     FROM sources s";
@@ -81,8 +83,9 @@ fn source_row(r: &Row) -> rusqlite::Result<Source> {
         supersedes: r.get(12)?,
         added_at: r.get(13)?,
         added_by: r.get(14)?,
-        chunks: r.get(15)?,
-        tokens: r.get(16)?,
+        updated_by: r.get(15)?,
+        chunks: r.get(16)?,
+        tokens: r.get(17)?,
     })
 }
 
@@ -471,12 +474,16 @@ pub fn show(d: &Dossier, id: i64, chunk: Option<usize>, budget: Option<usize>) -
     let conn = connect(d, false)?.expect("source exists");
     let mut s = format!("# {}\n\n", line(&src));
     s.push_str(&format!(
-        "- Kind: {} · added {}{} · {} chunks, ~{} tokens\n",
+        "- Kind: {} · added {}{}{} · {} chunks, ~{} tokens\n",
         src.kind,
         src.added_at,
         src.added_by
             .as_deref()
             .map(|b| format!(" by {b}"))
+            .unwrap_or_default(),
+        src.updated_by
+            .as_deref()
+            .map(|u| format!(" · updated by {u}"))
             .unwrap_or_default(),
         src.chunks,
         src.tokens
@@ -620,6 +627,7 @@ pub struct Update {
     pub remove_tags: Vec<String>,
     /// `Some(0)` clears the task link.
     pub task: Option<u32>,
+    pub by: Option<String>,
     pub allow_sensitive: bool,
 }
 
@@ -630,8 +638,10 @@ pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
         refuse_sensitive(&[
             ("title", &line(&change.title)),
             ("summary", &line(&change.summary)),
+            ("by", &line(&change.by)),
         ])?;
     }
+    let updated_by = change.by.as_deref().and_then(crate::actor::normalize);
     let mut conn = connect(d, false)?.ok_or_else(|| anyhow!("no source #{id}: none stored yet"))?;
     // Read under the write lock, so a change made meanwhile is not written back over.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -671,8 +681,17 @@ pub fn update(d: &Dossier, id: i64, change: &Update) -> Result<Source> {
         None => current.task_id,
     };
     tx.execute(
-        "UPDATE sources SET title = ?2, para = ?3, summary = ?4, tags = ?5, task_id = ?6 WHERE id = ?1",
-        params![id, title, para, summary, tags_column(&tags), task],
+        "UPDATE sources SET title = ?2, para = ?3, summary = ?4, tags = ?5, task_id = ?6,
+                            updated_by = coalesce(?7, updated_by) WHERE id = ?1",
+        params![
+            id,
+            title,
+            para,
+            summary,
+            tags_column(&tags),
+            task,
+            updated_by
+        ],
     )?;
     reindex(&tx, id)?;
     tx.commit()?;

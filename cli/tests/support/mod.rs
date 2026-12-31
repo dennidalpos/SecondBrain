@@ -8,7 +8,8 @@ pub fn interview_answers(dossier: &Dossier, id: u32) -> Value {
         "allow_commit": true,
         "decision": "ready", "scope": "Fixture task", "acceptance": "Fixture checks pass",
         "checks": "none", "commands": "none", "inputs": "none",
-        "decisions": "none", "authorizations": "none needed"
+        "decisions": "none", "authorizations": "none needed",
+        "by": "anthropic -> sonnet 5.6"
     })
 }
 

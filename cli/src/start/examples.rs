@@ -46,7 +46,7 @@ pub(super) fn invocation(prefix: &str, cmd: &Command, focus: Option<&Arg>) -> St
             example = format!("echo \"# Extracted text\" | {example}");
         }
         ("sb rules", _) => example.push_str(" show"),
-        ("sb kb tag", None | Some("id")) => example.push_str(" --add contract,2026"),
+        ("sb kb tag", None | Some("id" | "by")) => example.push_str(" --add contract,2026"),
         ("sb skill" | "sb mcp profile", _) => example.push_str(" list"),
         ("sb guide", None) => example.push_str(" onboarding"),
         ("sb mcp install" | "sb mcp config" | "sb mcp uninstall", None) => {
@@ -142,6 +142,7 @@ fn value(prefix: &str, arg: &Arg) -> &'static str {
         (_, "blocked_by") => "3,5",
         (_, "accept") => "\"cargo test\"",
         ("sb task claim", "by") => "docs-agent",
+        (_, "author") => "\"anthropic -> sonnet 5.6\"",
         (_, "by") => "\"anthropic -> sonnet 5.6\"",
         (_, "minutes") => "15",
         (_, "older_than") => "90",

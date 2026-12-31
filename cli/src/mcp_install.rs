@@ -215,6 +215,16 @@ fn claude_user_config(dirs: &Dirs) -> PathBuf {
         .join(".claude.json")
 }
 
+/// Gemini CLI's global instructions file (`~/.gemini/GEMINI.md`, or `$GEMINI_CLI_HOME/.gemini/GEMINI.md`).
+pub fn gemini_instructions_path(dirs: &Dirs) -> PathBuf {
+    dirs.overrides
+        .gemini
+        .as_ref()
+        .unwrap_or(&dirs.home)
+        .join(".gemini")
+        .join("GEMINI.md")
+}
+
 /// Antigravity's global configuration folder (`~/.gemini/config`, or `ANTIGRAVITY_CONFIG_DIR`).
 pub fn antigravity_dir(dirs: &Dirs) -> PathBuf {
     dirs.overrides
@@ -1679,6 +1689,12 @@ mod tests {
         assert_eq!(p("codex").unwrap(), "/h/.codex/config.toml");
         assert_eq!(p("gemini").unwrap(), "/h/.gemini/settings.json");
         assert_eq!(
+            gemini_instructions_path(&dirs)
+                .to_string_lossy()
+                .replace('\\', "/"),
+            "/h/.gemini/GEMINI.md"
+        );
+        assert_eq!(
             p("antigravity").unwrap(),
             "/h/.gemini/config/mcp_config.json"
         );
@@ -1722,6 +1738,10 @@ mod tests {
         assert_eq!(
             text(claude_settings_path(&dirs)),
             "/o/CLAUDE_CONFIG_DIR/settings.json"
+        );
+        assert_eq!(
+            text(gemini_instructions_path(&dirs)),
+            "/o/GEMINI_CLI_HOME/.gemini/GEMINI.md"
         );
 
         // Devin follows XDG_CONFIG_HOME on macOS only; elsewhere `config` already does.

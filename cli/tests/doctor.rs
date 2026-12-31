@@ -1644,3 +1644,77 @@ fn antigravity_mcp_install_align_uninstall_and_doctor_checks_gemini_md() {
     assert!(after["mcpServers"]["other"].is_object(), "{after}");
     assert!(after["mcpServers"].get("secondbrain").is_none(), "{after}");
 }
+
+#[test]
+fn gemini_cli_doctor_checks_gemini_md_read_only() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/gem.git");
+    sb(&home, &repo, &["init"]);
+    let user = temp("user");
+    let gem_home = temp("gem-home");
+    let gem_dir = gem_home.join(".gemini");
+    fs::create_dir_all(&gem_dir).unwrap();
+    let d = Dirs {
+        home: user.clone(),
+        config: user.join("config"),
+        local: None,
+        overrides: secondbrain::mcp_install::Overrides {
+            gemini: Some(gem_home.clone()),
+            ..Default::default()
+        },
+    };
+    let run_sb = |args: &[&str]| {
+        let out = isolated(env!("CARGO_BIN_EXE_sb"), &user)
+            .env("GEMINI_CLI_HOME", &gem_home)
+            .current_dir(&user)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    // Unregistered Gemini CLI produces no doctor finding.
+    let before = check(&home, &d, false);
+    assert!(
+        !before.iter().any(|f| f.scope.contains("gemini")),
+        "{before:#?}"
+    );
+
+    // Register Gemini CLI without GEMINI.md -> doctor reports missing instructions (read-only).
+    run_sb(&["mcp", "install", "--client", "gemini"]);
+    let findings = check(&home, &d, true);
+    assert!(
+        findings.iter().any(|f| f.scope == "mcp gemini"
+            && f.text.contains("GEMINI.md is missing")
+            && f.text.contains("sb rules sync --agent-file")),
+        "{findings:#?}"
+    );
+    let gemini_md = gem_dir.join("GEMINI.md");
+    assert!(!gemini_md.exists(), "doctor --fix must not write GEMINI.md");
+
+    // Outdated GEMINI.md -> doctor reports it.
+    let sync_args = ["rules", "sync", "--agent-file", gemini_md.to_str().unwrap()];
+    run_sb(&sync_args);
+    let aligned_text = fs::read_to_string(&gemini_md).unwrap();
+    fs::write(&gemini_md, aligned_text.replace("## SecondBrain", "## Old")).unwrap();
+    let stale = check(&home, &d, false);
+    assert!(
+        stale
+            .iter()
+            .any(|f| f.scope == "mcp gemini" && f.text.contains("not current")),
+        "{stale:#?}"
+    );
+
+    // Aligned GEMINI.md -> no gemini instruction finding.
+    run_sb(&sync_args);
+    let clean = check(&home, &d, false);
+    assert!(
+        !clean
+            .iter()
+            .any(|f| f.scope == "mcp gemini" && f.text.contains("GEMINI.md")),
+        "{clean:#?}"
+    );
+}

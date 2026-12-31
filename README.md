@@ -44,7 +44,7 @@ sb finding list        # problems seen along the way, kept apart from the tasks
 sb check               # before every push
 ```
 
-Also: greenfield mode (`sb greenfield on|off` to pause new database migrations), author signatures (`--by` on CLI writes, `by`/`author` in MCP), decisions (`sb decide`), sources and search (`sb kb add`, `sb search`), skills (`sb start` checks and refreshes the ones shipped with `sb`), and backup or sync between machines (`sb export`, `sb import`, `sb sync`). In a connected chat, ask the agent: "Onboard this repository", or "Run the next 3 eligible tasks here".
+Also: greenfield mode (`sb greenfield on|off` to pause new database migrations), author signatures (`--by`/`--author` on CLI writes, required `by`/`author` in MCP), decisions (`sb decide`), sources and search (`sb kb add`, `sb search`), skills (`sb start` checks and refreshes the ones shipped with `sb`), and backup or sync between machines (`sb export`, `sb import`, `sb sync`). In a connected chat, ask the agent: "Onboard this repository", or "Run the next 3 eligible tasks here".
 
 ## Build and test
 

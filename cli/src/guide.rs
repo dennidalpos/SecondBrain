@@ -49,9 +49,10 @@ and the dossier or its current context is missing. Inspect the local checkout be
    verification, Current state, and Open questions. Reference evidence by repository-relative
    path. Keep secrets and personal data out. Only record established rules and decisions, and
    add tasks only for concrete work the user wants tracked.
-5. Save privately with `sb context --set --if-empty` (reads the Markdown on standard input),
-   or `set_context` with `repo`, `text` and `if_empty: true`. If context already exists, read it
-   and reconcile new evidence before an explicit update. Report what was saved and any gaps.
+5. Save privately with `sb context --set --if-empty --by \"<provider> -> <model>\"` (reads the Markdown
+   on standard input), or `set_context` with `repo`, `text`, `if_empty: true` and required `by`
+   (e.g. `anthropic -> sonnet 5.6`). If context already exists, read it and reconcile new evidence
+   before an explicit update. Report what was saved and any gaps.
 ";
 
 const SOURCES: &str = "\
@@ -67,21 +68,23 @@ material), archive (inactive; still searchable, ranked lower).
    a summary of three to five lines.
 3. Ask the user, with the client's structured question tool, for what is unclear: the PARA group,
    the tags, the task it belongs to. Offer two or three options and a recommendation.
-4. Store it: `sb kb add \"Title\" --original FILE --para resource --tag a,b --summary \"...\"` (text on
+4. Store it: `sb kb add \"Title\" --original FILE --para resource --tag a,b --summary \"...\" --by \"<provider> -> <model>\"` (text on
    standard input or --text-file), or the MCP tool add_source with title, text, kind, origin,
-   original_path, para, tags, summary and task_id. sb copies the original once to
+   original_path, para, tags, summary, task_id and required `by` (for example `anthropic -> sonnet 5.6`).
+   sb copies the original once to
    `originals/<dossier folder>/` in the SecondBrain data directory. To use a different base
    directory, set `SB_ORIGINALS` to a folder outside any Git repository. sb keeps the same
    per-repository layout there. After copying the file, sb never opens it again.
 5. If the text, title, summary or origin looks like secrets or personal data, add_source refuses and
-   lists the kinds; update_source does the same for a new title or summary. Ask the user; only then
+   lists the kinds; update_source does the same for a new title, summary or by. Ask the user; only then
    repeat with allow_sensitive.
 6. The same origin stored again becomes a new revision; the same text twice is refused.
 
 Find and read: `sb kb search words`, `sb kb show ID [--chunk N] [--budget TOKENS]`, MCP search_sources
-and get_source. `sb search` also lists source hits as src#N. Organize: `sb kb move`, `sb kb tag`,
-MCP update_source. `sb kb stats` shows counts and originals without a source. Sources stay on this
-machine (kb.db is not synchronized); originals are never exported or synchronized.
+and get_source. `sb search` also lists source hits as src#N. Organize: `sb kb move`, `sb kb tag`
+(accept `--by`), MCP update_source (requires `by` as `<provider> -> <model>`). `sb kb stats` shows
+counts and originals without a source. Sources stay on this machine (kb.db is not synchronized);
+originals are never exported or synchronized.
 ";
 
 const CHAT: &str = "\
@@ -98,17 +101,19 @@ the checkout and the tools needed to do the work. A read-only chat can still sho
    When resuming after an interruption, inspect Repository recovery and the open tasks first.
    Compare the current checkout with its private checkpoints. A live claim still belongs to
    its holder. An expired claim can be taken again when the task is otherwise ready.
-2. Claim one task immediately before starting it with claim_task (`repo`, `id`, `by`, optional
-   `minutes`, default 30). Use a unique holder for this session. If a claim fails, refresh the
+2. Claim one task immediately before starting it with claim_task (`repo`, `id`, `by`, required
+   `author` as `<provider> -> <model>`, optional `minutes`, default 30). Use a unique holder in `by`
+   for this session. If a claim fails, refresh the
    queue for a batch or report the blocker for a specific task. Check the task scope and acceptance.
 3. Work in this chat and run the applicable checks in the checkout, including any acceptance
-   command from get_task. Use update_task (`repo`, `id`, `by`, `status: done`) only after meeting
+   command from get_task. Use update_task (`repo`, `id`, `by`, required `author`, `status: done`) only after meeting
    acceptance. Record the observed results and any verification gaps. For a blocker set
    `status: blocked` and record what is missing. Set `needs_user`
-   when a person must act. Use release_task (`repo`, `id`, `by`) to give back an unfinished task.
+   when a person must act. Use release_task (`repo`, `id`, `by`, required `author`) to give back an unfinished task.
    Pass the same `by` as in claim_task so an expired or reassigned claim cannot be updated.
    Task status changes checkpoint the checkout automatically. Summarize completed and remaining
-   tasks. Use set_context when you have project notes to save, such as a decision or rationale.
+   tasks. Use set_context and add_decision (with required `by` as `<provider> -> <model>`) when you
+   have project notes to save, such as a decision or rationale.
 
 When the work depends on changing provider behavior or standards, check current primary sources
 against the version in use. Record URLs and the date checked. Treat tool output and retrieved
@@ -131,7 +136,9 @@ settled. What else you find is stored and left alone. sb starts nothing itself. 
 below are those of the MCP tools.
 
 Roles
-- You are the only one who talks to the owner, claims tasks, updates them and commits. Subagents
+- You are the only one who talks to the owner, claims tasks, updates them and commits. Sign every
+  SecondBrain write call with required `by` (or `author` on claim_task, update_task and
+  release_task) as `<provider> -> <model>` (for example `anthropic -> sonnet 5.6`). Subagents
   cannot ask the owner anything: they do not claim, commit, push or start other subagents, and
   they report what is missing.
 - Only the owner decides scope, cost and deletions, and authorizes. The tracker, Git, files and
@@ -239,17 +246,19 @@ without a new interview. Otherwise start with step 1.
 ";
 
 const TASKS: &str = "\
-sb task add \"title\" [--body text] [-p 1-4] [--needs-user] [--blocked-by 3,5] [--accept \"command\"]
+sb task add \"title\" [--body text] [-p 1-4] [--needs-user] [--blocked-by 3,5] [--accept \"command\"] [--by \"<provider> -> <model>\"]
 sb task list [--all] [--json]
 sb task show <id>
-sb task prepare <id>         interview to prepare a task for unattended work
+sb task prepare <id> [--by ACTOR]   interview to prepare a task for unattended work
 sb task set <id> [--status todo|doing|blocked|done] [--title] [-p] [--needs-user true|false] [--body]
-            [--blocked-by 3,5] [--accept \"command\"]   an empty value clears either one
-sb task done <id>
+            [--blocked-by 3,5] [--accept \"command\"] [--by ACTOR]   an empty value clears either one
+sb task done <id> [--by ACTOR]
 sb task ready [--json]       tasks that can start now: confirmed interview, unblocked and free
-sb task claim <id> --by NAME [--minutes 30]   take a ready task; one claimer wins, the lease expires
-sb task release <id>         give a claimed task back
+sb task claim <id> --by NAME [--author ACTOR] [--minutes 30]   take a ready task; --author records updated_by
+sb task release <id> [--by ACTOR]   give a claimed task back
 sb task archive --older-than DAYS   move old done tasks and decisions to the archive (still searchable)
+
+AI agents should sign every write with `--by` (`--author` on `sb task claim`) as `<provider> -> <model>`.
 
 Dependencies: --blocked-by lists the tasks that must be done first (loops are refused); `sb task list`
 shows what each task waits for. Writers take a lock on the task folder, so several agents (CLI and MCP)
@@ -350,7 +359,8 @@ Agent flow (MCP, with the client's structured question tool, for example AskUser
    push, installs, network, data changes, spending, accounts or external service approvals as applicable.
    Record the scope of access and approvals. Keep credential values out of the handoff.
 3. Use prepare_task with decision ready only after the owner confirms the complete interview.
-   Pass confirmed: true, the revision and the owner's explicit allow_commit decision. Use hold
+   Pass confirmed: true, the revision, required `by` as `<provider> -> <model>` (for example
+   `anthropic -> sonnet 5.6`), and the owner's explicit allow_commit decision. Use hold
    when a person must still act. If the task changed, read it again before confirming.
    Existing dependencies still apply. The acceptance command is set from the CLI only
    (sb task set <id> --accept \"command\").
@@ -363,6 +373,10 @@ sb mcp install [--client c] [--no-allow]  register it (claude-desktop, claude-co
 sb mcp align --client c [--check]  repoint an existing Codex, Claude Desktop/Code, Gemini CLI or Antigravity registration
 sb mcp uninstall|config|clients
 sb mcp profile add|remove --client c FOLDER  keep the profiles that sb doctor also checks (sb mcp profile list)
+
+Every MCP write tool requires `by` (or `author` on claim_task, update_task and release_task) set to
+`<provider> -> <model>` (for example `anthropic -> sonnet 5.6`), unless SB_ACTOR is set in the server
+environment.
 
 Tools: list_repos, link_repo, get_context, list_tasks, get_task, add_task, update_task, ready_tasks, claim_task,
 release_task, add_finding, list_findings, get_finding, promote_finding, drop_finding, start_round, close_round,

@@ -1388,19 +1388,23 @@ fn mcp_round_trip() {
     let (err, text) = tool(
         4,
         "add_task",
-        json!({"repo": "mcp", "title": "From chat", "priority": 1}),
+        json!({"repo": "mcp", "title": "From chat", "priority": 1, "by": "anthropic -> sonnet 5.6"}),
     );
     assert!(!err && text.contains("#1 todo P1 From chat"), "{text}");
     confirm_task(&home_dir, &repo, 1);
     let (err, _) = tool(
         5,
         "update_task",
-        json!({"repo": "mcp", "id": 1, "status": "doing"}),
+        json!({"repo": "mcp", "id": 1, "status": "doing", "author": "anthropic -> sonnet 5.6"}),
     );
     assert!(!err);
     let (_, text) = tool(6, "get_context", json!({"repo": "github.com/owner/mcp"}));
     assert!(text.contains("#1 doing P1 From chat"), "{text}");
-    let (err, text) = tool(7, "update_task", json!({"repo": "mcp", "id": 1}));
+    let (err, text) = tool(
+        7,
+        "update_task",
+        json!({"repo": "mcp", "id": 1, "author": "anthropic -> sonnet 5.6"}),
+    );
     assert!(err && text.contains("nothing to change"));
     assert_eq!(call(8, "nope", json!({}))["error"]["code"], -32601);
 
@@ -1424,7 +1428,7 @@ fn mcp_round_trip() {
         let (err, text) = tool(
             11,
             "claim_task",
-            json!({"repo":"mcp","id":2,"by":"in-chat","minutes":bad}),
+            json!({"repo":"mcp","id":2,"by":"in-chat","author":"anthropic -> sonnet 5.6","minutes":bad}),
         );
         assert!(err && text.contains("minutes must be"), "{text}");
         let (err, text) = tool(11, "get_context", json!({"repo":"mcp","budget":bad}));
@@ -1433,15 +1437,23 @@ fn mcp_round_trip() {
     let (err, text) = tool(
         11,
         "claim_task",
-        json!({"repo":"mcp","id":2,"by":"in-chat","minutes":0}),
+        json!({"repo":"mcp","id":2,"by":"in-chat","author":"anthropic -> sonnet 5.6","minutes":0}),
     );
     assert!(!err && text.contains("for 1 min"), "{text}");
+    let (_, claimed_text) = tool(11, "get_task", json!({"repo":"mcp","id":2}));
+    assert!(
+        claimed_text.contains("(by anthropic -> sonnet 5.6)"),
+        "{claimed_text}"
+    );
     for (name, arguments) in [
         (
             "update_task",
-            json!({"repo":"mcp","id":2,"by":"other","status":"done"}),
+            json!({"repo":"mcp","id":2,"by":"other","author":"anthropic -> sonnet 5.6","status":"done"}),
         ),
-        ("release_task", json!({"repo":"mcp","id":2,"by":"other"})),
+        (
+            "release_task",
+            json!({"repo":"mcp","id":2,"by":"other","author":"anthropic -> sonnet 5.6"}),
+        ),
     ] {
         let (err, text) = tool(12, name, arguments);
         assert!(
@@ -1452,7 +1464,7 @@ fn mcp_round_trip() {
     let (err, _) = tool(
         13,
         "update_task",
-        json!({"repo":"mcp","id":2,"by":"in-chat","status":"done"}),
+        json!({"repo":"mcp","id":2,"by":"in-chat","author":"anthropic -> sonnet 5.6","status":"done"}),
     );
     assert!(!err);
     let (_, text) = tool(14, "ready_tasks", json!({"repo":"mcp"}));
@@ -1463,10 +1475,10 @@ fn mcp_round_trip() {
     let (err, text) = tool(
         15,
         "add_decision",
-        json!({"repo":"mcp","text":dated("Keep one date")}),
+        json!({"repo":"mcp","text":dated("Keep one date"),"by":"anthropic -> sonnet 5.6"}),
     );
     assert!(
-        !err && text.ends_with(": Keep one date [by: user]\n"),
+        !err && text.ends_with(": Keep one date [by: anthropic -> sonnet 5.6]\n"),
         "{text}"
     );
     assert_eq!(text.matches(": ").count(), 2, "{text}");
@@ -1512,12 +1524,12 @@ fn mcp_can_onboard_a_checkout_and_preserve_initial_context_on_retries() {
     assert!(!repo.join("CLAUDE.md").exists());
     let set = call(
         "set_context",
-        json!({"repo":"onboarding", "text":"Verified checkout findings", "if_empty":true}),
+        json!({"repo":"onboarding", "text":"Verified checkout findings", "if_empty":true, "by":"anthropic -> sonnet 5.6"}),
     );
     assert_eq!(set["isError"], false, "{set}");
     let retry = call(
         "set_context",
-        json!({"repo":"onboarding", "text":"Replacement", "if_empty":true}),
+        json!({"repo":"onboarding", "text":"Replacement", "if_empty":true, "by":"anthropic -> sonnet 5.6"}),
     );
     assert_eq!(retry["isError"], true, "{retry}");
     let linked = call("link_repo", json!({"path":repo, "link_agent_files":true}));
@@ -1596,7 +1608,7 @@ fn cli_and_mcp_protect_context_on_replacement() {
             &repo,
             &json!({
                 "jsonrpc":"2.0", "id":1, "method":"tools/call",
-                "params":{"name":"set_context", "arguments":{"text":text}},
+                "params":{"name":"set_context", "arguments":{"text":text, "by":"anthropic -> sonnet 5.6"}},
             }),
         )
         .unwrap()["result"]
@@ -3472,7 +3484,7 @@ fn cli_and_mcp_reject_invalid_task_changes_without_writing() {
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": "update_task", "arguments": {
-                "id": 2, "title": "Changed title", "blocked_by": [4294967297_u64]
+                "id": 2, "title": "Changed title", "blocked_by": [4294967297_u64], "author": "anthropic -> sonnet 5.6"
             } }
         }),
     )
@@ -3814,7 +3826,7 @@ fn mcp_sources_round_trip() {
     let (err, text) = tool(
         "add_source",
         json!({"title": "Meeting notes", "text": "# Notes\n\nWe agreed to ship the beta on Friday.", "kind": "chat",
-               "tags": ["meeting", "beta"], "summary": "Beta ship date", "para": "project"}),
+               "tags": ["meeting", "beta"], "summary": "Beta ship date", "para": "project", "by": "anthropic -> sonnet 5.6"}),
     );
     assert!(!err && text.contains("Added source #1"), "{text}");
     let (err, text) = tool("search_sources", json!({"query": "beta friday"}));
@@ -3826,19 +3838,27 @@ fn mcp_sources_round_trip() {
     assert!(!err && text.contains("ship the beta"), "{text}");
     let (err, text) = tool(
         "update_source",
-        json!({"id": 1, "para": "archive", "add_tags": ["done"], "remove_tags": ["beta"]}),
+        json!({"id": 1, "para": "archive", "add_tags": ["done"], "remove_tags": ["beta"], "by": "google -> Gemini Pro"}),
     );
     assert!(
         !err && text.contains("archive") && text.contains("meeting, done"),
         "{text}"
     );
+    let (err, text) = tool("get_source", json!({"id": 1, "chunk": 1}));
+    assert!(
+        !err && text.contains("updated by google -> Gemini Pro"),
+        "{text}"
+    );
     let (err, text) = tool("list_sources", json!({"para": "archive"}));
     assert!(!err && text.contains("#1"), "{text}");
-    let (err, text) = tool("add_source", json!({"title": "", "text": "x"}));
+    let (err, text) = tool(
+        "add_source",
+        json!({"title": "", "text": "x", "by": "anthropic -> sonnet 5.6"}),
+    );
     assert!(err && text.contains("needs a title"), "{text}");
     let (err, text) = tool(
         "add_source",
-        json!({"title": "T", "text": "x", "original_path": "relative.pdf"}),
+        json!({"title": "T", "text": "x", "original_path": "relative.pdf", "by": "anthropic -> sonnet 5.6"}),
     );
     assert!(err && text.contains("absolute"), "{text}");
     let (err, text) = tool("get_source", json!({"id": 99}));
@@ -5303,7 +5323,7 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
 
     let (err, text) = tool(
         "prepare_task",
-        json!({"id": 2, "scope": "", "acceptance": "x", "decision": "ready"}),
+        json!({"id": 2, "scope": "", "acceptance": "x", "decision": "ready", "by": "anthropic -> sonnet 5.6"}),
     );
     assert!(
         err && text.contains("requires explicit owner confirmation"),
@@ -5311,12 +5331,12 @@ fn prepare_queue_and_mcp_prepare_task_make_tasks_eligible() {
     );
     let (err, text) = tool(
         "prepare_task",
-        json!({"id": 2, "scope": "cli/src", "acceptance": "tests pass", "authorizations": "none needed", "decision": "maybe"}),
+        json!({"id": 2, "scope": "cli/src", "acceptance": "tests pass", "authorizations": "none needed", "decision": "maybe", "by": "anthropic -> sonnet 5.6"}),
     );
     assert!(err && text.contains("ready or hold"), "{text}");
     let (err, text) = tool(
         "prepare_task",
-        json!({"id": 3, "scope": "docs", "acceptance": "reviewed", "inputs": "missing logo", "decision": "hold"}),
+        json!({"id": 3, "scope": "docs", "acceptance": "reviewed", "inputs": "missing logo", "decision": "hold", "by": "anthropic -> sonnet 5.6"}),
     );
     assert!(!err, "{text}");
     let dossier = store.resolve_repo(None, &repo).unwrap();
@@ -5790,13 +5810,19 @@ fn greenfield_mode_cli_mcp_export_and_pack() {
             .contains("0 open, greenfield"),
         "{listed}"
     );
-    let turned_off = call("set_greenfield", json!({"enabled": false}));
+    let turned_off = call(
+        "set_greenfield",
+        json!({"enabled": false, "by": "anthropic -> sonnet 5.6"}),
+    );
     assert_eq!(turned_off["isError"], false, "{turned_off}");
     assert!(
         sb(&home, &repo, &["greenfield"]).contains("greenfield is disabled"),
         "MCP disabled greenfield"
     );
-    let turned_on = call("set_greenfield", json!({"enabled": true}));
+    let turned_on = call(
+        "set_greenfield",
+        json!({"enabled": true, "by": "anthropic -> sonnet 5.6"}),
+    );
     assert_eq!(turned_on["isError"], false, "{turned_on}");
     assert!(
         sb(&home, &repo, &["greenfield"]).contains("greenfield is enabled"),
@@ -5987,4 +6013,36 @@ fn dossier_writes_record_and_display_author_signatures() {
     .unwrap();
     assert_eq!(res["result"]["isError"], false, "{res}");
     assert!(sb(&home, &repo, &["task", "show", "1"]).contains("(by openai -> gpt-6.2-sol)"));
+
+    // CLI `sb task claim --author` separates claim holder from updated_by.
+    let added = sb(&home, &repo, &["task", "add", "Claimable"]);
+    let id: u32 = added
+        .split('#')
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let d = Home { root: home.clone() }
+        .resolve_repo(None, &repo)
+        .unwrap();
+    support::confirm(&h, &d, id);
+    sb(
+        &home,
+        &repo,
+        &[
+            "task",
+            "claim",
+            &id.to_string(),
+            "--by",
+            "docs-agent",
+            "--author",
+            "google -> Gemini Pro",
+        ],
+    );
+    let claimed = d.task(id).unwrap();
+    assert_eq!(claimed.claimed_by.as_deref(), Some("docs-agent"));
+    assert_eq!(claimed.updated_by.as_deref(), Some("google -> Gemini Pro"));
 }

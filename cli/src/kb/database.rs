@@ -32,7 +32,8 @@ const SOURCES_COLUMNS: &str = "
              rev INTEGER NOT NULL DEFAULT 1,
              supersedes INTEGER,
              added_at TEXT NOT NULL,
-             added_by TEXT";
+             added_by TEXT,
+             updated_by TEXT";
 
 /// Refuses a database with the first `sources` schema, whose ids SQLite may give out again, or
 /// with the short text hashes written before 2.0.1. It only reads, so the file stays as it is.
@@ -89,6 +90,7 @@ pub(super) fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
          );"
     ))?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    ensure_source_columns(&conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
         params![SCHEMA_VERSION.to_string()],
@@ -105,6 +107,21 @@ pub(super) fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
         bail!("{} was written by a newer SecondBrain", file.display());
     }
     Ok(Some(conn))
+}
+
+/// Idempotently adds signature columns introduced after the initial `sources` schema.
+fn ensure_source_columns(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sources)")?;
+    let cols: std::collections::HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !cols.contains("added_by") {
+        conn.execute("ALTER TABLE sources ADD COLUMN added_by TEXT", [])?;
+    }
+    if !cols.contains("updated_by") {
+        conn.execute("ALTER TABLE sources ADD COLUMN updated_by TEXT", [])?;
+    }
+    Ok(())
 }
 
 /// Checks the database opens and answers; used by `sb doctor`.

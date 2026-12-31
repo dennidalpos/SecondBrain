@@ -657,14 +657,20 @@ fn title_summary_and_origin_are_checked_like_the_text() {
             reply["result"]["content"][0]["text"].to_string(),
         )
     };
-    let (failed, text) = update(serde_json::json!({"id": 1, "title": token}));
+    let (failed, text) =
+        update(serde_json::json!({"id": 1, "title": token, "by": "anthropic -> sonnet 5.6"}));
     assert!(failed && text.contains("title: github-token"), "{text}");
-    let (failed, text) = update(serde_json::json!({"id": 1, "summary": mail}));
+    let (failed, text) =
+        update(serde_json::json!({"id": 1, "summary": mail, "by": "anthropic -> sonnet 5.6"}));
     assert!(failed && text.contains("summary: email"), "{text}");
+    let (failed, text) = update(serde_json::json!({"id": 1, "by": mail}));
+    assert!(failed && text.contains("by: email"), "{text}");
     assert!(sb(&home, &repo, &["kb", "show", "1"]).contains("Notes"));
     // Only what changes is checked: the kept summary does not block other edits.
-    assert!(!update(serde_json::json!({"id": 2, "para": "archive"})).0);
-    let agreed = serde_json::json!({"id": 1, "summary": mail, "allow_sensitive": true});
+    assert!(
+        !update(serde_json::json!({"id": 2, "para": "archive", "by": "anthropic -> sonnet 5.6"})).0
+    );
+    let agreed = serde_json::json!({"id": 1, "summary": mail, "allow_sensitive": true, "by": "anthropic -> sonnet 5.6"});
     assert!(!update(agreed).0);
 }
 
@@ -734,6 +740,140 @@ fn an_unknown_para_filter_is_refused_without_sources_too() {
 
     add_text(&home, &repo, "Note", "Synthetic note.", &[]);
     assert_eq!(mcp("inbox"), (true, message));
+}
+
+#[test]
+fn kb_migrates_legacy_sources_table_and_tracks_updated_by() {
+    let (home, repo) = setup("legacy-kb");
+    let dir = dossier(&home);
+    let db = dir.join("kb.db");
+    // Seed a legacy pre-6779b16 kb.db without `added_by` or `updated_by`.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+         CREATE TABLE sources (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             kind TEXT NOT NULL,
+             title TEXT NOT NULL,
+             origin TEXT,
+             original_name TEXT,
+             original_rel TEXT,
+             mime TEXT,
+             bytes INTEGER NOT NULL DEFAULT 0,
+             text_hash TEXT NOT NULL,
+             para TEXT NOT NULL,
+             tags TEXT NOT NULL DEFAULT '',
+             summary TEXT NOT NULL DEFAULT '',
+             task_id INTEGER,
+             rev INTEGER NOT NULL DEFAULT 1,
+             supersedes INTEGER,
+             added_at TEXT NOT NULL
+         );
+         CREATE TABLE chunks (
+             id INTEGER PRIMARY KEY,
+             source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+             ord INTEGER NOT NULL,
+             text TEXT NOT NULL,
+             tokens INTEGER NOT NULL
+         );
+         CREATE VIRTUAL TABLE chunks_fts USING fts5(text, title, tags, tokenize = 'unicode61 remove_diacritics 2');",
+    )
+    .unwrap();
+    let hash = "0".repeat(64);
+    conn.execute(
+        "INSERT INTO sources (kind, title, bytes, text_hash, para, added_at) VALUES ('note', 'Legacy', 5, ?1, 'resource', '2026-01-01')",
+        rusqlite::params![hash],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO chunks (id, source_id, ord, text, tokens) VALUES (1, 1, 0, 'hello', 2)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO chunks_fts (rowid, text, title, tags) VALUES (1, 'hello', 'Legacy', '')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    // Export a legacy pack before migration.
+    let legacy_pack = temp("legacy-pack").join("legacy.sbkb");
+    std::fs::copy(&db, &legacy_pack).unwrap();
+    {
+        let p = rusqlite::Connection::open(&legacy_pack).unwrap();
+        p.execute_batch(
+            "CREATE TABLE dossier_files (path TEXT PRIMARY KEY, content TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('pack_format', '1');
+             INSERT INTO meta (key, value) VALUES ('pack_identity', 'example.invalid/acme/legacy-kb');",
+        )
+        .unwrap();
+    }
+
+    // Opening via sb CLI migrates both `added_by` and `updated_by` idempotently.
+    let shown = sb(&home, &repo, &["kb", "show", "1"]);
+    assert!(shown.contains("Legacy"), "{shown}");
+    sb(
+        &home,
+        &repo,
+        &["kb", "move", "1", "area", "--by", "google -> Gemini Pro"],
+    );
+    let shown = sb(&home, &repo, &["kb", "show", "1"]);
+    assert!(shown.contains("updated by google -> Gemini Pro"), "{shown}");
+    sb(
+        &home,
+        &repo,
+        &[
+            "kb",
+            "tag",
+            "1",
+            "--add",
+            "mig",
+            "--by",
+            "openai -> gpt-6.2-sol",
+        ],
+    );
+    let shown = sb(&home, &repo, &["kb", "show", "1"]);
+    assert!(
+        shown.contains("updated by openai -> gpt-6.2-sol"),
+        "{shown}"
+    );
+
+    // Import legacy pack into a fresh dossier succeeds without added_by/updated_by columns.
+    let other_home = temp("legacy-import-home");
+    sb(&other_home, &repo, &["init"]);
+    let imported = sb(
+        &other_home,
+        &repo,
+        &["import", "--pack", legacy_pack.to_str().unwrap()],
+    );
+    assert!(imported.contains("sources: 1 imported"), "{imported}");
+
+    // Pack export refuses sensitive data in `updated_by`.
+    let token = j(&["gh", "p_", "1234567890", "abcdefghijklmnopqrstuvwxyz"]);
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute(
+            "UPDATE sources SET updated_by = ?1 WHERE id = 1",
+            rusqlite::params![token],
+        )
+        .unwrap();
+    }
+    let flagged_pack = temp("flagged-pack").join("flagged.sbkb");
+    let out = sb(
+        &home,
+        &repo,
+        &[
+            "export",
+            "--format",
+            "sqlite",
+            "--out",
+            flagged_pack.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("github-token"), "{out}");
 }
 
 #[test]

@@ -52,6 +52,26 @@ pub fn from_mcp(explicit: Option<&str>, client: Option<&str>) -> String {
         .unwrap_or_else(|| DEFAULT.to_string())
 }
 
+/// Resolves a required author signature for an MCP write: explicit `by`/`author` -> `SB_ACTOR`.
+/// Never falls back silently to `clientInfo.name` or `"user"`.
+pub fn require_mcp(
+    explicit: Option<&str>,
+    field: &str,
+    client: Option<&str>,
+) -> anyhow::Result<String> {
+    explicit
+        .and_then(normalize)
+        .or_else(from_env)
+        .ok_or_else(|| match client.and_then(normalize) {
+            Some(c) => anyhow::anyhow!(
+                "missing or blank '{field}' (MCP client '{c}' does not identify the model): pass your author signature as '<provider> -> <model>' (e.g. 'anthropic -> sonnet 5.6') or set {ENV}"
+            ),
+            None => anyhow::anyhow!(
+                "missing or blank '{field}': pass your author signature as '<provider> -> <model>' (e.g. 'anthropic -> sonnet 5.6') or set {ENV}"
+            ),
+        })
+}
+
 /// Formats the author signature for an unattended `sb run` agent invocation.
 pub fn from_run(agent: &str, model: Option<&str>) -> String {
     let provider = match agent.trim().to_ascii_lowercase().as_str() {
@@ -123,5 +143,24 @@ mod tests {
         assert_eq!(from_run("gemini", Some("default")), "google");
         assert_eq!(from_run("gemini", None), "google");
         assert_eq!(from_run("./my-agent.exe", None), "my-agent");
+    }
+
+    #[test]
+    fn require_mcp_rejects_missing_or_blank_signature() {
+        assert_eq!(
+            require_mcp(Some("google -> Gemini Pro"), "by", Some("antigravity")).unwrap(),
+            "google -> Gemini Pro"
+        );
+        if from_env().is_none() {
+            let err = require_mcp(Some("   "), "by", Some("claude-desktop"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("missing or blank 'by'"), "{err}");
+            assert!(err.contains("claude-desktop"), "{err}");
+            assert!(err.contains("<provider> -> <model>"), "{err}");
+            let err_none = require_mcp(None, "author", None).unwrap_err().to_string();
+            assert!(err_none.contains("missing or blank 'author'"), "{err_none}");
+            assert!(err_none.contains("<provider> -> <model>"), "{err_none}");
+        }
     }
 }

@@ -147,7 +147,7 @@ pub fn handle_session(
             "protocolVersion": protocol,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "secondbrain", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": format!("SecondBrain managed directive version: {version}. Private project context, decisions and tasks. Call get_context at the start of work on a linked repository; pass `repo` (from list_repos) when the server does not run inside that repository. Sign write calls with `by` (or `author` on update_task/release_task) as `<provider> -> <model>` when known (e.g. `anthropic -> sonnet 5.6`). If the user wants to set up a repository with missing or empty context, read get_guide(topic: onboarding). To work through tasks in chat, read get_guide(topic: chat). To coordinate all open tasks with subagents, read get_guide(topic: orchestrate).")
+            "instructions": format!("SecondBrain managed directive version: {version}. Private project context, decisions and tasks. Call get_context at the start of work on a linked repository; pass `repo` (from list_repos) when the server does not run inside that repository. Sign every write call with required `by` (or `author` on claim_task/update_task/release_task) as `<provider> -> <model>` (e.g. `anthropic -> sonnet 5.6`). If the user wants to set up a repository with missing or empty context, read get_guide(topic: onboarding). To work through tasks in chat, read get_guide(topic: chat). To coordinate all open tasks with subagents, read get_guide(topic: orchestrate).")
             })
         }
         "ping" => json!({}),
@@ -204,7 +204,7 @@ fn negotiates_only_implemented_revisions() {
 
 #[cfg(test)]
 #[test]
-fn session_captures_client_info_as_fallback_author() {
+fn session_requires_explicit_author_instead_of_client_info() {
     let root = crate::temp::folder("mcp", "session-actor");
     let home = Home {
         root: root.join("home"),
@@ -234,9 +234,9 @@ fn session_captures_client_info_as_fallback_author() {
             .contains("<provider> -> <model>")
     );
 
-    // Omitting `by` falls back to `clientInfo.name` (when SB_ACTOR is unset).
+    // Omitting `by` must fail with an actionable error instead of falling back to clientInfo.name.
     if std::env::var_os(crate::actor::ENV).is_none() {
-        handle_session(
+        let missing = handle_session(
             &home,
             &root,
             &json!({
@@ -245,24 +245,48 @@ fn session_captures_client_info_as_fallback_author() {
                 "method": "tools/call",
                 "params": {
                     "name": "add_task",
-                    "arguments": {"repo": "local/actor-demo", "title": "Fallback signed"}
+                    "arguments": {"repo": "local/actor-demo", "title": "Unsigned"}
                 }
             }),
             &mut session,
         )
         .unwrap();
-        let t1 = d.task(1).unwrap();
-        assert_eq!(t1.created_by.as_deref(), Some("claude-desktop"));
-        assert_eq!(t1.updated_by.as_deref(), Some("claude-desktop"));
+        assert_eq!(missing["result"]["isError"], true, "{missing}");
+        let msg = missing["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains("claude-desktop"), "{msg}");
+        assert!(msg.contains("<provider> -> <model>"), "{msg}");
     }
 
-    // Explicit `by` overrides clientInfo.
+    // Explicit `by` succeeds and records the signature.
     handle_session(
         &home,
         &root,
         &json!({
             "jsonrpc": "2.0",
             "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "add_task",
+                "arguments": {
+                    "repo": "local/actor-demo",
+                    "title": "Explicitly signed",
+                    "by": "anthropic -> sonnet 5.6"
+                }
+            }
+        }),
+        &mut session,
+    )
+    .unwrap();
+    let t1 = d.task(1).unwrap();
+    assert_eq!(t1.created_by.as_deref(), Some("anthropic -> sonnet 5.6"));
+    assert_eq!(t1.updated_by.as_deref(), Some("anthropic -> sonnet 5.6"));
+
+    handle_session(
+        &home,
+        &root,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
             "method": "tools/call",
             "params": {
                 "name": "add_decision",
@@ -518,7 +542,7 @@ fn tools() -> Vec<Value> {
                 "needs_user": {"type": "boolean", "description": "True when a person must act or decide."},
                 "by": {"type": "string", "description": BY_DESC}
             }),
-            &["title"],
+            &["title", "by"],
         ),
         tool(
             "add_finding",
@@ -531,7 +555,7 @@ fn tools() -> Vec<Value> {
                 "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole."},
                 "by": {"type": "string", "description": BY_DESC}
             }),
-            &["title"],
+            &["title", "by"],
         ),
         tool(
             "list_findings",
@@ -557,13 +581,13 @@ fn tools() -> Vec<Value> {
                 "stops": {"type": "string", "enum": findings::STOP_VALUES, "description": "Why the work cannot go on without it."},
                 "by": {"type": "string", "description": BY_DESC}
             }),
-            &["id"],
+            &["id", "by"],
         ),
         tool(
             "drop_finding",
             "Discard a finding: it leaves the default list and stays readable with all.",
             json!({"repo": repo_prop(), "id": {"type": "integer", "description": "Finding number."}, "by": {"type": "string", "description": BY_DESC}}),
-            &["id"],
+            &["id", "by"],
         ),
         tool(
             "start_round",
@@ -594,9 +618,10 @@ fn tools() -> Vec<Value> {
                 "repo": repo_prop(),
                 "id": {"type": "integer", "description": "Task number."},
                 "by": {"type": "string", "description": "Who claims it, for example the agent name."},
+                "author": {"type": "string", "description": BY_DESC},
                 "minutes": {"type": "integer", "minimum": 1, "description": "Lease length; 30 by default."}
             }),
-            &["id", "by"],
+            &["id", "by", "author"],
         ),
         tool(
             "release_task",
@@ -607,7 +632,7 @@ fn tools() -> Vec<Value> {
                 "by": {"type": "string", "description": "If set, release only if this holder still owns the active claim."},
                 "author": {"type": "string", "description": BY_DESC}
             }),
-            &["id"],
+            &["id", "author"],
         ),
         tool(
             "update_task",
@@ -624,7 +649,7 @@ fn tools() -> Vec<Value> {
                 "body": {"type": "string", "description": "New Markdown description and acceptance criteria."},
                 "blocked_by": {"type": "array", "items": {"type": "integer"}, "description": "Ids of tasks that must be done first; an empty list clears."}
             }),
-            &["id"],
+            &["id", "author"],
         ),
         tool(
             "prepare_queue",
@@ -651,19 +676,19 @@ fn tools() -> Vec<Value> {
                 "decision": {"type": "string", "enum": ["ready", "hold"], "description": "ready if the agent has everything, hold if a person must still act."},
                 "by": {"type": "string", "description": BY_DESC}
             }),
-            &["id", "scope", "acceptance", "decision"],
+            &["id", "scope", "acceptance", "decision", "by"],
         ),
         tool(
             "add_decision",
             "Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one.",
             json!({"repo": repo_prop(), "text": {"type": "string", "description": "The decision and its reason on one line."}, "by": {"type": "string", "description": BY_DESC}}),
-            &["text"],
+            &["text", "by"],
         ),
         tool(
             "set_context",
             "Replace the repository's current-state notes (keep them short).",
             json!({"repo": repo_prop(), "text": {"type": "string", "description": "Non-blank current-state notes in Markdown."}, "if_empty": {"type": "boolean", "description": "Save initial context only if the dossier still has no context."}, "by": {"type": "string", "description": BY_DESC}}),
-            &["text"],
+            &["text", "by"],
         ),
         tool(
             "get_guide",
@@ -681,7 +706,7 @@ fn tools() -> Vec<Value> {
             "set_repo_rules",
             "Replace the repository's own rules (kept in the private dossier, not in the repository).",
             json!({"repo": repo_prop(), "text": {"type": "string", "description": "Markdown rules that replace the repository's own rules."}, "by": {"type": "string", "description": BY_DESC}}),
-            &["text"],
+            &["text", "by"],
         ),
         tool(
             "set_greenfield",
@@ -691,7 +716,7 @@ fn tools() -> Vec<Value> {
                 "enabled": {"type": "boolean", "description": "True to enable greenfield mode (pause new migrations), false to disable it."},
                 "by": {"type": "string", "description": BY_DESC}
             }),
-            &["enabled"],
+            &["enabled", "by"],
         ),
         tool(
             "list_skills",
@@ -728,7 +753,7 @@ fn tools() -> Vec<Value> {
                 "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data."},
                 "by": {"type": "string", "description": BY_DESC}
             }),
-            &["title", "text"],
+            &["title", "text", "by"],
         ),
         tool(
             "list_sources",
@@ -775,9 +800,10 @@ fn tools() -> Vec<Value> {
                 "add_tags": {"type": "array", "items": {"type": "string"}, "description": "Tags to add."},
                 "remove_tags": {"type": "array", "items": {"type": "string"}, "description": "Tags to remove."},
                 "task_id": {"type": "integer", "description": "Task this source belongs to; 0 clears the link."},
-                "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep a title or summary that looks like secrets or personal data."}
+                "allow_sensitive": {"type": "boolean", "description": "Set only after the user agreed to keep a title or summary that looks like secrets or personal data."},
+                "by": {"type": "string", "description": BY_DESC}
             }),
-            &["id"],
+            &["id", "by"],
         ),
     ]
 }
@@ -819,42 +845,51 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("get_task", r#"{"id": 7, "repo": "sample-project"}"#),
     (
         "add_task",
-        r#"{"title": "Fix the login redirect", "repo": "sample-project"}"#,
+        r#"{"title": "Fix the login redirect", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_task.body",
-        r#"{"title": "Fix the login redirect", "body": "Preserve the requested return URL"}"#,
+        r#"{"title": "Fix the login redirect", "body": "Preserve the requested return URL", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_task.priority",
-        r#"{"title": "Fix the login redirect", "priority": 2}"#,
+        r#"{"title": "Fix the login redirect", "priority": 2, "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_task.needs_user",
-        r#"{"title": "Fix the login redirect", "needs_user": true}"#,
+        r#"{"title": "Fix the login redirect", "needs_user": true, "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_finding",
-        r#"{"title": "The login page logs a warning", "repo": "sample-project"}"#,
+        r#"{"title": "The login page logs a warning", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_finding.body",
-        r#"{"title": "The login page logs a warning", "body": "Seen in the console after a redirect"}"#,
+        r#"{"title": "The login page logs a warning", "body": "Seen in the console after a redirect", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_finding.found_in",
-        r#"{"title": "The login page logs a warning", "found_in": 7}"#,
+        r#"{"title": "The login page logs a warning", "found_in": 7, "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_finding.stops",
-        r#"{"title": "The build fails on Linux", "stops": "build"}"#,
+        r#"{"title": "The build fails on Linux", "stops": "build", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     ("list_findings", r#"{"repo": "sample-project"}"#),
     ("list_findings.all", r#"{"all": true}"#),
     ("get_finding", r#"{"id": 9, "repo": "sample-project"}"#),
-    ("promote_finding", r#"{"id": 9, "repo": "sample-project"}"#),
-    ("promote_finding.stops", r#"{"id": 9, "stops": "build"}"#),
-    ("drop_finding", r#"{"id": 9, "repo": "sample-project"}"#),
+    (
+        "promote_finding",
+        r#"{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "promote_finding.stops",
+        r#"{"id": 9, "stops": "build", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "drop_finding",
+        r#"{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
     (
         "start_round",
         r#"{"goal": "Publish the release", "repo": "sample-project"}"#,
@@ -867,90 +902,102 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("ready_tasks", r#"{"repo": "sample-project"}"#),
     (
         "claim_task",
-        r#"{"id": 7, "by": "docs-agent", "repo": "sample-project"}"#,
+        r#"{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6", "repo": "sample-project"}"#,
     ),
     (
         "claim_task.minutes",
-        r#"{"id": 7, "by": "docs-agent", "minutes": 15}"#,
+        r#"{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6", "minutes": 15}"#,
     ),
-    ("release_task", r#"{"id": 7, "repo": "sample-project"}"#),
-    ("release_task.by", r#"{"id": 7, "by": "docs-agent"}"#),
+    (
+        "release_task",
+        r#"{"id": 7, "repo": "sample-project", "author": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "release_task.by",
+        r#"{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6"}"#,
+    ),
     (
         "update_task",
-        r#"{"id": 7, "repo": "sample-project", "status": "done"}"#,
+        r#"{"id": 7, "repo": "sample-project", "status": "done", "author": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "update_task.by",
-        r#"{"id": 7, "status": "done", "by": "docs-agent"}"#,
+        r#"{"id": 7, "status": "done", "by": "docs-agent", "author": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "update_task.title",
-        r#"{"id": 7, "title": "Fix the login redirect"}"#,
+        r#"{"id": 7, "title": "Fix the login redirect", "author": "anthropic -> sonnet 5.6"}"#,
     ),
-    ("update_task.priority", r#"{"id": 7, "priority": 2}"#),
-    ("update_task.needs_user", r#"{"id": 7, "needs_user": true}"#),
+    (
+        "update_task.priority",
+        r#"{"id": 7, "priority": 2, "author": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "update_task.needs_user",
+        r#"{"id": 7, "needs_user": true, "author": "anthropic -> sonnet 5.6"}"#,
+    ),
     (
         "update_task.body",
-        r#"{"id": 7, "body": "Preserve the requested return URL"}"#,
+        r#"{"id": 7, "body": "Preserve the requested return URL", "author": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "update_task.blocked_by",
-        r#"{"id": 7, "blocked_by": [3, 5]}"#,
+        r#"{"id": 7, "blocked_by": [3, 5], "author": "anthropic -> sonnet 5.6"}"#,
     ),
     ("prepare_queue", r#"{"repo": "sample-project"}"#),
     (
         "prepare_task",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.repo",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "repo": "sample-project"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.checks",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "checks": "cargo test"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "checks": "cargo test", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.commands",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "commands": "cargo, git"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "commands": "cargo, git", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.inputs",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.decisions",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "decisions": "keep the public API"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "decisions": "keep the public API", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.authorizations",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "authorizations": "push approved"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "authorizations": "push approved", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.confirmed",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.allow_commit",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "prepare_task.revision",
-        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}"#,
+        r#"{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_decision",
-        r#"{"text": "Use SQLite for a local index.", "repo": "sample-project"}"#,
+        r#"{"text": "Use SQLite for a local index.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "set_context",
-        r#"{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}"#,
+        r#"{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true, "by": "anthropic -> sonnet 5.6"}"#,
     ),
     ("get_guide", r#"{"topic": "chat"}"#),
     ("get_rules", r#"{"repo": "sample-project"}"#),
     (
         "set_repo_rules",
-        r#"{"text": "Run cargo test before committing.", "repo": "sample-project"}"#,
+        r#"{"text": "Run cargo test before committing.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_task.by",
@@ -967,6 +1014,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "drop_finding.by",
         r#"{"id": 9, "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
+        "claim_task.author",
+        r#"{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "release_task.author",
@@ -1001,8 +1052,12 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{"title": "Contract", "text": "x", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
+        "update_source.by",
+        r#"{"id": 7, "para": "archive", "by": "anthropic -> sonnet 5.6"}"#,
+    ),
+    (
         "set_greenfield",
-        r#"{"enabled": true, "repo": "sample-project"}"#,
+        r#"{"enabled": true, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     ("list_skills", "{}"),
     ("get_skill", r#"{"name": "review-checklist"}"#),
@@ -1012,39 +1067,39 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "add_source",
-        r##"{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}"##,
+        r##"{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"##,
     ),
     (
         "add_source.kind",
-        r#"{"title": "Contract", "text": "x", "kind": "file"}"#,
+        r#"{"title": "Contract", "text": "x", "kind": "file", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_source.origin",
-        r#"{"title": "Pricing", "text": "x", "origin": "https://example.invalid/pricing"}"#,
+        r#"{"title": "Pricing", "text": "x", "origin": "https://example.invalid/pricing", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_source.original_path",
-        r#"{"title": "Contract", "text": "x", "original_path": "/home/user/contract.pdf"}"#,
+        r#"{"title": "Contract", "text": "x", "original_path": "/home/user/contract.pdf", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_source.para",
-        r#"{"title": "Contract", "text": "x", "para": "area"}"#,
+        r#"{"title": "Contract", "text": "x", "para": "area", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_source.tags",
-        r#"{"title": "Contract", "text": "x", "tags": ["contract", "2026"]}"#,
+        r#"{"title": "Contract", "text": "x", "tags": ["contract", "2026"], "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_source.summary",
-        r#"{"title": "Contract", "text": "x", "summary": "Renewal due in March"}"#,
+        r#"{"title": "Contract", "text": "x", "summary": "Renewal due in March", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_source.task_id",
-        r#"{"title": "Contract", "text": "x", "task_id": 7}"#,
+        r#"{"title": "Contract", "text": "x", "task_id": 7, "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "add_source.allow_sensitive",
-        r#"{"title": "Contract", "text": "x", "allow_sensitive": true}"#,
+        r#"{"title": "Contract", "text": "x", "allow_sensitive": true, "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "list_sources",
@@ -1071,28 +1126,31 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "update_source",
-        r#"{"id": 7, "para": "archive", "add_tags": ["done"]}"#,
+        r#"{"id": 7, "para": "archive", "add_tags": ["done"], "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "update_source.title",
-        r#"{"id": 7, "title": "Supplier contract 2026 (signed)"}"#,
+        r#"{"id": 7, "title": "Supplier contract 2026 (signed)", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "update_source.summary",
-        r#"{"id": 7, "summary": "Renewal due in March"}"#,
+        r#"{"id": 7, "summary": "Renewal due in March", "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "update_source.remove_tags",
-        r#"{"id": 7, "remove_tags": ["draft"]}"#,
+        r#"{"id": 7, "remove_tags": ["draft"], "by": "anthropic -> sonnet 5.6"}"#,
     ),
-    ("update_source.task_id", r#"{"id": 7, "task_id": 0}"#),
+    (
+        "update_source.task_id",
+        r#"{"id": 7, "task_id": 0, "by": "anthropic -> sonnet 5.6"}"#,
+    ),
     (
         "update_source.allow_sensitive",
-        r#"{"id": 7, "summary": "Contact: the supplier", "allow_sensitive": true}"#,
+        r#"{"id": 7, "summary": "Contact: the supplier", "allow_sensitive": true, "by": "anthropic -> sonnet 5.6"}"#,
     ),
     (
         "update_source.repo",
-        r#"{"id": 7, "repo": "sample-project"}"#,
+        r#"{"id": 7, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}"#,
     ),
 ];
 
@@ -1310,8 +1368,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
                 }
                 None => None,
             };
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             let added = kb::add(
                 home,
                 &d,
@@ -1368,6 +1429,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         }
         "update_source" => {
             let d = home.resolve_repo(repo, cwd)?;
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             let s = kb::update(
                 &d,
                 source_id()?,
@@ -1378,6 +1444,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
                     add_tags: str_list("add_tags")?,
                     remove_tags: str_list("remove_tags")?,
                     task: opt_u32("task_id")?,
+                    by: Some(actor),
                     allow_sensitive: opt_bool("allow_sensitive")?.unwrap_or(false),
                 },
             )?;
@@ -1470,8 +1537,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
                 allow_commit: commit.unwrap_or(false),
                 accept: String::new(),
             };
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             crate::prepare::save_by(&d, id_arg()?, &answers, ready, revision.as_deref(), &actor)
         }
         "get_task" => Ok(ops::task_text(
@@ -1482,8 +1552,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
             let body = opt_str("body")?.unwrap_or_default();
             let priority = priority_arg()?;
             let needs_user = opt_bool("needs_user")?.unwrap_or(false);
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             let (t, stored) = d.create_task(&str_arg("title")?, |task| {
                 task.body = body.trim().to_string();
                 task.priority = priority;
@@ -1496,8 +1569,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         }
         "add_finding" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             let finding = d.add_finding(
                 &str_arg("title")?,
                 &findings::Details {
@@ -1519,16 +1595,22 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         )),
         "promote_finding" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             let (t, joined) =
                 d.promote_finding_by(id_arg()?, opt_str("stops")?.as_deref(), &actor)?;
             Ok(findings::promoted_text(&t, joined, d.round()?.is_some()))
         }
         "drop_finding" => {
             let d = home.resolve_task_repo(repo, cwd)?;
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             Ok(format!(
                 "Dropped {}\n",
                 findings::summary(&d.drop_finding_by(id_arg()?, &actor)?)
@@ -1555,7 +1637,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
             let holder = holder_arg()?;
             let author = opt_str("author")?;
             let actor =
-                crate::actor::from_mcp(author.as_deref().or(holder), session.client.as_deref());
+                crate::actor::require_mcp(author.as_deref(), "author", session.client.as_deref())?;
             let text_arg = |name| {
                 if args[name].is_null() {
                     Ok(None)
@@ -1625,7 +1707,12 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         "claim_task" => {
             let d = home.resolve_task_repo(repo, cwd)?;
             let minutes = u64::from(opt_u32("minutes")?.unwrap_or(30).max(1));
-            let t = d.claim_task(id_arg()?, &str_arg("by")?, minutes)?;
+            let actor = crate::actor::require_mcp(
+                opt_str("author")?.as_deref(),
+                "author",
+                session.client.as_deref(),
+            )?;
+            let t = d.claim_task_with_actor(id_arg()?, &str_arg("by")?, &actor, minutes)?;
             let mut out = format!("Claimed {} for {minutes} min\n", t.summary());
             crate::checkpoint::after_task(&d, crate::checkpoint::location(cwd, repo), &t, &mut out);
             Ok(out)
@@ -1635,15 +1722,18 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
             let holder = holder_arg()?;
             let author = opt_str("author")?;
             let actor =
-                crate::actor::from_mcp(author.as_deref().or(holder), session.client.as_deref());
+                crate::actor::require_mcp(author.as_deref(), "author", session.client.as_deref())?;
             let t = d.release_task_with_actor(id_arg()?, holder, &actor)?;
             let mut out = format!("Released {}\n", t.summary());
             crate::checkpoint::after_task(&d, crate::checkpoint::location(cwd, repo), &t, &mut out);
             Ok(out)
         }
         "add_decision" => {
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             Ok(format!(
                 "Recorded {}\n",
                 home.resolve_repo(repo, cwd)?
@@ -1653,8 +1743,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         "set_context" => {
             let dossier = home.resolve_repo(repo, cwd)?;
             let text = str_arg("text")?;
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             match args.get("if_empty") {
                 None | Some(Value::Bool(false)) => {
                     dossier.set_context_by(&text, &actor)?;
@@ -1680,8 +1773,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         }
         "set_repo_rules" => {
             let d = home.resolve_repo(repo, cwd)?;
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             d.set_rules_by(&str_arg("text")?, &actor)?;
             Ok(format!("Rules of {} replaced.\n", d.meta.identity))
         }
@@ -1691,8 +1787,11 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
                 Some(Value::Bool(v)) => *v,
                 _ => bail!("enabled must be a boolean"),
             };
-            let actor =
-                crate::actor::from_mcp(opt_str("by")?.as_deref(), session.client.as_deref());
+            let actor = crate::actor::require_mcp(
+                opt_str("by")?.as_deref(),
+                "by",
+                session.client.as_deref(),
+            )?;
             ops::set_greenfield_by(&d, enabled, &actor)
         }
         "list_skills" => {

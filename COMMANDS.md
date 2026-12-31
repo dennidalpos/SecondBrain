@@ -147,10 +147,12 @@ Without a terminal, a built-in agent needs a model and one of `--task`, `--limit
 | `sb kb move` | Move a source to another PARA group | `sb kb move 7 archive` |
 | ↳ `<ID>` | Source number (required) | `sb kb move 7 archive` |
 | ↳ `<PARA>` | project, area, resource or archive (required) | `sb kb move 7 archive` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb kb move 7 archive --by "anthropic -> sonnet 5.6"` |
 | `sb kb tag` | Add or remove tags on a source | `sb kb tag 7 --add contract,2026` |
 | ↳ `<ID>` | Source number (required) | `sb kb tag 7 --add contract,2026` |
 | ↳ `--add <ADD>` | Tags to add, comma separated | `sb kb tag 7 --add contract,2026` |
 | ↳ `--remove <REMOVE>` | Tags to remove, comma separated | `sb kb tag 7 --remove contract,2026` |
+| ↳ `--by <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb kb tag 7 --by "anthropic -> sonnet 5.6" --add contract,2026` |
 | `sb kb rm` | Delete a source and its chunks (the original file is never deleted) | `sb kb rm 7` |
 | ↳ `<ID>` | Source number (required) | `sb kb rm 7` |
 | `sb kb stats` | Counts per PARA group, size, and originals without a source | `sb kb stats` |
@@ -188,6 +190,7 @@ The caller extracts the text (an agent in a desktop app, a plugin or connector, 
 | `sb task claim` | Take a ready task for a while (the lease runs out after --minutes) | `sb task claim 7 --by docs-agent` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task claim 7 --by docs-agent` |
 | ↳ `--by <BY>` | Who takes it (an agent or a person) (required) | `sb task claim 7 --by docs-agent` |
+| ↳ `--author <ACTOR>` | Author signature for this write (AI agents: '<provider> -> <model>', e.g. 'anthropic -> sonnet 5.6') | `sb task claim 7 --by docs-agent --author "anthropic -> sonnet 5.6"` |
 | ↳ `--minutes <MINUTES>` | Minutes before the task claim expires (default: 30) | `sb task claim 7 --by docs-agent --minutes 15` |
 | `sb task release` | Give a claimed task back | `sb task release 7` |
 | ↳ `<ID>` | Task number in the repository (required) | `sb task release 7` |
@@ -365,35 +368,35 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | `get_task` | Show one task with its full description | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
 | ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project"}` |
-| `add_task` | Create a task | `{"title": "Fix the login redirect", "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "Fix the login redirect", "repo": "sample-project"}` |
-| ↳ `title` | Task title (required) | `{"title": "Fix the login redirect", "repo": "sample-project"}` |
-| ↳ `body` | Markdown description and acceptance criteria | `{"title": "Fix the login redirect", "body": "Preserve the requested return URL"}` |
-| ↳ `priority` | Priority from 1 (highest) to 4 | `{"title": "Fix the login redirect", "priority": 2}` |
-| ↳ `needs_user` | True when a person must act or decide | `{"title": "Fix the login redirect", "needs_user": true}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"title": "Fix the login redirect", "by": "anthropic -> sonnet 5.6"}` |
-| `add_finding` | Store a problem seen along the way that nobody asked to solve now. It is not a task and does not show in task lists | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
-| ↳ `title` | Short title (required) | `{"title": "The login page logs a warning", "repo": "sample-project"}` |
-| ↳ `body` | What was seen and the evidence | `{"title": "The login page logs a warning", "body": "Seen in the console after a redirect"}` |
-| ↳ `found_in` | Task it was seen in | `{"title": "The login page logs a warning", "found_in": 7}` |
-| ↳ `stops` | Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole (task, build, data, security) | `{"title": "The build fails on Linux", "stops": "build"}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"title": "The login page logs a warning", "by": "anthropic -> sonnet 5.6"}` |
+| `add_task` | Create a task | `{"title": "Fix the login redirect", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "Fix the login redirect", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `title` | Task title (required) | `{"title": "Fix the login redirect", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `body` | Markdown description and acceptance criteria | `{"title": "Fix the login redirect", "body": "Preserve the requested return URL", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `priority` | Priority from 1 (highest) to 4 | `{"title": "Fix the login redirect", "priority": 2, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `needs_user` | True when a person must act or decide | `{"title": "Fix the login redirect", "needs_user": true, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"title": "Fix the login redirect", "by": "anthropic -> sonnet 5.6"}` |
+| `add_finding` | Store a problem seen along the way that nobody asked to solve now. It is not a task and does not show in task lists | `{"title": "The login page logs a warning", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "The login page logs a warning", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `title` | Short title (required) | `{"title": "The login page logs a warning", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `body` | What was seen and the evidence | `{"title": "The login page logs a warning", "body": "Seen in the console after a redirect", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `found_in` | Task it was seen in | `{"title": "The login page logs a warning", "found_in": 7, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `stops` | Only when the work cannot go on without it: the task cannot be completed, the build is broken, data is lost, or this round introduced a security hole (task, build, data, security) | `{"title": "The build fails on Linux", "stops": "build", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"title": "The login page logs a warning", "by": "anthropic -> sonnet 5.6"}` |
 | `list_findings` | List the stored findings. Consult them when a problem comes up; do not work on them unless the owner asks | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
 | ↳ `all` | Include dropped findings | `{"all": true}` |
 | `get_finding` | Show one finding with its evidence | `{"id": 9, "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
 | ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
-| `promote_finding` | Make a finding a task, when the owner decided it or it stops the work. In an open round only one that stops the work joins the round | `{"id": 9, "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
-| ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
-| ↳ `stops` | Why the work cannot go on without it (task, build, data, security) | `{"id": 9, "stops": "build"}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 9, "by": "anthropic -> sonnet 5.6"}` |
-| `drop_finding` | Discard a finding: it leaves the default list and stays readable with all | `{"id": 9, "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project"}` |
-| ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project"}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 9, "by": "anthropic -> sonnet 5.6"}` |
+| `promote_finding` | Make a finding a task, when the owner decided it or it stops the work. In an open round only one that stops the work joins the round | `{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `stops` | Why the work cannot go on without it (task, build, data, security) | `{"id": 9, "stops": "build", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"id": 9, "by": "anthropic -> sonnet 5.6"}` |
+| `drop_finding` | Discard a finding: it leaves the default list and stays readable with all | `{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `id` | Finding number (required) | `{"id": 9, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"id": 9, "by": "anthropic -> sonnet 5.6"}` |
 | `start_round` | Open a round of orchestrate after the owner's go-ahead: its list of tasks is closed, and until close_round every new task is stored as a finding | `{"goal": "Publish the release", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"goal": "Publish the release", "repo": "sample-project"}` |
 | ↳ `goal` | Goal of the round in the owner's words, one sentence (required) | `{"goal": "Publish the release", "repo": "sample-project"}` |
@@ -402,84 +405,85 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
 | `ready_tasks` | List the tasks that can start now: todo, unblocked by other tasks, not claimed, not waiting on a person | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
-| `claim_task` | Take a ready task so no other agent works on it; the claim expires after `minutes`. Fails if the task is not ready | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
-| ↳ `id` | Task number (required) | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
-| ↳ `by` | Who claims it, for example the agent name (required) | `{"id": 7, "by": "docs-agent", "repo": "sample-project"}` |
-| ↳ `minutes` | Lease length; 30 by default | `{"id": 7, "by": "docs-agent", "minutes": 15}` |
-| `release_task` | Give a claimed task back (it becomes todo again) | `{"id": 7, "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
-| ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project"}` |
-| ↳ `by` | If set, release only if this holder still owns the active claim | `{"id": 7, "by": "docs-agent"}` |
-| ↳ `author` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 7, "author": "anthropic -> sonnet 5.6"}` |
-| `update_task` | Change a task's status, title, priority, needs_user flag, body or blockers | `{"id": 7, "repo": "sample-project", "status": "done"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project", "status": "done"}` |
-| ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project", "status": "done"}` |
-| ↳ `by` | If set, update only if this holder still owns the active claim | `{"id": 7, "status": "done", "by": "docs-agent"}` |
-| ↳ `author` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 7, "status": "done", "author": "anthropic -> sonnet 5.6"}` |
-| ↳ `status` | New status (todo, doing, blocked, done) | `{"id": 7, "repo": "sample-project", "status": "done"}` |
-| ↳ `title` | New title | `{"id": 7, "title": "Fix the login redirect"}` |
-| ↳ `priority` | New priority from 1 (highest) to 4 | `{"id": 7, "priority": 2}` |
-| ↳ `needs_user` | True when a person must act or decide | `{"id": 7, "needs_user": true}` |
-| ↳ `body` | New Markdown description and acceptance criteria | `{"id": 7, "body": "Preserve the requested return URL"}` |
-| ↳ `blocked_by` | Ids of tasks that must be done first; an empty list clears | `{"id": 7, "blocked_by": [3, 5]}` |
+| `claim_task` | Take a ready task so no other agent works on it; the claim expires after `minutes`. Fails if the task is not ready | `{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6", "repo": "sample-project"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6", "repo": "sample-project"}` |
+| ↳ `id` | Task number (required) | `{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6", "repo": "sample-project"}` |
+| ↳ `by` | Who claims it, for example the agent name (required) | `{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6", "repo": "sample-project"}` |
+| ↳ `author` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `minutes` | Lease length; 30 by default | `{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6", "minutes": 15}` |
+| `release_task` | Give a claimed task back (it becomes todo again) | `{"id": 7, "repo": "sample-project", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | If set, release only if this holder still owns the active claim | `{"id": 7, "by": "docs-agent", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `author` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"id": 7, "author": "anthropic -> sonnet 5.6"}` |
+| `update_task` | Change a task's status, title, priority, needs_user flag, body or blockers | `{"id": 7, "repo": "sample-project", "status": "done", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project", "status": "done", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `id` | Task number (required) | `{"id": 7, "repo": "sample-project", "status": "done", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | If set, update only if this holder still owns the active claim | `{"id": 7, "status": "done", "by": "docs-agent", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `author` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"id": 7, "status": "done", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `status` | New status (todo, doing, blocked, done) | `{"id": 7, "repo": "sample-project", "status": "done", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `title` | New title | `{"id": 7, "title": "Fix the login redirect", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `priority` | New priority from 1 (highest) to 4 | `{"id": 7, "priority": 2, "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `needs_user` | True when a person must act or decide | `{"id": 7, "needs_user": true, "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `body` | New Markdown description and acceptance criteria | `{"id": 7, "body": "Preserve the requested return URL", "author": "anthropic -> sonnet 5.6"}` |
+| ↳ `blocked_by` | Ids of tasks that must be done first; an empty list clears | `{"id": 7, "blocked_by": [3, 5], "author": "anthropic -> sonnet 5.6"}` |
 | `prepare_queue` | List tasks waiting for an interview or owner input. Use the client's structured question tool and wait for every required answer before saving as ready | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
-| `prepare_task` | Save a task handoff. Ready requires explicit answers for every category, owner confirmation, and the interview revision from get_task. Use hold for unresolved questions. The acceptance command cannot be set here | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "repo": "sample-project"}` |
-| ↳ `id` | Task number (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `scope` | Files or areas in scope (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `acceptance` | Result and acceptance criteria (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `checks` | Checks to run before the task counts as done | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "checks": "cargo test"}` |
-| ↳ `commands` | Programs the agent may run without asking, comma separated | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "commands": "cargo, git"}` |
-| ↳ `inputs` | Inputs or access needed; note what is missing | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing"}` |
-| ↳ `decisions` | Decisions or constraints; note open ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "decisions": "keep the public API"}` |
-| ↳ `authorizations` | Approvals given before the run (push, installs, network, deletions, accounts); note missing ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "authorizations": "push approved"}` |
-| ↳ `confirmed` | Required for ready. True only after the owner has confirmed the scope, all answers and required authorizations | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
-| ↳ `allow_commit` | Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef"}` |
-| ↳ `revision` | Interview revision from get_task before asking the owner. Required for ready | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef"}` |
-| ↳ `decision` | ready if the agent has everything, hold if a person must still act (ready, hold) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold"}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
-| `add_decision` | Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
-| ↳ `text` | The decision and its reason on one line (required) | `{"text": "Use SQLite for a local index.", "repo": "sample-project"}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"text": "Use SQLite for a local index.", "by": "anthropic -> sonnet 5.6"}` |
-| `set_context` | Replace the repository's current-state notes (keep them short) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
-| ↳ `text` | Non-blank current-state notes in Markdown (required) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
-| ↳ `if_empty` | Save initial context only if the dossier still has no context | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"text": "The API starts in src/main.rs.", "by": "anthropic -> sonnet 5.6"}` |
+| `prepare_task` | Save a task handoff. Ready requires explicit answers for every category, owner confirmation, and the interview revision from get_task. Use hold for unresolved questions. The acceptance command cannot be set here | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `id` | Task number (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `scope` | Files or areas in scope (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `acceptance` | Result and acceptance criteria (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `checks` | Checks to run before the task counts as done | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "checks": "cargo test", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `commands` | Programs the agent may run without asking, comma separated | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "commands": "cargo, git", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `inputs` | Inputs or access needed; note what is missing | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "inputs": "staging token missing", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `decisions` | Decisions or constraints; note open ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "decisions": "keep the public API", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `authorizations` | Approvals given before the run (push, installs, network, deletions, accounts); note missing ones | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "authorizations": "push approved", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `confirmed` | Required for ready. True only after the owner has confirmed the scope, all answers and required authorizations | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `allow_commit` | Required for ready. True only if the owner expressly authorizes sb run to create local commits for this task on its runner branch | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": true, "revision": "v1-0123456789abcdef", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `revision` | Interview revision from get_task before asking the owner. Required for ready | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "checks": "cargo test", "commands": "cargo", "inputs": "none missing", "decisions": "keep the public API", "authorizations": "none needed", "decision": "ready", "confirmed": true, "allow_commit": false, "revision": "v1-0123456789abcdef", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `decision` | ready if the agent has everything, hold if a person must still act (ready, hold) (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"id": 7, "scope": "cli/src", "acceptance": "tests pass", "decision": "hold", "by": "anthropic -> sonnet 5.6"}` |
+| `add_decision` | Record a durable decision as one dated line. sb adds the current UTC date, so do not start the text with one | `{"text": "Use SQLite for a local index.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Use SQLite for a local index.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `text` | The decision and its reason on one line (required) | `{"text": "Use SQLite for a local index.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"text": "Use SQLite for a local index.", "by": "anthropic -> sonnet 5.6"}` |
+| `set_context` | Replace the repository's current-state notes (keep them short) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `text` | Non-blank current-state notes in Markdown (required) | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `if_empty` | Save initial context only if the dossier still has no context | `{"text": "The API starts in src/main.rs.", "repo": "sample-project", "if_empty": true, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"text": "The API starts in src/main.rs.", "by": "anthropic -> sonnet 5.6"}` |
 | `get_guide` | Explain SecondBrain workflows and commands | `{"topic": "chat"}` |
 | ↳ `topic` | overview, commands, onboarding, tasks, prepare, chat, orchestrate, sources, rules, skills, run, check or mcp. Defaults to overview | `{"topic": "chat"}` |
 | `get_rules` | The general rules and the repository's own rules | `{"repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"repo": "sample-project"}` |
-| `set_repo_rules` | Replace the repository's own rules (kept in the private dossier, not in the repository) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
-| ↳ `text` | Markdown rules that replace the repository's own rules (required) | `{"text": "Run cargo test before committing.", "repo": "sample-project"}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"text": "Run cargo test before committing.", "by": "anthropic -> sonnet 5.6"}` |
-| `set_greenfield` | Enable or disable greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched) | `{"enabled": true, "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"enabled": true, "repo": "sample-project"}` |
-| ↳ `enabled` | True to enable greenfield mode (pause new migrations), false to disable it (required) | `{"enabled": true, "repo": "sample-project"}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"enabled": true, "by": "anthropic -> sonnet 5.6"}` |
+| `set_repo_rules` | Replace the repository's own rules (kept in the private dossier, not in the repository) | `{"text": "Run cargo test before committing.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"text": "Run cargo test before committing.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `text` | Markdown rules that replace the repository's own rules (required) | `{"text": "Run cargo test before committing.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"text": "Run cargo test before committing.", "by": "anthropic -> sonnet 5.6"}` |
+| `set_greenfield` | Enable or disable greenfield mode for a repository (pauses new database migrations while leaving existing ones untouched) | `{"enabled": true, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"enabled": true, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `enabled` | True to enable greenfield mode (pause new migrations), false to disable it (required) | `{"enabled": true, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"enabled": true, "by": "anthropic -> sonnet 5.6"}` |
 | `list_skills` | List the skills kept in SecondBrain with their descriptions | `{}` |
 | `get_skill` | Read a skill before doing the kind of work it covers | `{"name": "review-checklist"}` |
 | ↳ `name` | Skill name, as list_skills shows it (required) | `{"name": "review-checklist"}` |
 | `search` | Search context, decisions, tasks and sources; all repositories unless repo is given | `{"query": "login redirect", "repo": "sample-project"}` |
 | ↳ `query` | Search terms (required) | `{"query": "login redirect", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"query": "login redirect", "repo": "sample-project"}` |
-| `add_source` | Store a document, note, web page, chat or connector item as a source of the repository. Extract the text yourself (read the file, OCR, transcribe, fetch through a connector) and pass structured Markdown plus a short summary; sb never parses documents. Read get_guide(topic: sources) first. Ask the user for the PARA group and tags when unclear. Pass original_path to copy the original file into the folder that only the user reads | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
-| ↳ `title` | Short title (required) | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
-| ↳ `text` | Extracted text in Markdown (headings, tables as Markdown, transcripts with timestamps). At most 2 MiB (required) | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project"}` |
-| ↳ `kind` | What the source is (file, web, note, chat, connector, media) | `{"title": "Contract", "text": "x", "kind": "file"}` |
-| ↳ `origin` | URL, connector item or path the text came from. The same origin again makes a new revision | `{"title": "Pricing", "text": "x", "origin": "https://example.invalid/pricing"}` |
-| ↳ `original_path` | Absolute path of the original file on the machine running sb mcp; it is copied once and never opened again | `{"title": "Contract", "text": "x", "original_path": "/home/user/contract.pdf"}` |
-| ↳ `para` | project: tied to a goal or task; area: ongoing responsibility; resource: reference; archive: inactive. Defaults to project with task_id, else resource (project, area, resource, archive) | `{"title": "Contract", "text": "x", "para": "area"}` |
-| ↳ `tags` | Tags for the source | `{"title": "Contract", "text": "x", "tags": ["contract", "2026"]}` |
-| ↳ `summary` | Three to five lines on what the source holds | `{"title": "Contract", "text": "x", "summary": "Renewal due in March"}` |
-| ↳ `task_id` | Task this source belongs to | `{"title": "Contract", "text": "x", "task_id": 7}` |
-| ↳ `allow_sensitive` | Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data | `{"title": "Contract", "text": "x", "allow_sensitive": true}` |
-| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') | `{"title": "Contract", "text": "x", "by": "anthropic -> sonnet 5.6"}` |
+| `add_source` | Store a document, note, web page, chat or connector item as a source of the repository. Extract the text yourself (read the file, OCR, transcribe, fetch through a connector) and pass structured Markdown plus a short summary; sb never parses documents. Read get_guide(topic: sources) first. Ask the user for the PARA group and tags when unclear. Pass original_path to copy the original file into the folder that only the user reads | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `title` | Short title (required) | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `text` | Extracted text in Markdown (headings, tables as Markdown, transcripts with timestamps). At most 2 MiB (required) | `{"title": "Supplier contract 2026", "text": "# Contract\n\nRenewal is due in March.", "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `kind` | What the source is (file, web, note, chat, connector, media) | `{"title": "Contract", "text": "x", "kind": "file", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `origin` | URL, connector item or path the text came from. The same origin again makes a new revision | `{"title": "Pricing", "text": "x", "origin": "https://example.invalid/pricing", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `original_path` | Absolute path of the original file on the machine running sb mcp; it is copied once and never opened again | `{"title": "Contract", "text": "x", "original_path": "/home/user/contract.pdf", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `para` | project: tied to a goal or task; area: ongoing responsibility; resource: reference; archive: inactive. Defaults to project with task_id, else resource (project, area, resource, archive) | `{"title": "Contract", "text": "x", "para": "area", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `tags` | Tags for the source | `{"title": "Contract", "text": "x", "tags": ["contract", "2026"], "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `summary` | Three to five lines on what the source holds | `{"title": "Contract", "text": "x", "summary": "Renewal due in March", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `task_id` | Task this source belongs to | `{"title": "Contract", "text": "x", "task_id": 7, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `allow_sensitive` | Set only after the user agreed to keep a text, title, summary or origin that looks like secrets or personal data | `{"title": "Contract", "text": "x", "allow_sensitive": true, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"title": "Contract", "text": "x", "by": "anthropic -> sonnet 5.6"}` |
 | `list_sources` | List the repository's current sources, newest first, archive last | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"para": "archive", "repo": "sample-project"}` |
 | ↳ `para` | Only sources in this PARA group (project, area, resource, archive) | `{"para": "archive", "repo": "sample-project"}` |
@@ -495,15 +499,16 @@ The tool column identifies the tool. The example column supplies its JSON argume
 | ↳ `query` | Search terms (required) | `{"query": "renewal", "repo": "sample-project"}` |
 | ↳ `para` | Only sources in this PARA group (project, area, resource, archive) | `{"query": "renewal", "para": "area"}` |
 | ↳ `limit` | Show at most this many sources (default 20) | `{"query": "renewal", "limit": 5}` |
-| `update_source` | Reorganize a source: change its PARA group, title, summary, tags or task. The text and the original stay as they are | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
-| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project"}` |
-| ↳ `id` | Source number (required) | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
-| ↳ `title` | New title | `{"id": 7, "title": "Supplier contract 2026 (signed)"}` |
-| ↳ `para` | New PARA group (project, area, resource, archive) | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
-| ↳ `summary` | New summary | `{"id": 7, "summary": "Renewal due in March"}` |
-| ↳ `add_tags` | Tags to add | `{"id": 7, "para": "archive", "add_tags": ["done"]}` |
-| ↳ `remove_tags` | Tags to remove | `{"id": 7, "remove_tags": ["draft"]}` |
-| ↳ `task_id` | Task this source belongs to; 0 clears the link | `{"id": 7, "task_id": 0}` |
-| ↳ `allow_sensitive` | Set only after the user agreed to keep a title or summary that looks like secrets or personal data | `{"id": 7, "summary": "Contact: the supplier", "allow_sensitive": true}` |
+| `update_source` | Reorganize a source: change its PARA group, title, summary, tags or task. The text and the original stay as they are | `{"id": 7, "para": "archive", "add_tags": ["done"], "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `repo` | Repository: identity such as github.com/owner/name, its last part, or a checkout folder. Optional when the server runs inside the repository. Task tools started inside an added checkout accept only that repository | `{"id": 7, "repo": "sample-project", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `id` | Source number (required) | `{"id": 7, "para": "archive", "add_tags": ["done"], "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `title` | New title | `{"id": 7, "title": "Supplier contract 2026 (signed)", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `para` | New PARA group (project, area, resource, archive) | `{"id": 7, "para": "archive", "add_tags": ["done"], "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `summary` | New summary | `{"id": 7, "summary": "Renewal due in March", "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `add_tags` | Tags to add | `{"id": 7, "para": "archive", "add_tags": ["done"], "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `remove_tags` | Tags to remove | `{"id": 7, "remove_tags": ["draft"], "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `task_id` | Task this source belongs to; 0 clears the link | `{"id": 7, "task_id": 0, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `allow_sensitive` | Set only after the user agreed to keep a title or summary that looks like secrets or personal data | `{"id": 7, "summary": "Contact: the supplier", "allow_sensitive": true, "by": "anthropic -> sonnet 5.6"}` |
+| ↳ `by` | Author signature; for AI agents use '<provider> -> <model>' when known (e.g. 'anthropic -> sonnet 5.6') (required) | `{"id": 7, "para": "archive", "by": "anthropic -> sonnet 5.6"}` |
 
 <!-- sb:end -->

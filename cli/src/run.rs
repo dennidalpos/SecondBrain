@@ -443,7 +443,7 @@ fn run_tasks(
             .saturating_add(5);
         let signature = crate::actor::from_run(&agent.name, agent.model.as_deref());
         let owner = format!("sb run ({}) {}", agent.name, crate::store::unique_token());
-        let t = match d.claim_selected_task(&task, &owner, lease) {
+        let t = match d.claim_selected_task_with_actor(&task, &owner, &signature, lease) {
             Ok(t) => t,
             Err(e) => {
                 progress(&format!("  skipped: {e}"));
