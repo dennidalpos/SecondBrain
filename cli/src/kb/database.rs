@@ -3,7 +3,9 @@
 use super::text::TEXT_HASH_LEN;
 use crate::store::{Dossier, Outdated};
 use anyhow::{Context as _, Result, bail};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -109,18 +111,29 @@ pub(super) fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
     Ok(Some(conn))
 }
 
-/// Idempotently adds signature columns introduced after the initial `sources` schema.
-fn ensure_source_columns(conn: &Connection) -> Result<()> {
+/// The signature columns introduced after the initial `sources` schema that are not there yet.
+fn missing_source_columns(conn: &Connection) -> Result<Vec<&'static str>> {
     let mut stmt = conn.prepare("PRAGMA table_info(sources)")?;
     let cols: std::collections::HashSet<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<rusqlite::Result<_>>()?;
-    if !cols.contains("added_by") {
-        conn.execute("ALTER TABLE sources ADD COLUMN added_by TEXT", [])?;
+    Ok(["added_by", "updated_by"]
+        .into_iter()
+        .filter(|name| !cols.contains(*name))
+        .collect())
+}
+
+/// Adds the missing signature columns. Another process can add them at the same time, so they
+/// are looked up again once this one holds the write lock.
+fn ensure_source_columns(conn: &Connection) -> Result<()> {
+    if missing_source_columns(conn)?.is_empty() {
+        return Ok(());
     }
-    if !cols.contains("updated_by") {
-        conn.execute("ALTER TABLE sources ADD COLUMN updated_by TEXT", [])?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    for name in missing_source_columns(&tx)? {
+        tx.execute(&format!("ALTER TABLE sources ADD COLUMN {name} TEXT"), [])?;
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -135,4 +148,51 @@ pub fn check(d: &Dossier) -> Result<()> {
     }
     conn.query_row("SELECT count(*) FROM chunks", [], |r| r.get::<_, i64>(0))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    /// Set once the second connection waits for the lock of the first.
+    static WAITING: AtomicBool = AtomicBool::new(false);
+
+    fn wait_for_lock(attempt: i32) -> bool {
+        WAITING.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(10));
+        attempt < 1000
+    }
+
+    #[test]
+    fn two_processes_can_add_the_signature_columns_at_the_same_time() {
+        let file = crate::temp::folder("kb", "columns").join("kb.db");
+        let first = Connection::open(&file).unwrap();
+        first
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT);
+                 BEGIN IMMEDIATE;
+                 ALTER TABLE sources ADD COLUMN added_by TEXT;
+                 ALTER TABLE sources ADD COLUMN updated_by TEXT;",
+            )
+            .unwrap();
+        let other = std::thread::spawn(move || {
+            let mut second = Connection::open(&file).unwrap();
+            second.busy_handler(Some(wait_for_lock)).unwrap();
+            ensure_source_columns(&second).unwrap();
+            missing_source_columns(&second).unwrap()
+        });
+        let started = Instant::now();
+        while !WAITING.load(Ordering::SeqCst) {
+            assert!(
+                !other.is_finished() && started.elapsed() < Duration::from_secs(30),
+                "the second connection did not wait for the first"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        first.execute_batch("COMMIT").unwrap();
+        assert!(other.join().unwrap().is_empty());
+    }
 }

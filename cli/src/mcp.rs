@@ -809,17 +809,22 @@ fn tools() -> Vec<Value> {
 }
 
 /// The task numbers in the argument `name`.
+/// The task ids of an array, each one once, as `task::parse_ids` reads them for the CLI.
 fn id_list(value: &Value, name: &str) -> Result<Vec<u32>> {
-    value
+    let ids = value
         .as_array()
-        .ok_or_else(|| anyhow!("{name} must be an array of task ids"))?
-        .iter()
-        .map(|id| {
-            id.as_u64()
-                .and_then(|id| u32::try_from(id).ok())
-                .ok_or_else(|| anyhow!("invalid task id in {name}"))
-        })
-        .collect()
+        .ok_or_else(|| anyhow!("{name} must be an array of task ids"))?;
+    let mut out = Vec::new();
+    for id in ids {
+        let id = id
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or_else(|| anyhow!("invalid task id in {name}"))?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// JSON arguments shown in the MCP tools table of COMMANDS.md, keyed by `tool` or
@@ -1811,5 +1816,16 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
             }
         }
         other => bail!("unknown tool '{other}'"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_task_id_counts_once() {
+        assert_eq!(id_list(&json!([2, 3, 2]), "tasks").unwrap(), [2, 3]);
+        assert!(id_list(&json!([2, "3"]), "tasks").is_err());
     }
 }

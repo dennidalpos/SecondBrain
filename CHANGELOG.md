@@ -28,6 +28,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb run` on Windows refuses `@` or `(` behind `call` also where the `call` follows the file of a redirection that holds a `^` or a lone `%`, as in `%A% >n^ul;call;@tool`. With a blank variable `cmd.exe` starts nothing there and reports success, so the check counted as passed without having run. Write `call` right before the program.
 - `sb run` on Windows accepts two ends that keep the failure of a check and that it refused before: `tool || >nul @echo x` or `tool || ^@echo x`, where `cmd.exe` looks for a program named `@echo` and fails, and `tool || call rem/?`, where the help of `call` counts as a failure. `call check /?` is still refused, because it never starts `check`.
 - Two messages of `sb run` about a refused acceptance command are corrected. On Windows the proposed `call` keeps the quotes around the name of a batch file that needs them, as in `call "my check"` or `call "date"`: without them `cmd.exe` looks for `my`, or runs its own `date` when the file is missing. For `tool || echo x || other` the message now says that only `echo` runs after a failure, no longer that only `echo` stands behind the last `||`.
+- `sb run` names the chosen effort also when the agent keeps its default model, as in `claude (high)`, in its output and in the commit message. Before, the effort was left out there.
+- On Linux and macOS `sb` passes over a file on PATH that nobody may execute when it looks for a program, as the shell does. Before, such a file hid the real program in a later folder.
+- The MCP tools `start_round` and `update_task` count a task number given twice once, as the commands do.
+- The help of `sb mcp install --no-allow` names all tools that keep asking, with `promote_finding`, `start_round` and `close_round`, and the help of `sb mcp align` names Antigravity.
+- The identity of a repository no longer holds a part of the credentials when the user name or password in its remote URL contains an unescaped `@`. A repository linked with such a URL gets another identity. To keep its dossier, remove the remote, run `sb relink <old identity>` in the checkout, add the remote again and run `sb relink` with the `local/` identity that `sb repos` then shows.
 
 ## [3.4.0] - 2026-12-27
 

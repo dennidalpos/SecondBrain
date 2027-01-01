@@ -23,8 +23,8 @@ impl Agent {
     pub fn label(&self) -> String {
         match (&self.model, &self.effort) {
             (Some(m), Some(e)) => format!("{} ({m}, {e})", self.name),
-            (Some(m), None) => format!("{} ({m})", self.name),
-            _ => self.name.clone(),
+            (Some(one), None) | (None, Some(one)) => format!("{} ({one})", self.name),
+            (None, None) => self.name.clone(),
         }
     }
 
@@ -343,12 +343,24 @@ fn which_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
         for ext in exts {
             let candidate = dir.join(format!("{name}{ext}"));
-            if candidate.is_file() {
+            if is_program(&candidate) {
                 return Some(candidate);
             }
         }
     }
     None
+}
+
+/// Whether the shell would start this file: on Unix it passes over one that nobody may execute.
+fn is_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 fn split_command(command: &str) -> Vec<String> {
@@ -700,6 +712,7 @@ mod tests {
         assert_eq!(a.label(), "gemini");
         let a = with_choices(base("claude", &["-p"]), None, Some("high"));
         assert_eq!(a.args, ["-p", "--effort", "high"]);
+        assert_eq!(a.label(), "claude (high)");
         let a = with_choices(
             base("codex", &["exec", "--sandbox", "x", "-"]),
             None,
@@ -759,6 +772,12 @@ mod tests {
         let dir = crate::temp::folder("run", "which");
         for file in ["tool.exe", "script.CMD", "notes.txt"] {
             std::fs::write(dir.join(file), "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(dir.join(file), mode).unwrap();
+            }
         }
         let find = |name: &str| which_in(dir.as_os_str(), name);
         assert_eq!(find("tool.exe"), Some(dir.join("tool.exe")));
@@ -768,6 +787,21 @@ mod tests {
             assert_eq!(find("tool"), Some(dir.join("tool.exe")));
             assert_eq!(find("notes.txt"), None, "not a program");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn which_passes_over_a_file_that_nobody_may_execute() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::temp::folder("run", "which-mode");
+        for (dir, mode) in [("first", 0o644), ("second", 0o755)] {
+            let file = root.join(dir).join("tool");
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let dirs = std::env::join_paths([root.join("first"), root.join("second")]).unwrap();
+        assert_eq!(which_in(&dirs, "tool"), Some(root.join("second/tool")));
     }
 
     /// On Windows only names with a program extension are found, and the package folder, where

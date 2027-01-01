@@ -145,9 +145,8 @@ impl Cycle<'_> {
         result
     }
 
-    /// Commits the immutable reviewed tree. Hooks still run on the real index, each with a
-    /// deadline. None means changes no longer match the reviewed tree.
-    /// Commits the reviewed `tree`. `still_allowed` is asked again after the hooks and the
+    /// Commits the immutable reviewed `tree`. Hooks still run on the real index, each with a
+    /// deadline. None means changes no longer match the reviewed tree. `still_allowed` is asked again after the hooks and the
     /// signature, right before the branch moves, so an authorization withdrawn while they ran
     /// stops the commit.
     pub fn commit_reviewed(

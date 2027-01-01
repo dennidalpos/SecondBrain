@@ -155,9 +155,10 @@ pub fn normalize_remote(url: &str) -> Option<String> {
     let mut s = url.to_string();
     if let Some(i) = s.find("://") {
         s = s[i + 3..].to_string();
-        if let Some(at) = s.find('@')
-            && !s[..at].contains('/')
-        {
+        // A password or user name can hold an unescaped '@', so the last one before the path
+        // counts: nothing of them may stay in the identity.
+        let host_end = s.find('/').unwrap_or(s.len());
+        if let Some(at) = s[..host_end].rfind('@') {
             s = s[at + 1..].to_string();
         }
         if let Some(slash) = s.find('/')
@@ -167,9 +168,8 @@ pub fn normalize_remote(url: &str) -> Option<String> {
         }
     } else {
         // In `user@host:path` the user part ends before the first ':'; an '@' in the path stays.
-        if let Some(at) = s.find('@')
-            && s.find(':').is_none_or(|colon| at < colon)
-        {
+        let host_end = s.find(':').unwrap_or(s.len());
+        if let Some(at) = s[..host_end].rfind('@') {
             s = s[at + 1..].to_string();
         }
         let colon = s.find(':')?;
@@ -205,6 +205,19 @@ mod tests {
         assert_eq!(
             normalize_remote("example.com:team/tool@v2"),
             Some("example.com/team/tool@v2".to_string())
+        );
+        // The user part ends at the last '@' of the host: nothing of it stays in the identity.
+        for (user, rest) in [
+            ("https://user:p@ss@", "github.com/owner/name.git"),
+            ("https://me@example.com:tok@", "github.com/owner/name"),
+            ("ssh://me@example.com@", "github.com:22/owner/name"),
+            ("me@example.com@", "github.com:owner/name.git"),
+        ] {
+            assert_eq!(normalize_remote(&format!("{user}{rest}")), want, "{user}");
+        }
+        assert_eq!(
+            normalize_remote("https://example.com/team/tool@v2").as_deref(),
+            Some("example.com/team/tool@v2")
         );
         assert_eq!(normalize_remote("C:\\repos\\name"), None);
         assert_eq!(normalize_remote("/srv/git/name.git"), None);
