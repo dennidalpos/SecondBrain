@@ -39,6 +39,8 @@ and the dossier or its current context is missing. Inspect the local checkout be
    lockfiles, CI workflows, test configuration and release/deployment scripts. Trace the main
    entry points through the implementation, data and external interfaces. Sample representative
    tests and inspect Git status and relevant history to establish the current baseline.
+   Note any dependency, runtime or framework that is end-of-life or unmaintained, and propose a
+   modern, supported LTS alternative in Open questions.
    When AGENTS.md, CLAUDE.md, GEMINI.md, Cursor or Copilot files already hold rules, preview
    `sb import --dry-run` in the checkout and, if the user agrees, run `sb import` to copy them into
    the dossier's rules. It does not change the repository.
