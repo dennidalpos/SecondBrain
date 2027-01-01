@@ -1760,6 +1760,14 @@ fn start_screen_shows_project_and_one_contextual_action() {
     let repo = git_repo("https://github.com/acme/start-demo.git");
 
     let before = sb(&home, &repo, &["start"]);
+    let header = before.lines().next().unwrap();
+    assert!(
+        header.starts_with(&format!(
+            "SecondBrain {} (build ",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{header}"
+    );
     assert!(before.contains("not set up"), "{before}");
     assert!(before.contains("Next: sb init"), "{before}");
     assert!(!before.contains("GitHub"), "{before}");
@@ -2314,6 +2322,8 @@ fn start_finds_a_newer_build_behind_an_unmarked_path_entry_without_running_it() 
         screen.contains(&format!("- Newer build  {}", newer.display())),
         "{screen}"
     );
+    assert!(screen.contains("- Build       "), "{screen}");
+    assert!(screen.contains(" UTC, "), "{screen}");
     assert!(
         screen.contains("Managed file repairs are paused"),
         "{screen}"

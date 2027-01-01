@@ -11,6 +11,7 @@ Thumbs.db
 cli/target/
 /repo_data/
 /bin/
+/installer/dist/
 
 # Local agent files
 .claude/settings.local.json

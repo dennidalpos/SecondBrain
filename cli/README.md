@@ -82,11 +82,13 @@ Data written by SecondBrain 2.0.0 or older, such as task files, source databases
 
 To identify the executable used by the terminal, run `Get-Command sb -All` in PowerShell or `command -v sb` in a POSIX shell. From the source folder, `cargo run --locked --manifest-path ./cli/Cargo.toml -- start` opens the dashboard directly from the checkout.
 
+On Windows, `installer\build-installer.ps1` in the repository root builds the release executable and saves a copy in `installer\dist` as `sb-<version>+build.<yyyyMMdd-HHmm>-<source>-windows-<arch>.exe`, with the UTC build time and source identity read from the executable's own build marker; older artifacts there are deleted. `-Install` also runs the installed `bin\sb.exe start`, which installs the new build as described above, and `-WhatIf` shows the steps without changes.
+
 ## Start screen
 
-`sb start` and bare `sb` show the current project, its link and context status, and a summary of the task queue. The preview includes up to three tasks. The screen highlights problems and repairs, lists every command by area with a short description, then suggests one next action. When the task graph is invalid, it points to diagnostics before suggesting a run.
+`sb start` and bare `sb` show the current project, its link and context status, and a summary of the task queue. The header names the running build next to the version, as in `SecondBrain 3.4.0 (build 67b7411c, release)`. The preview includes up to three tasks. The screen highlights problems and repairs, lists every command by area with a short description, then suggests one next action. When the task graph is invalid, it points to diagnostics before suggesting a run.
 
-Use `sb start --details` for paths, executable and directive versions, MCP registrations, the pre-push hook and individual findings. The MCP section reads local configuration. Use your client's MCP status to check the connection, and `sb doctor` for a full local scan. `sb doctor --fix` forgets a recorded checkout when its folder is gone or Git says that it is not a repository; when Git is missing or cannot read the folder, it keeps the checkout and shows the reason.
+Use `sb start --details` for paths, executable and directive versions, the build line (UTC build time, release or debug profile, and full source identity), MCP registrations, the pre-push hook and individual findings. The MCP section reads local configuration. Use your client's MCP status to check the connection, and `sb doctor` for a full local scan. `sb doctor --fix` forgets a recorded checkout when its folder is gone or Git says that it is not a repository; when Git is missing or cannot read the folder, it keeps the checkout and shows the reason.
 
 Use `sb start help` to browse command areas and `sb start work task add` for task creation syntax and examples.
 

@@ -92,6 +92,56 @@ impl Build {
     fn label(&self) -> String {
         format!("{} (source {})", self.version, self.source)
     }
+
+    fn tag(&self) -> String {
+        let short = &self.source[..8];
+        match self.profile {
+            Some(Profile::Release) => format!("build {short}, release"),
+            Some(Profile::Debug) => format!("build {short}, debug"),
+            None => format!("build {short}"),
+        }
+    }
+
+    fn detail(&self) -> String {
+        let time = build_time(self.stamp);
+        match self.profile {
+            Some(profile) => {
+                let name = match profile {
+                    Profile::Release => "release",
+                    Profile::Debug => "debug",
+                };
+                format!("{time}, {name}, source {}", self.source)
+            }
+            None => format!("{time}, source {}", self.source),
+        }
+    }
+}
+
+/// UTC date and time of a build stamp (nanoseconds since the Unix epoch).
+fn build_time(stamp: u128) -> String {
+    let seconds = stamp / 1_000_000_000;
+    let days = (seconds / 86_400) as i64;
+    let day_seconds = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        day_seconds / 3600,
+        day_seconds % 3600 / 60
+    )
+}
+
+/// Days since 1970-01-01 as a civil date, after Howard Hinnant's civil_from_days.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 fn compare_versions(left: &str, right: &str) -> Ordering {
@@ -248,6 +298,10 @@ impl Status {
         self.newer.is_none()
     }
 
+    pub(crate) fn build_tag(&self) -> String {
+        self.build.tag()
+    }
+
     pub(crate) fn newer_path(&self) -> Option<&Path> {
         self.newer.as_ref().map(|(path, _)| path.as_path())
     }
@@ -276,9 +330,10 @@ impl Status {
 
     pub fn text(&self) -> String {
         let mut text = format!(
-            "- Executable  {} [{}]\n",
+            "- Executable  {} [{}]\n- Build       {}\n",
             self.running.display(),
-            self.build.label()
+            self.build.label(),
+            self.build.detail()
         );
         if let Some((path, build)) = &self.first_on_path {
             let label = build
@@ -351,6 +406,37 @@ mod tests {
         // Other source: only a newer build counts, whatever its profile.
         assert!(!marker(3, "b", "|release|").replaces(&debug));
         assert!(marker(7, "b", "|debug|").replaces(&release));
+    }
+
+    #[test]
+    fn build_time_shows_utc_dates_across_leap_years() {
+        let at = |seconds: u128| super::build_time(seconds * 1_000_000_000);
+        assert_eq!(at(0), "1970-01-01 00:00 UTC");
+        assert_eq!(at(951_782_400), "2000-02-29 00:00 UTC");
+        assert_eq!(at(4_107_456_000), "2100-02-28 00:00 UTC");
+        assert_eq!(at(4_107_542_400), "2100-03-01 00:00 UTC");
+        assert_eq!(at(1_798_824_660), "2027-01-01 17:31 UTC");
+    }
+
+    #[test]
+    fn build_tag_and_detail_name_source_profile_and_time() {
+        // Updater tests run this test binary as a stand-in build: a whole literal marker in it
+        // would give it two different markers, so keep the stamp behind a placeholder.
+        let marker = |stamp: &str, profile: &str| {
+            format!("SB_BUILD_V1|3.4.0|{stamp}|0123456789abcdef|END_SB_BUILD{profile}")
+        };
+        let release = build(&marker("1798824660000000000", "|release|"));
+        assert_eq!(release.tag(), "build 01234567, release");
+        assert_eq!(
+            release.detail(),
+            "2027-01-01 17:31 UTC, release, source 0123456789abcdef"
+        );
+        let old = build(&marker("0", ""));
+        assert_eq!(old.tag(), "build 01234567");
+        assert_eq!(
+            old.detail(),
+            "1970-01-01 00:00 UTC, source 0123456789abcdef"
+        );
     }
 
     #[test]

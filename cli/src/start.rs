@@ -1183,7 +1183,11 @@ fn compact_health(s: &mut String, f: &Facts) {
 }
 
 fn render_compact(f: &Facts) -> String {
-    let mut s = format!("SecondBrain {}\n\n", env!("CARGO_PKG_VERSION"));
+    let mut s = format!(
+        "SecondBrain {} ({})\n\n",
+        env!("CARGO_PKG_VERSION"),
+        f.executable.build_tag()
+    );
     if !f.initialized {
         s.push_str("Data folder: not set up\n");
     }
