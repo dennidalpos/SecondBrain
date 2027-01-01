@@ -808,8 +808,8 @@ fn tools() -> Vec<Value> {
     ]
 }
 
-/// The task numbers in the argument `name`.
-/// The task ids of an array, each one once, as `task::parse_ids` reads them for the CLI.
+/// The task numbers in the argument `name`, each one once, as `task::parse_ids` reads them for
+/// the CLI.
 fn id_list(value: &Value, name: &str) -> Result<Vec<u32>> {
     let ids = value
         .as_array()
