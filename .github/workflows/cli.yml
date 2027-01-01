@@ -49,7 +49,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           cargo +stable install cargo-deny --locked --version 0.22.3
-          cargo +stable install typos-cli --locked --version 1.53.0
+          cargo +stable install typos-cli --locked --version 1.54.0
       - name: Check licenses, advisories, bans and sources
         working-directory: cli
         run: cargo deny check
