@@ -129,7 +129,23 @@ pub(super) fn refuse_sandbox_exclusions(agent: &str, root: &Path) -> Result<()> 
     Ok(())
 }
 
-/// Variables that hand out credentials or reach an agent holding them.
+/// Variables that hand out credentials or reach an agent holding them, as the documentation of each
+/// tool names them. Sources for the registries and clouds, checked 2027-01-02:
+/// - npm: https://docs.npmjs.com/using-private-packages-in-a-ci-cd-workflow/ and
+///   https://docs.github.com/en/actions/tutorials/build-and-test-code/nodejs
+/// - Cargo: https://doc.rust-lang.org/cargo/reference/config.html
+/// - PyPI: https://twine.readthedocs.io/ and https://docs.astral.sh/uv/reference/environment/
+/// - NuGet: https://learn.microsoft.com/en-us/nuget/consume-packages/consuming-packages-authenticated-feeds,
+///   https://learn.microsoft.com/en-us/nuget/reference/cli-reference/cli-ref-environment-variables
+///   and https://github.com/microsoft/artifacts-credprovider
+/// - AWS: https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html,
+///   https://docs.aws.amazon.com/sdkref/latest/guide/environment-variables.html and
+///   https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html
+/// - Azure: https://learn.microsoft.com/en-us/python/api/azure-identity/azure.identity.environmentcredential,
+///   https://learn.microsoft.com/en-us/azure/storage/blobs/authorize-data-operations-cli and
+///   https://learn.microsoft.com/en-us/azure/devops/cli/log-in-via-pat
+/// - Google: https://docs.cloud.google.com/sdk/docs/authenticate and
+///   https://docs.cloud.google.com/docs/authentication/application-default-credentials
 const CREDENTIAL_VARS: &[&str] = &[
     "SSH_AUTH_SOCK",
     "SSH_ASKPASS",
@@ -138,7 +154,53 @@ const CREDENTIAL_VARS: &[&str] = &[
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+    "TWINE_PASSWORD",
+    "UV_PUBLISH_TOKEN",
+    "UV_PUBLISH_PASSWORD",
+    "NUGET_API_KEY",
+    "VSS_NUGET_EXTERNAL_FEED_ENDPOINTS",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AZURE_CLIENT_SECRET",
+    "AZURE_CLIENT_CERTIFICATE_PATH",
+    "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+    "AZURE_STORAGE_KEY",
+    "AZURE_STORAGE_CONNECTION_STRING",
+    "AZURE_STORAGE_SAS_TOKEN",
+    "AZURE_DEVOPS_EXT_PAT",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
 ];
+
+/// Whether a variable belongs to a documented family whose name holds the name of a registry or
+/// package source: `CARGO_REGISTRIES_<NAME>_TOKEN` and `NuGetPackageSourceCredentials_<name>`.
+/// Case is ignored, as Windows does.
+fn names_a_registry(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.strip_prefix("CARGO_REGISTRIES_")
+        .and_then(|rest| rest.strip_suffix("_TOKEN"))
+        .or_else(|| name.strip_prefix("NUGETPACKAGESOURCECREDENTIALS_"))
+        .is_some_and(|registry| !registry.is_empty())
+}
+
+/// Takes the credentials out of the environment of `command`; `inherited` holds the names of the
+/// variables it would get.
+fn remove_credentials(command: &mut Command, inherited: impl Iterator<Item = std::ffi::OsString>) {
+    for name in CREDENTIAL_VARS {
+        command.env_remove(name);
+    }
+    for name in inherited.filter(|name| name.to_str().is_some_and(names_a_registry)) {
+        command.env_remove(name);
+    }
+}
 
 /// Under `--sandbox`: removes credential variables, empties the credential helper list, stops
 /// prompts and limits Git to local (`file`) transports, so neither a hook nor the acceptance
@@ -147,9 +209,7 @@ pub(super) fn without_credentials(command: &mut Command) {
     if !SANDBOXED.get() {
         return;
     }
-    for name in CREDENTIAL_VARS {
-        command.env_remove(name);
-    }
+    remove_credentials(command, std::env::vars_os().map(|(name, _)| name));
     let count = std::env::var("GIT_CONFIG_COUNT")
         .ok()
         .and_then(|n| n.trim().parse::<u32>().ok())
@@ -338,5 +398,49 @@ mod tests {
         let mut after = Command::new("git");
         without_credentials(&mut after);
         assert!(envs(&after).is_empty(), "the scope ends with the run");
+    }
+
+    #[test]
+    fn registry_and_cloud_credentials_are_removed_and_other_variables_stay() {
+        let removed = [
+            "NPM_TOKEN",
+            "CARGO_REGISTRY_TOKEN",
+            "TWINE_PASSWORD",
+            "NUGET_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "AZURE_CLIENT_SECRET",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "CARGO_REGISTRIES_MY_CORP_TOKEN",
+            "NuGetPackageSourceCredentials_Corp",
+        ];
+        let kept = [
+            "PATH",
+            "CARGO_HOME",
+            "CARGO_REGISTRIES_MY_CORP_INDEX",
+            "CARGO_REGISTRIES_TOKEN",
+            "NuGetPackageSourceCredentials_",
+            "AWS_REGION",
+            "MY_TOKEN",
+        ];
+        let mut command = Command::new("git");
+        for name in removed.iter().chain(&kept) {
+            command.env(name, "value");
+        }
+        remove_credentials(
+            &mut command,
+            removed.iter().chain(&kept).map(std::ffi::OsString::from),
+        );
+        let value = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value)
+        };
+        for name in removed {
+            assert_eq!(value(name), None, "{name} removed");
+        }
+        for name in kept {
+            assert!(value(name).is_some(), "{name} kept");
+        }
     }
 }

@@ -37,6 +37,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - `sb check` reports a token once when it is the whole value of an assignment, as in `API_KEY=` with a GitHub token. Before, the same token gave a second finding, `credential-assignment`, with a fingerprint of its own.
 - `sb doctor` and `sb start` report Claude Code settings whose allow rules cannot be checked, for example because `settings.json` is not valid JSON. Before, `sb doctor` found no problems there.
 - A source database written by a newer `sb` is refused before anything in it is changed.
+- `sb run --sandbox` also keeps the credentials of npm, Cargo, Twine, uv, NuGet, AWS, Azure and Google Cloud out of the environment of the acceptance command, sb's Git steps and hooks. Before, only the SSH, Git and GitHub ones were removed. Tokens under other names still reach them, as the guide now says.
 
 ## [3.4.0] - 2026-12-27
 
