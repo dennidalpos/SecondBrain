@@ -33,6 +33,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is
 - The MCP tools `start_round` and `update_task` count a task number given twice once, as the commands do.
 - The help of `sb mcp install --no-allow` names all tools that keep asking, with `promote_finding`, `start_round` and `close_round`, and the help of `sb mcp align` names Antigravity.
 - The identity of a repository no longer holds a part of the credentials when the user name or password in its remote URL contains an unescaped `@`. A repository linked with such a URL gets another identity. To keep its dossier, remove the remote, run `sb relink <old identity>` in the checkout, add the remote again and run `sb relink` with the `local/` identity that `sb repos` then shows.
+- `sb check` names a new or changed file of the working tree that it cannot read, for example one that another program holds open, as it does for a file over 2 MiB. Before, a small one was left out without a word, and the output said only how many files had no findings. The commits were and are checked in any case.
+- `sb check` reports a token once when it is the whole value of an assignment, as in `API_KEY=` with a GitHub token. Before, the same token gave a second finding, `credential-assignment`, with a fingerprint of its own.
+- `sb doctor` and `sb start` report Claude Code settings whose allow rules cannot be checked, for example because `settings.json` is not valid JSON. Before, `sb doctor` found no problems there.
+- A source database written by a newer `sb` is refused before anything in it is changed.
 
 ## [3.4.0] - 2026-12-27
 

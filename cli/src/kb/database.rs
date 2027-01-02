@@ -62,6 +62,29 @@ fn refuse_outdated(conn: &Connection, file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a database whose schema is newer than this build knows, before anything is written.
+fn refuse_newer(conn: &Connection, file: &Path) -> Result<()> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !known {
+        return Ok(());
+    }
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if version.is_some_and(|version| version.parse().unwrap_or(0) > SCHEMA_VERSION) {
+        bail!("{} was written by a newer SecondBrain", file.display());
+    }
+    Ok(())
+}
+
 pub(super) fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
     let file = db_path(d);
     if !create && !file.exists() {
@@ -73,6 +96,7 @@ pub(super) fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
     let conn = Connection::open_with_flags(&file, flags)
         .with_context(|| format!("opening {}", file.display()))?;
     conn.busy_timeout(Duration::from_secs(10))?;
+    refuse_newer(&conn, &file)?;
     refuse_outdated(&conn, &file)?;
     conn.execute_batch(&format!(
         "PRAGMA journal_mode = WAL;
@@ -97,17 +121,6 @@ pub(super) fn connect(d: &Dossier, create: bool) -> Result<Option<Connection>> {
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
         params![SCHEMA_VERSION.to_string()],
     )?;
-    let version: i64 = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = 'schema_version'",
-            [],
-            |r| r.get::<_, String>(0),
-        )?
-        .parse()
-        .unwrap_or(0);
-    if version > SCHEMA_VERSION {
-        bail!("{} was written by a newer SecondBrain", file.display());
-    }
     Ok(Some(conn))
 }
 

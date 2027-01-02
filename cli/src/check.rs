@@ -13,7 +13,7 @@ use regex::Regex;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -547,6 +547,8 @@ impl LineScan {
         let (from, until) = (boundary(piece.from), boundary(piece.until));
         self.covered.resize(rules().len(), 0);
         let mut seen = HashSet::new();
+        // The values found by a rule for secrets, by their place in the line.
+        let mut values = HashSet::new();
         for (rule, covered) in rules().iter().zip(&mut self.covered) {
             let mut at = boundary(from + std::mem::take(covered));
             // Unlike a search in `line[at..]`, this sees the character before `at`.
@@ -574,8 +576,12 @@ impl LineScan {
                 ) {
                     continue;
                 }
-                // A token matched by a specific rule is not reported again by a generic one.
-                if rule.kind == Kind::Secret && !seen.insert((whole.start(), Kind::Secret)) {
+                // A token matched by a specific rule is not reported again by a generic one. The
+                // match of an assignment starts at the name, so its value is compared as well;
+                // one that only contains the token is another value and stays a finding.
+                if rule.kind == Kind::Secret
+                    && (!seen.insert(whole.start()) || !values.insert(m.range()))
+                {
                     continue;
                 }
                 self.found.push(Finding {
@@ -696,6 +702,8 @@ pub(crate) enum Content {
     Text(String),
     /// Left out only for its size: as far as its first 8 KiB tell, it is text.
     TooLarge,
+    /// There, but it cannot be read: nothing shows that it is binary.
+    Unreadable,
     Skipped,
 }
 
@@ -712,24 +720,33 @@ pub(crate) fn read_file(path: &Path) -> Content {
     }
     // A symlink is pushed as its target path, not the target's content, which may lie outside
     // the repository; the commit scan covers the link itself.
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return Content::Skipped;
+    let failed = |error: std::io::Error| match error.kind() {
+        // Git still lists a file that was deleted or whose folder is now a file.
+        ErrorKind::NotFound | ErrorKind::NotADirectory => Content::Skipped,
+        _ => Content::Unreadable,
+    };
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) => return failed(error),
     };
     if !meta.is_file() {
         return Content::Skipped;
     }
     if meta.len() > MAX_FILE_BYTES {
         let mut start = Vec::new();
-        // One that cannot be read is named too: nothing shows that it is binary.
         let read = fs::File::open(path).and_then(|f| f.take(8192).read_to_end(&mut start));
         return match read {
             Ok(_) if decode(start).is_none() => Content::Skipped,
-            _ => Content::TooLarge,
+            Ok(_) => Content::TooLarge,
+            Err(error) => failed(error),
         };
     }
     let mut bytes = Vec::new();
     let read = fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes));
-    match read.ok().and_then(|_| decode(bytes)) {
+    if let Err(error) = read {
+        return failed(error);
+    }
+    match decode(bytes) {
         Some(text) => Content::Text(text),
         None => Content::Skipped,
     }
@@ -836,7 +853,7 @@ fn changed_since_head(root: &Path) -> Result<HashSet<String>> {
             "--ignore-submodules=all",
         ],
     )
-    .context("finding which large files changed since the last commit")?;
+    .context("finding which files left out changed since the last commit")?;
     // Each entry is two letters of state, a space and the path from the top folder.
     Ok(status
         .split('\0')
@@ -845,13 +862,16 @@ fn changed_since_head(root: &Path) -> Result<HashSet<String>> {
         .collect())
 }
 
-/// The number of files read, and those left out for their size that are new or changed since
-/// the last commit: an unchanged one was checked in the commit that added it.
-fn scan_working(
-    root: &Path,
-    scope: &Scope,
-    out: &mut Vec<Finding>,
-) -> Result<(usize, Vec<String>)> {
+/// What the scan of the working tree read and left out.
+struct Working {
+    files: usize,
+    too_large: Vec<String>,
+    unreadable: Vec<String>,
+}
+
+/// The files left out for their size, or because they cannot be read, are those that are new or
+/// changed since the last commit: an unchanged one was checked in the commit that added it.
+fn scan_working(root: &Path, scope: &Scope, out: &mut Vec<Finding>) -> Result<Working> {
     let list = git(
         root,
         &[
@@ -867,6 +887,7 @@ fn scan_working(
     files.dedup();
     let mut scanned = 0;
     let mut too_large = Vec::new();
+    let mut unreadable = Vec::new();
     for f in files {
         match read_file(&root.join(f)) {
             Content::Text(text) => {
@@ -874,14 +895,20 @@ fn scan_working(
                 scan_text(f, &text, "working", scope, out);
             }
             Content::TooLarge => too_large.push(f.to_string()),
+            Content::Unreadable => unreadable.push(f.to_string()),
             Content::Skipped => {}
         }
     }
-    if !too_large.is_empty() {
+    if !too_large.is_empty() || !unreadable.is_empty() {
         let changed = changed_since_head(root)?;
         too_large.retain(|f| changed.contains(f));
+        unreadable.retain(|f| changed.contains(f));
     }
-    Ok((scanned, too_large))
+    Ok(Working {
+        files: scanned,
+        too_large,
+        unreadable,
+    })
 }
 
 /// One `git cat-file --batch` process that answers blob requests in turn, so a scan does not
@@ -1239,6 +1266,8 @@ pub struct Report {
     pub files: usize,
     /// New or changed text files of the working tree left out for their size.
     pub too_large: Vec<String>,
+    /// New or changed files of the working tree that could not be read.
+    pub unreadable: Vec<String>,
     pub commits: usize,
     pub dossier_checked: bool,
     /// Set when the working-tree ignore file differs from the tracked one that was applied.
@@ -1270,7 +1299,7 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
         ..Scope::default()
     };
     let mut raw = Vec::new();
-    let (files, too_large) = scan_working(root, &scope, &mut raw)?;
+    let working = scan_working(root, &scope, &mut raw)?;
     let revs: Vec<String> = match range {
         Range::Unpushed => {
             let has_head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
@@ -1341,8 +1370,9 @@ pub fn scan(root: &Path, dossier: Option<&Dossier>, range: &Range) -> Result<Rep
         .collect();
     Ok(Report {
         findings,
-        files,
-        too_large,
+        files: working.files,
+        too_large: working.too_large,
+        unreadable: working.unreadable,
         commits,
         dossier_checked: dossier.is_some(),
         ignore_warning: ignore_file_warning(root),
@@ -1387,27 +1417,36 @@ pub fn report_text(r: &Report) -> String {
             r.commits
         ));
     }
-    if let Some(note) = too_large_note(&r.too_large) {
-        s.push_str(&note);
-    }
+    s.push_str(&left_out_notes(r));
     if let Some(warning) = &r.ignore_warning {
         s.push_str(&format!("Warning: {warning}\n"));
     }
     s
 }
 
-/// The line that names the files left out for their size: the first ten, then a count.
-pub fn too_large_note(files: &[String]) -> Option<String> {
-    name_too_large(
-        files,
-        "It is checked in the commit that adds or changes it.",
-        "They are checked in the commits that add or change them.",
-    )
+/// The lines that name the files left out of the working tree, for their size or because they
+/// cannot be read; empty when there are none.
+pub fn left_out_notes(r: &Report) -> String {
+    let one = "It is checked in the commit that adds or changes it.";
+    let several = "They are checked in the commits that add or change them.";
+    [
+        name_too_large(&r.too_large, one, several),
+        name_left_out(&r.unreadable, "cannot be read", one, several),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
-/// `too_large_note` with the caller's own words, for one file or several, on where they are
-/// checked instead.
+/// The line that names the files left out for their size, with the caller's own words, for one
+/// file or several, on where they are checked instead.
 pub(crate) fn name_too_large(files: &[String], one: &str, several: &str) -> Option<String> {
+    let reason = format!("over {} MiB", MAX_FILE_BYTES / (1024 * 1024));
+    name_left_out(files, &reason, one, several)
+}
+
+/// Names the first ten files, then gives a count.
+fn name_left_out(files: &[String], reason: &str, one: &str, several: &str) -> Option<String> {
     const NAMED: usize = 10;
     let checked = match files.len() {
         0 => return None,
@@ -1419,8 +1458,7 @@ pub(crate) fn name_too_large(files: &[String], one: &str, several: &str) -> Opti
         names.push_str(&format!(" and {} more", files.len() - NAMED));
     }
     Some(format!(
-        "Not checked in the working tree, over {} MiB: {names}. {checked}\n",
-        MAX_FILE_BYTES / (1024 * 1024)
+        "Not checked in the working tree, {reason}: {names}. {checked}\n"
     ))
 }
 
@@ -1509,7 +1547,7 @@ pub(crate) fn hook_state(root: &Path) -> HookState {
         Ok(_) if place == HookPlace::Shared => HookState::Shared,
         Ok(text) if !shell_script(&text) => HookState::OtherInterpreter,
         Ok(_) => HookState::Foreign,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             if place == HookPlace::Shared {
                 HookState::Shared
             } else {
@@ -1711,7 +1749,7 @@ pub fn install_hook(root: &Path, shared: bool) -> Result<String> {
                 backup.display()
             ))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             write_atomic(
                 &path,
                 &format!(
@@ -1762,7 +1800,7 @@ pub fn uninstall_hook(root: &Path) -> Result<String> {
             "{} was not written by sb; it stays",
             path.display()
         )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             Ok("No pre-push hook installed.\n".into())
         }
         // A hook that cannot be read may still be installed: say so rather than "none".
@@ -2342,6 +2380,27 @@ mod tests {
             j(&["ssh://deploy", "@", "git.studio.it/tool.git"]),
         ] {
             assert!(rules_on(&line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_token_in_an_assignment_is_reported_once() {
+        let github = format!("ghp_{}", "a1B2".repeat(9));
+        let anthropic = j(&["sk-", "ant-", &"b1".repeat(20)]);
+        for (token, rule) in [(&github, "github-token"), (&anthropic, "anthropic-key")] {
+            for line in [
+                format!("API_KEY={token}"),
+                format!("api_key: \"{token}\""),
+                format!("first={token} API_KEY={token}"),
+            ] {
+                let found = line.matches(token.as_str()).count();
+                assert_eq!(rules_on(&line), vec![rule; found], "{line}");
+            }
+            // A longer value holds more than the token, and another value is another secret.
+            let longer = format!("API_KEY=\"{token}/hunter2hunter2\"");
+            assert_eq!(rules_on(&longer), [rule, "credential-assignment"]);
+            let other = j(&["API_KEY=", token, " DB_PASSWORD=hunter2", "hunter2"]);
+            assert_eq!(rules_on(&other), [rule, "credential-assignment"]);
         }
     }
 

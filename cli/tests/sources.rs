@@ -97,6 +97,29 @@ fn a_database_of_an_older_version_is_refused_and_left_alone() {
 }
 
 #[test]
+fn a_database_of_a_newer_version_is_refused_and_left_alone() {
+    let (home, repo) = setup("newer");
+    add_text(&home, &repo, "Note", "A synthetic note about llamas.", &[]);
+    let db = dossier(&home).join("kb.db");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "UPDATE meta SET value = '99' WHERE key = 'schema_version';
+             DROP TABLE chunks_fts;
+             PRAGMA journal_mode = DELETE;",
+        )
+        .unwrap();
+    }
+    let before = fs::read(&db).unwrap();
+    let error = sb_err(&home, &repo, &["kb", "list"]);
+    assert!(error.contains("written by a newer SecondBrain"), "{error}");
+    assert!(
+        fs::read(&db).unwrap() == before,
+        "the database was changed before it was refused"
+    );
+}
+
+#[test]
 fn a_failed_query_does_not_call_every_original_an_orphan() {
     let (home, repo) = setup("stats");
     let original = temp("stats-files").join("contract.pdf");

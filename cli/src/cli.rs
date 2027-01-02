@@ -848,8 +848,9 @@ fn check(
     let report = check::scan(&root, dossier.as_ref(), &range)?;
     let text = if json {
         // stdout stays a plain findings array; the other notes go to stderr.
-        if let Some(note) = check::too_large_note(&report.too_large) {
-            crate::style::eprint(&note);
+        let notes = check::left_out_notes(&report);
+        if !notes.is_empty() {
+            crate::style::eprint(&notes);
         }
         if let Some(warning) = &report.ignore_warning {
             crate::style::eprint(&format!("Warning: {warning}\n"));

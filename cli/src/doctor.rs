@@ -1075,12 +1075,14 @@ fn other_scope(problems: &[String], place: mcp_install::Scope) -> String {
 /// Reports missing Claude Code allow rules; never writes them, since they are permission
 /// settings and `--no-allow` leaves them out on purpose. With no rule at all the finding comes
 /// only beside a broken registration, which `sb mcp install` (and its rules) would repair; a
-/// partial set means an older install that lacks newer tools.
+/// partial set means an older install that lacks newer tools. Settings that cannot be read are
+/// reported as well: nothing is known about their rules.
 fn claude_allow(dirs: &Dirs, repairs: bool, cx: &mut Ctx) {
-    let Ok((path, missing, total)) = mcp_install::claude_allow_missing(dirs) else {
-        return;
+    let text = match mcp_install::claude_allow_missing(dirs) {
+        Ok((path, missing, total)) => claude_allow_finding(&path, missing, total, repairs),
+        Err(error) => Some(format!("the allow rules cannot be checked: {error:#}")),
     };
-    if let Some(text) = claude_allow_finding(&path, missing, total, repairs) {
+    if let Some(text) = text {
         cx.manual("mcp claude-code", text);
     }
 }

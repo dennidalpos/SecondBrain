@@ -1421,6 +1421,54 @@ fn doctor_checks_allow_rules_in_recorded_claude_profiles_without_duplicates() {
 }
 
 #[test]
+fn reports_claude_settings_whose_allow_rules_cannot_be_read() {
+    let home = temp("home");
+    let repo = git_repo("https://github.com/acme/broken-settings.git");
+    sb(&home, &repo, &["init"]);
+    let active = temp("active-claude");
+    let mut dirs = dirs();
+    dirs.overrides.claude = Some(active.clone());
+    let command = std::env::current_exe().unwrap().display().to_string();
+    let entry = serde_json::json!({"mcpServers": {"secondbrain": {
+        "command": command, "args": ["mcp"], "env": {"SB_HOME": home.display().to_string()}
+    }}});
+    fs::write(active.join(".claude.json"), entry.to_string()).unwrap();
+    sb(
+        &home,
+        &repo,
+        &[
+            "rules",
+            "sync",
+            "--agent-file",
+            active.join("CLAUDE.md").to_str().unwrap(),
+        ],
+    );
+    assert!(check(&home, &dirs, false).is_empty());
+
+    let settings = active.join("settings.json");
+    let broken = r#"{"permissions": {"allow": [}"#;
+    fs::write(&settings, broken).unwrap();
+    // Recorded as well, the active profile is still reported once.
+    record(&home, "claude-code", &active, &dirs).unwrap();
+    for fix in [false, true] {
+        let found = check(&home, &dirs, fix);
+        assert_eq!(found.len(), 1, "{:?}", texts(&found));
+        assert_eq!(found[0].scope, "mcp claude-code");
+        assert!(
+            has(&found, State::Manual, "the allow rules cannot be checked")
+                && has(&found, State::Manual, "settings.json"),
+            "{:?}",
+            texts(&found)
+        );
+        assert_eq!(fs::read_to_string(&settings).unwrap(), broken);
+    }
+}
+
+fn texts(findings: &[doctor::Finding]) -> Vec<&str> {
+    findings.iter().map(|f| f.text.as_str()).collect()
+}
+
+#[test]
 fn a_damaged_profile_list_is_reported_and_not_replaced() {
     let home = temp("home");
     let repo = git_repo("https://github.com/acme/profile-list.git");

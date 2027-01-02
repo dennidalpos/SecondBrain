@@ -157,7 +157,8 @@ pub fn scan(home: &Home) -> Result<(Vec<check::Finding>, Vec<String>)> {
                 too_large.push(rel.to_string());
                 continue;
             }
-            Content::Skipped => continue,
+            // `git add` stops the sync at a new or changed file that it cannot read either.
+            Content::Unreadable | Content::Skipped => continue,
         };
         for (i, line) in text.lines().enumerate() {
             for f in check::scan_line(rel, i + 1, line, "working", &scope) {

@@ -951,6 +951,99 @@ fn check_names_the_text_files_too_large_for_the_working_scan() {
     }
 }
 
+/// Keeps every program from reading `path` until it is dropped.
+struct Locked {
+    #[cfg(windows)]
+    _held: fs::File,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+
+impl Locked {
+    fn new(path: &Path) -> Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            Self { _held }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            Self { path: path.into() }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o644));
+    }
+}
+
+#[test]
+fn check_names_the_files_it_cannot_read() {
+    let home = temp("unreadable-home");
+    let repo = temp("unreadable-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    let small = repo.join("small.txt");
+    fs::write(&small, "plain text\n").unwrap();
+    fs::write(repo.join("large.txt"), lines_of(OVER_THE_LIMIT)).unwrap();
+    fs::write(repo.join("gone.txt"), "deleted later\n").unwrap();
+    let locks = [&small, &repo.join("large.txt")].map(|path| Locked::new(path));
+    if fs::read(&small).is_ok() {
+        return; // The superuser reads a file without permissions.
+    }
+
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.starts_with("No findings in 1 files"), "{text}");
+    assert!(
+        text.ends_with(
+            "Not checked in the working tree, cannot be read: large.txt, small.txt. They are checked in the commits that add or change them.\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("over 2 MiB"), "{text}");
+
+    // Standard output stays a plain array with --json.
+    let out = Command::new(env!("CARGO_BIN_EXE_sb"))
+        .arg("--home")
+        .arg(&home)
+        .args(["check", "--json"])
+        .current_dir(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
+    let notes = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        notes.contains("cannot be read: large.txt, small.txt. "),
+        "{notes}"
+    );
+
+    // An unchanged file was checked in its commit, and a deleted one has nothing to read.
+    drop(locks);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "files"]);
+    fs::remove_file(repo.join("gone.txt")).unwrap();
+    git(&repo, &["status", "--porcelain"]);
+    #[cfg(windows)]
+    let _lock = Locked::new(&small);
+    let (code, text) = sb(&home, &repo, &["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("cannot be read"), "{text}");
+}
+
 /// Whether `sb check`, run in `cwd`, names exactly these large files.
 fn names_large(home: &Path, cwd: &Path, names: &str) {
     let (code, text) = sb(home, cwd, &["check"]);
@@ -1032,7 +1125,7 @@ fn check_names_only_the_large_files_that_changed_since_the_last_commit() {
     git(&repo, &["config", "status.showUntrackedFiles", "bogus"]);
     let (code, text) = sb(&home, &repo, &["check"]);
     assert_eq!(code, 1, "{text}");
-    assert!(text.contains("large files changed"), "{text}");
+    assert!(text.contains("files left out changed"), "{text}");
     git(&repo, &["config", "--unset", "status.showUntrackedFiles"]);
 
     // A linked worktree has a HEAD and an index of its own.
