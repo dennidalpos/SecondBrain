@@ -1033,6 +1033,12 @@ fn check_names_the_files_it_cannot_read() {
 
     // An unchanged file was checked in its commit, and a deleted one has nothing to read.
     drop(locks);
+    // Git reads a file again that is as recent as its index, and a locked one then counts as
+    // changed: an older date keeps the result apart from the speed of the computer.
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let file = fs::OpenOptions::new().write(true).open(&small).unwrap();
+    file.set_modified(older).unwrap();
+    drop(file);
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "files"]);
     fs::remove_file(repo.join("gone.txt")).unwrap();
