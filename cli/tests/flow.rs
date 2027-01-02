@@ -3846,6 +3846,35 @@ fn mcp_sources_round_trip() {
     );
     let (err, text) = tool("get_source", json!({"id": 1, "chunk": 1}));
     assert!(!err && text.contains("ship the beta"), "{text}");
+    for (name, args, reason) in [
+        (
+            "get_source",
+            json!({"id": 1, "chunk": 0}),
+            "chunk must be 1 or more",
+        ),
+        (
+            "get_source",
+            json!({"id": 1, "budget": 0}),
+            "budget must be 1 or more",
+        ),
+        (
+            "get_context",
+            json!({"budget": 0}),
+            "budget must be 1 or more",
+        ),
+    ] {
+        let (err, text) = tool(name, args);
+        assert!(err && text.contains(reason), "{name}: {text}");
+    }
+    for (name, args) in [
+        ("get_source", json!({"id": 1, "budget": 500})),
+        ("get_source", json!({"id": 1})),
+        ("get_context", json!({"budget": 500})),
+        ("get_context", json!({})),
+    ] {
+        let (err, text) = tool(name, args);
+        assert!(!err, "{name}: {text}");
+    }
     let (err, text) = tool(
         "update_source",
         json!({"id": 1, "para": "archive", "add_tags": ["done"], "remove_tags": ["beta"], "by": "google -> Gemini Pro"}),

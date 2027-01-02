@@ -1354,6 +1354,12 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
                 .ok_or_else(|| anyhow!("{k} must be a non-negative integer")),
         }
     };
+    let positive = |k: &str| -> Result<Option<usize>> {
+        match opt_u32(k)? {
+            Some(0) => bail!("{k} must be 1 or more"),
+            value => Ok(value.map(|n| n as usize)),
+        }
+    };
     match name {
         "add_source" => {
             let d = home.resolve_repo(repo, cwd)?;
@@ -1412,12 +1418,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         }
         "get_source" => {
             let d = home.resolve_repo(repo, cwd)?;
-            kb::show(
-                &d,
-                source_id()?,
-                opt_u32("chunk")?.map(|c| c as usize).filter(|c| *c > 0),
-                opt_u32("budget")?.map(|b| b as usize).filter(|b| *b > 0),
-            )
+            kb::show(&d, source_id()?, positive("chunk")?, positive("budget")?)
         }
         "search_sources" => {
             let d = home.resolve_repo(repo, cwd)?;
@@ -1426,10 +1427,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
                 &d,
                 &str_arg("query")?,
                 para.as_deref(),
-                match opt_u32("limit")? {
-                    Some(0) => bail!("limit must be 1 or more"),
-                    limit => limit.map_or(20, |l| l as usize),
-                },
+                positive("limit")?.unwrap_or(20),
             )
         }
         "update_source" => {
@@ -1474,7 +1472,7 @@ fn call(home: &Home, cwd: &Path, name: &str, args: &Value, session: &Session) ->
         "get_context" => ops::context_at(
             home,
             &home.resolve_repo(repo, cwd)?,
-            opt_u32("budget")?.map(|b| b as usize).filter(|b| *b > 0),
+            positive("budget")?,
             false,
             crate::checkpoint::location(cwd, repo),
         ),
