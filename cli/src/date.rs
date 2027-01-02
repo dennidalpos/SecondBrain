@@ -26,13 +26,32 @@ pub fn now_secs() -> u64 {
 
 /// The current UTC time as YYYYMMDD-HHMMSS, for branch and log names.
 pub fn stamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    stamp_at(now_secs())
+}
+
+/// The UTC time `secs` after 1970-01-01 as YYYYMMDD-HHMMSS.
+pub(crate) fn stamp_at(secs: u64) -> String {
+    let secs = secs as i64;
     let day = from_days(secs.div_euclid(86_400)).replace('-', "");
     let t = secs.rem_euclid(86_400);
     format!("{day}-{:02}{:02}{:02}", t / 3600, t % 3600 / 60, t % 60)
+}
+
+/// Whether `text` is a time as [`stamp`] writes it. Two such texts compare like their times.
+pub(crate) fn is_stamp(text: &str) -> bool {
+    let part = |range: std::ops::Range<usize>| {
+        text.get(range)
+            .filter(|part| part.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|part| part.parse::<u32>().ok())
+    };
+    text.len() == 15
+        && text.as_bytes()[8] == b'-'
+        && part(0..4).is_some_and(|year| year >= 1970)
+        && part(4..6).is_some_and(|month| (1..=12).contains(&month))
+        && part(6..8).is_some_and(|day| (1..=31).contains(&day))
+        && part(9..11).is_some_and(|hour| hour < 24)
+        && part(11..13).is_some_and(|minute| minute < 60)
+        && part(13..15).is_some_and(|second| second < 60)
 }
 
 /// Whether `text` is written as a date, YYYY-MM-DD.
@@ -68,7 +87,28 @@ pub fn without_leading_date(text: &str, day: i64) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{from_days, without_leading_date};
+    use super::{from_days, is_stamp, stamp, stamp_at, without_leading_date};
+
+    #[test]
+    fn stamps_are_recognized() {
+        assert_eq!(stamp_at(0), "19700101-000000");
+        assert_eq!(stamp_at(1_709_210_096), "20240229-123456");
+        assert!(is_stamp(&stamp()) && is_stamp("20240229-123456"));
+        for text in [
+            "",
+            "00000000-000000",
+            "20241301-000000",
+            "20240100-000000",
+            "20240101-240000",
+            "20240101 000000",
+            "2024010a-000000",
+            "20240101-0000000",
+            "2024-01-01",
+            "2024010\u{e9}-00000",
+        ] {
+            assert!(!is_stamp(text), "{text}");
+        }
+    }
 
     #[test]
     fn known_dates() {

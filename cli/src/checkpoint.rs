@@ -389,6 +389,85 @@ fn hidden_from(root: &Path, dossier: &Path) -> bool {
 }
 
 /// The form of `unique_token`.
+/// How long a checkpoint is kept, and how many of the latest ones stay whatever their age.
+const KEEP_DAYS: u64 = 30;
+const KEEP_LATEST: usize = 100;
+
+/// Removes the checkpoints older than [`KEEP_DAYS`] days, except the [`KEEP_LATEST`] last ones and
+/// the last one of each checkout. One that cannot be read, has no valid time or holds a file that
+/// no capture writes stays. A failure is ignored: a later capture tries again. The caller must
+/// hold the lock of `history`.
+fn prune(history: &Path, now: u64) {
+    let Ok(found) = entries(history) else {
+        return;
+    };
+    let limit = crate::date::stamp_at(now.saturating_sub(KEEP_DAYS * 86_400));
+    let now = crate::date::stamp_at(now);
+    let mut expired = Vec::new();
+    for path in &found[..found.len().saturating_sub(KEEP_LATEST)] {
+        // A time in the future comes from a wrong clock and says nothing about the next ones.
+        let Ok(state) = saved(path) else { continue };
+        if !crate::date::is_stamp(&state.observed_at) || state.observed_at > now {
+            continue;
+        }
+        // The numbers follow the time, so the later ones are not older.
+        if state.observed_at >= limit {
+            break;
+        }
+        expired.push((path, state.checkout));
+    }
+    // From the latest back, until every checkout of an expired one was met.
+    let mut open: std::collections::HashSet<&str> = expired
+        .iter()
+        .map(|(_, checkout)| checkout.as_str())
+        .collect();
+    let mut last = Vec::new();
+    for path in found.iter().rev() {
+        if open.is_empty() {
+            break;
+        }
+        if let Ok(state) = saved(path)
+            && open.remove(state.checkout.as_str())
+        {
+            last.push(path);
+        }
+    }
+    for (path, _) in &expired {
+        if last.contains(path) || !holds_only_ours(path) {
+            continue;
+        }
+        // Under the name of a pending folder a removal that stops halfway is finished by the
+        // next capture. Windows refuses the renaming while a file in it is open.
+        let pending = history.join(format!(".pending-{}", unique_token()));
+        if fs::rename(path, &pending).is_ok() {
+            discard(&pending);
+        }
+    }
+}
+
+/// Whether a saved checkpoint holds nothing but files that a capture writes.
+fn holds_only_ours(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut files| {
+        files.all(|file| {
+            file.is_ok_and(|file| {
+                file.file_name().to_str().is_some_and(is_ours)
+                    && file.file_type().is_ok_and(|kind| kind.is_file())
+            })
+        })
+    })
+}
+
+/// Whether a capture writes a file of this name into its folder.
+fn is_ours(name: &str) -> bool {
+    PATCHES.contains(&name)
+        || name == "state.json"
+        // Left by `write_atomic` when it was stopped before its rename.
+        || name
+            .strip_prefix("state.json.")
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .is_some_and(is_token)
+}
+
 fn is_token(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -400,17 +479,7 @@ fn discard(pending: &Path) {
         return;
     };
     for file in files.flatten() {
-        let name = file.file_name();
-        let ours = name.to_str().is_some_and(|name| {
-            PATCHES.contains(&name)
-                || name == "state.json"
-                // Left by `write_atomic` when it was stopped before its rename.
-                || name
-                    .strip_prefix("state.json.")
-                    .and_then(|rest| rest.strip_suffix(".tmp"))
-                    .is_some_and(is_token)
-        });
-        if ours {
+        if file.file_name().to_str().is_some_and(is_ours) {
             let _ = fs::remove_file(file.path());
         }
     }
@@ -541,6 +610,7 @@ pub(crate) fn record_for_task(
             &serde_json::to_string_pretty(&state)?,
         )?;
         fs::rename(&pending, history.join(format!("{number:020}")))?;
+        prune(&history, crate::date::now_secs());
         Ok(())
     })();
     // After the rename there is nothing left under this name.
@@ -882,6 +952,133 @@ mod tests {
 
         assert!(!partial.exists());
         assert!(kept.iter().all(|path| path.is_file()), "{kept:?}");
+    }
+
+    /// Saves a checkpoint of `checkout`, `days` old.
+    fn aged(history: &Path, number: u64, checkout: &str, days: u64) -> PathBuf {
+        let path = history.join(format!("{number:020}"));
+        private_dir(&path).unwrap();
+        for patch in PATCHES {
+            fs::write(path.join(patch), "").unwrap();
+        }
+        let time = crate::date::stamp_at(crate::date::now_secs() - days * 86_400);
+        write_state(&path, checkout, &time);
+        path
+    }
+
+    fn write_state(path: &Path, checkout: &str, observed_at: &str) {
+        let state = serde_json::json!({
+            "checkout": checkout, "branch": "main", "head": "", "paths": [], "commits": [],
+            "stashes": [], "unmerged": [], "observed_at": observed_at,
+        });
+        fs::write(path.join("state.json"), state.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_capture_prunes_old_checkpoints_beyond_the_latest_hundred() {
+        let (dossier, checkout) = fixture("prune");
+        private_dir(&dossier.dir.join("runs")).unwrap();
+        let history = dir(&dossier);
+        private_dir(&history).unwrap();
+        let saved: Vec<PathBuf> = (1..=105)
+            .map(|n| aged(&history, n, "a", if n <= 103 { 31 } else { 1 }))
+            .collect();
+
+        record(&dossier, &checkout).unwrap();
+
+        // The new one is the 106th, so six are beyond the latest hundred.
+        let left = entries(&history).unwrap();
+        assert_eq!(left.len(), KEEP_LATEST);
+        assert_eq!(left[0], saved[6]);
+        assert!(left.last().unwrap().ends_with(format!("{:020}", 106)));
+        let pending = fs::read_dir(&history)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".pending"))
+            .count();
+        assert_eq!(pending, 0);
+
+        // The numbers go on.
+        fs::write(checkout.join("new.txt"), "new\n").unwrap();
+        record(&dossier, &checkout).unwrap();
+        let left = entries(&history).unwrap();
+        assert!(left.last().unwrap().ends_with(format!("{:020}", 107)));
+        assert_eq!(left[0], saved[7]);
+    }
+
+    #[test]
+    fn pruning_keeps_recent_unreadable_and_last_checkpoints() {
+        let (dossier, _) = fixture("prune-keeps");
+        private_dir(&dossier.dir.join("runs")).unwrap();
+        let history = dir(&dossier);
+        private_dir(&history).unwrap();
+        // The last one of a checkout that is gone, though an earlier one of it goes.
+        let gone = aged(&history, 1, "gone", 90);
+        let last = aged(&history, 2, "gone", 80);
+        let broken = aged(&history, 3, "a", 70);
+        fs::write(broken.join("state.json"), "{").unwrap();
+        let undated = aged(&history, 4, "a", 70);
+        write_state(&undated, "a", "00000000-000000");
+        let future = aged(&history, 5, "a", 70);
+        write_state(&future, "a", "29990101-000000");
+        let noted = aged(&history, 6, "a", 70);
+        fs::write(noted.join("notes.txt"), "kept").unwrap();
+        let old = aged(&history, 7, "a", 31);
+        let recent = aged(&history, 8, "a", 29);
+        let stash = history.join("stashes").join("0.patch");
+        fs::create_dir(history.join("stashes")).unwrap();
+        fs::write(&stash, "kept").unwrap();
+        let count = KEEP_LATEST as u64;
+        for n in 9..9 + count {
+            aged(&history, n, "a", 1);
+        }
+
+        prune(&history, crate::date::now_secs());
+
+        for path in [&gone, &old] {
+            assert!(!path.exists(), "{} stays", path.display());
+        }
+        for path in [&last, &broken, &undated, &future, &recent] {
+            assert!(path.is_dir(), "{} is gone", path.display());
+        }
+        assert!(noted.join("state.json").is_file() && noted.join("notes.txt").is_file());
+        assert!(stash.is_file());
+
+        // Fewer than the limit stay whatever their age.
+        for path in entries(&history).unwrap().iter().skip(KEEP_LATEST) {
+            fs::remove_dir_all(path).unwrap();
+        }
+        let before = entries(&history).unwrap();
+        prune(&history, crate::date::now_secs() + 400 * 86_400);
+        assert_eq!(entries(&history).unwrap(), before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_checkpoint_in_use_does_not_stop_the_capture() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dossier, checkout) = fixture("prune-busy");
+        private_dir(&dossier.dir.join("runs")).unwrap();
+        let history = dir(&dossier);
+        private_dir(&history).unwrap();
+        for n in 1..=101 {
+            aged(&history, n, "a", 40);
+        }
+        let busy = history.join(format!("{:020}", 1));
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(busy.join(PATCHES[0]))
+            .unwrap();
+
+        record(&dossier, &checkout).unwrap();
+        assert!(busy.join("state.json").is_file());
+        assert!(!history.join(format!("{:020}", 2)).exists());
+
+        drop(held);
+        fs::write(checkout.join("new.txt"), "new\n").unwrap();
+        record(&dossier, &checkout).unwrap();
+        assert!(!busy.exists());
     }
 
     #[test]
