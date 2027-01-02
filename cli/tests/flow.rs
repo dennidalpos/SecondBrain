@@ -4903,11 +4903,10 @@ fn relink_follows_a_replaced_remote_only_with_the_same_root_commit() {
     );
     git_in(&clone, &["remote", "set-url", "origin", old]);
     dossier.meta.root = None;
-    dossier
-        .meta
-        .paths
-        .push(clone.to_string_lossy().into_owned());
     dossier.save_meta().unwrap();
+    // `sb add` records the path as Git reports it, which can differ from the temporary one.
+    sb(&home, &clone, &["add", "--no-files"]);
+    assert_eq!(load("example.invalid/o/before").meta.paths.len(), 2);
     refused("does not have the remote");
     git_in(&clone, &["remote", "set-url", "origin", new]);
 
