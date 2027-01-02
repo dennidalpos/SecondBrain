@@ -844,8 +844,8 @@ pub fn link_checkout(
     })
 }
 
-/// Points a dossier at the folder it moved to, or renames it when the checkout gained or lost its
-/// GitHub remote. The identity of a local repository follows its folder, so a moved or renamed
+/// Points a dossier at the folder it moved to, or renames it when the checkout gained, lost or
+/// changed its GitHub remote. The identity of a local repository follows its folder, so a moved or renamed
 /// checkout would otherwise get a new, empty dossier, and so would a second clone of a repository
 /// published after it was added. Folders that no longer exist are forgotten.
 pub fn relink(home: &Home, spec: &str, folder: &Path) -> Result<String> {
@@ -869,12 +869,14 @@ fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
     let root_path = Path::new(&root);
     let target = home.resolve_repo(Some(spec), folder)?;
     // The dossier takes the checkout's identity when exactly one of the two has a GitHub remote:
-    // the remote was removed, or it was added after the repository. Two GitHub identities have
-    // nothing to relink, and two local ones keep the dossier's.
+    // the remote was removed, or it was added after the repository. Two different GitHub
+    // identities need the same root commit as well, two equal ones have nothing to relink, and
+    // two local ones keep the dossier's.
     let from_local = target.meta.identity.starts_with("local/");
     let publish = from_local && !identity.starts_with("local/");
+    let replace = !from_local && !identity.starts_with("local/");
     let migrate = publish || !from_local;
-    if !from_local && !identity.starts_with("local/") {
+    if replace && target.meta.identity == identity {
         bail!(
             "{} has a GitHub remote; its dossier follows the remote, so there is nothing to relink",
             target.meta.identity
@@ -902,9 +904,20 @@ fn plan_relink(home: &Home, spec: &str, folder: &Path) -> Result<RelinkPlan> {
             target.meta.identity
         );
     }
+    if replace && (recorded.is_none() || marker.is_none()) {
+        bail!(
+            "{old} and this checkout ({identity}) have different remotes, and {unknown}, so sb cannot tell whether they are the same repository; if they are, go through the local identity: run `git remote remove origin`, then `sb relink {old}`, add the new remote again and run `sb relink` with the local/ identity that `sb repos` then shows",
+            old = target.meta.identity,
+            unknown = if marker.is_none() {
+                "this checkout has no commit"
+            } else {
+                "no root commit is recorded for the dossier"
+            },
+        );
+    }
     // Once renamed, the dossier is found by its remote only, so a recorded checkout without that
     // remote would lose it.
-    if publish {
+    if publish || replace {
         for path in target.meta.paths.iter().map(Path::new) {
             if path == root_path {
                 continue;

@@ -4803,6 +4803,110 @@ fn relink_moves_a_local_dossier_to_the_github_remote_added_later() {
     assert!(sb(&home, &clone, &["context"]).contains("Keep this too"));
 }
 
+#[test]
+fn relink_follows_a_replaced_remote_only_with_the_same_root_commit() {
+    let home = temp("relink-replace-home");
+    let parent = temp("relink-replace-checkouts");
+    let (old, new) = (
+        "https://example.invalid/o/before.git",
+        "https://example.invalid/o/after.git",
+    );
+    let repo = git_repo(old);
+    let commit = |at: &Path, message: &str| {
+        git_in(
+            at,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                message,
+            ],
+        )
+    };
+    sb(&home, &repo, &["init"]);
+    sb(&home, &repo, &["add", "--no-files"]);
+    sb(&home, &repo, &["task", "add", "Keep me"]);
+    sb(&home, &repo, &["decide", "Keep this too"]);
+    sb(&home, &repo, &["finding", "add", "Keep this finding"]);
+    git_in(&repo, &["remote", "set-url", "origin", new]);
+    let refused = |reason: &str| {
+        let error = sb_err(&home, &repo, &["relink", "example.invalid/o/before"]);
+        assert!(error.contains(reason), "{error}");
+        let repos = sb(&home, &repo, &["repos"]);
+        assert!(
+            repos.contains("o/before") && !repos.contains("o/after"),
+            "{repos}"
+        );
+        error
+    };
+
+    // An unknown root commit on either side: the message names the way around.
+    let error = refused("this checkout has no commit");
+    assert!(
+        error.contains("git remote remove origin")
+            && error.contains("sb relink example.invalid/o/before"),
+        "{error}"
+    );
+    commit(&repo, "Start");
+    refused("no root commit is recorded");
+
+    let data = Home::resolve(Some(&home)).unwrap();
+    let load = |name: &str| data.resolve_repo(Some(name), &repo).unwrap();
+    let mut dossier = load("example.invalid/o/before");
+    dossier.meta.root = Some("0".repeat(40));
+    dossier.save_meta().unwrap();
+    refused("different Git history");
+
+    // Another recorded checkout supplies the root commit, but must not lose the dossier.
+    let clone = parent.join("clone");
+    git_in(
+        &parent,
+        &[
+            "clone",
+            "-q",
+            repo.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    git_in(&clone, &["remote", "set-url", "origin", old]);
+    dossier.meta.root = None;
+    dossier
+        .meta
+        .paths
+        .push(clone.to_string_lossy().into_owned());
+    dossier.save_meta().unwrap();
+    refused("does not have the remote");
+    git_in(&clone, &["remote", "set-url", "origin", new]);
+
+    // A dossier of the new identity is never overwritten.
+    let taken = data.create("example.invalid/o/after").unwrap();
+    let error = sb_err(&home, &repo, &["relink", "example.invalid/o/before"]);
+    assert!(error.contains("already exists"), "{error}");
+    fs::remove_dir_all(&taken.dir).unwrap();
+
+    let out = sb(&home, &repo, &["relink", "example.invalid/o/before"]);
+    assert!(out.contains("Relinked example.invalid/o/after"), "{out}");
+    for at in [&repo, &clone] {
+        assert!(sb(&home, at, &["task", "list"]).contains("Keep me"));
+        assert!(sb(&home, at, &["context"]).contains("Keep this too"));
+        assert!(sb(&home, at, &["finding", "list"]).contains("Keep this finding"));
+    }
+    let repos = sb(&home, &repo, &["repos"]);
+    assert!(!repos.contains("o/before"), "{repos}");
+
+    // That relink recorded the root commit, so the next change needs no other checkout.
+    assert!(load("example.invalid/o/after").meta.root.is_some());
+    fs::rename(&clone, parent.join("away")).unwrap();
+    git_in(&repo, &["remote", "set-url", "origin", old]);
+    let out = sb(&home, &repo, &["relink", "example.invalid/o/after"]);
+    assert!(out.contains("Relinked example.invalid/o/before"), "{out}");
+    assert!(sb(&home, &repo, &["task", "list"]).contains("Keep me"));
+}
+
 /// Makes the Git configuration of a checkout unreadable and returns the working text.
 fn break_git_config(repo: &Path) -> String {
     let config = repo.join(".git/config");
